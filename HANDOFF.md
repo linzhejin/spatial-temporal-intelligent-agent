@@ -1,15 +1,18 @@
 # 珞珈智行：当前进度与接手交接
 
-核对时间：2026-11-23（北京时间）。本轮完成多源路况线索、管理台复核和智能体联动，已完成回归并部署；论文稿件与论文实验记录未处理。下方旧交接和研究记录按各自日期理解。
+核对时间：2026-11-29（北京时间）。本轮修复偏航重算保留途经任务、语音按住期间停顿后续听，并完成回归、双远端同步和生产部署；论文稿件与论文实验记录未处理。下方旧交接和研究记录按各自日期理解。
 
-**当前状态：**运行时功能提交 `2607cc3` 与通知截图抽取修复 `1e0cc9f` 已同步至 GitHub、Gitee 并部署。路况线索遵循“采集 → 人工复核 → 采纳后生成道路事件”；仅人工采纳会改动道路事件库和现有路况版本。E3 双策略驱动器与图稿清理各自独立提交，没有混入线索功能提交。现场相机标定和校园独立真值验收仍未完成。
+**当前状态：**本轮功能代码提交 `b588e57` 已同步至 GitHub、Gitee 和生产。生产服务重启后四个服务均为 active，公网 `/health` 返回 200/ok。偏航重算保留未完成途经点、路线约束与策略；按住说话时浏览器和 Android 原生识别都会在分段结束后续听，松开后再提交文字。
 
-## 0. 当前产品与发布状态（2026-11-23）
+## 0. 当前产品与发布状态（2026-11-29）
 
-- 生产 `/home/ubuntu/campus-spatial-intelligence-agent` 的运行时代码为 `1e0cc9f`；`whu-walker`、`whu-agent-worker`、`whu-vision-worker`、`whu-vision-trial-worker` 均 active，本机与公网 `/health` 返回 `ok`。管理台资源版本为 `20261123-clue-review-v2`；Android App 仍为 1.4.2（versionCode 7），本次没有修改 APK。
+- 生产 `/home/ubuntu/campus-spatial-intelligence-agent` 的功能代码为 `b588e57`；`whu-walker`、`whu-agent-worker`、`whu-vision-worker`、`whu-vision-trial-worker` 均 active。本机与公网 `/health` 返回 200，状态为 `ok`；公网 Service Worker 为 `whu-walker-v145`。
+- Android 更新包已发布为 1.4.3（versionCode 8），SHA-256 为 `98f9894666e9508b77036dc6510b3d9b28ff2e10ee88166cadfd91c872b9bbc5`。生产清单与公网实际 APK 字节哈希一致，APK 签名证书与上一版一致。
+- 发布前数据库、环境配置、道路事件文件和四个服务单元的备份已在临时库恢复验证：`/home/ubuntu/luojia-release-backups/20261129T100404Z-44800596`。备份时 Agent 与视觉任务队列均为空；本次无数据库迁移。
+- 本轮验收：JavaScript 259/259、路线状态和重算 API 47/47、Service Worker 浏览器升级/回退 1/1 通过；Android APK 编译、包版本检查和签名验证通过。尚未在实体手机上验证持续收音，也未进行校园实地 GPS 偏航测试，相关硬件行为不视为现场验收通过。详见[83 号上线验收记录](docs/development/83_偏航重算与语音续听上线验收_20261129.md)。
 - 已接入线索来源为官方通知（A 级）、网页检索（C 级）、无人机巡检影像（B 级）、用户现场上报（B 级）。天气预警、交管接口、校内电子屏和历史记录采集器保持关闭，不向管理员或用户宣称已经接入。任何来源都只产生待核线索，不会自动发布。
 - 管理台线索接口为 `GET/POST /api/manager/clues`、`POST /api/manager/clues/from-vision`、`GET/PATCH /api/manager/clues/<id>`、`POST /api/manager/clues/<id>/adopt` 和 `/reject`；采用现有双通道管理员鉴权。智能体工具总数为 17，其中新增 `query_road_clues`、`collect_road_clues`、`report_field_clue`。
-- 线索 JSON 文件尚未创建；路况事件仍使用既有 `ROAD_CONDITIONS_FILE`。本次没有数据库迁移或新增依赖。发布前的数据库与路况文件备份已恢复验证，目录为 `/home/ubuntu/luojia-release-backups/20261123T134356Z-94dbc20e`。
+- 线索 JSON 文件尚未创建；路况事件仍使用既有 `ROAD_CONDITIONS_FILE`。2026-11-23 发布前的数据库与路况文件备份记录为 `/home/ubuntu/luojia-release-backups/20261123T134356Z-94dbc20e`。
 - 线索与智能体测试 273/273、智能体及规划回归 351/351、线索复核浏览器 E2E 1/1、事件控件浏览器回归 27/27 通过；全量校园数据结构校验通过。路段标注仍有 9,510 条占位说明，本次未把它们当成实测数据。
 - 生产图片通道已复用既有 DeepSeek Flash 配置，真实武汉大学通知截图抽取成功，置信度 0.95；未写入生产线索或道路事件。通知文本没有明确年份，因此生效起止时间保持空值。
 - E3 运行记录为诊断性质，`formal_ready: false`，不能作为正式论文实验结论。相机标定工具通过代码或合成测试，不等于相机已完成校园现场标定或定位精度验收。
@@ -124,15 +127,15 @@ OGE 比赛是独立工作区和交付边界。其 2026-11-05 记录描述了腾�
 
 ## 8. 下个对话的第一步
 
-先读本文件和适用 `AGENTS.md`，确认用户的新任务；然后核对 `git status`、`git worktree list`、两端 `main` 与生产状态，保留所有用户已有改动。若任务涉及对话、影像或发布，分别先读上面链接的对应记录，以实际调用链和实测证据为准。当前没有指令要求继续开发、重新部署或启动论文实验。
+先读本文件和适用 `AGENTS.md`，确认用户的新任务；然后核对 `git status`、`git worktree list`、两端 `main` 与生产状态，保留所有用户已有改动。若任务涉及对话、影像或发布，分别先读上面链接的对应记录，以实际调用链和实测证据为准。本次导航与语音改动已部署；未提出新的任务前，不继续启动论文实验或其他生产变更。
 
 ## 附：本地代码自动事实快照
 
-以下区块由 `scripts/docs/gen_facts.py` 自动生成，生成于 17:02，其 `9573e1f` 只是当时本机 Git 引用，不代表 19:30 的当前版本或线上部署。稳定字段可用 `python scripts/docs/gen_facts.py --check` 复核；不要手改该区块。
+以下区块由 `scripts/docs/gen_facts.py` 自动生成。Git 提交和生成时间是生成时的快照，不代表此刻生产版本；稳定字段可用 `python scripts/docs/gen_facts.py --check` 复核，不要手改该区块。
 
 <!-- FACTS:BEGIN -->
 （以下为自动生成区，勿手改；更新：python scripts/docs/gen_facts.py）
-- 版本：main @ 8ad1a74 ｜ origin/main 同步 ｜ gitee/main 同步 ｜ 生成于 2026-11-23 21:53
+- 版本：main @ b588e57 ｜ origin/main 同步 ｜ gitee/main 同步 ｜ 生成于 2026-11-29 18:12
 - Agent 工具 17 ｜ POI 443（含校门 17） ｜ 路网 5,087 节点 / 14,622 有向边 ｜ 人工边覆盖 208
-- 前端 SW whu-walker-v143 ｜ Android 1.4.2 (versionCode 7) ｜ 数据库迁移 19（最新 019）
+- 前端 SW whu-walker-v145 ｜ Android 1.4.3 (versionCode 8) ｜ 数据库迁移 19（最新 019）
 <!-- FACTS:END -->
