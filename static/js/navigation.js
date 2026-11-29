@@ -20,6 +20,8 @@
     var ARRIVE_M = 12;       // 到达判定
     var MERGE_GAP_M = 15;    // 相邻拐点合并窗口
     var OFFROAD_CONFIRM = 2; // 连续偏航点数确认
+    var VIA_REACHED_M = 20;
+    var VIA_REACHED_CONFIRM = 2;
     var REROUTE_COOLDOWN = 30000;
     var STALE_MS = 10000;
     var MODE_SPEED_MS = { walk: 1.25, bike: 3.9, drive: 6.9 };
@@ -245,42 +247,94 @@
         });
     }
 
+    function updateConfirmedViaPoints(navState, loc) {
+        if (navState.request && navState.request.route_kind === 'multimodal') {
+            navState.viaConfirmCount = 0;
+            return;
+        }
+        var vias = navState.maneuvers.filter(function (m) { return m.type === 'via'; });
+        if (navState.completedViaCount >= vias.length) {
+            navState.viaConfirmCount = 0;
+            return;
+        }
+        var accuracy = Number(loc.accuracy || 0);
+        var point = vias[navState.completedViaCount].point;
+        if (!point || point.lng == null || point.lat == null
+                || accuracy <= 0 || accuracy > VIA_REACHED_M) {
+            navState.viaConfirmCount = 0;
+            return;
+        }
+        if (haversine(loc.gcjLat, loc.gcjLng, point.lat, point.lng) <= VIA_REACHED_M) {
+            navState.viaConfirmCount += 1;
+            if (navState.viaConfirmCount >= VIA_REACHED_CONFIRM) {
+                navState.completedViaCount += 1;
+                navState.viaConfirmCount = 0;
+            }
+        } else {
+            navState.viaConfirmCount = 0;
+        }
+    }
+
     // ---------- 偏航静默重算 ----------
     function reroute(navState, fix) {
         if (navState.rerouting) return;
         if (!navState.request || !navState.request.end) return;
         if (Date.now() - navState.lastRerouteAt < REROUTE_COOLDOWN) return;
+        if (fix.lng == null || fix.lat == null
+                || !isFinite(Number(fix.lng)) || !isFinite(Number(fix.lat))) {
+            if (navState._cb.onToast) navState._cb.onToast('无法获取准确位置，路线未更新');
+            return;
+        }
         navState.rerouting = true;
         navState.lastRerouteAt = Date.now();
         if (navState._cb.onToast) navState._cb.onToast('已偏航，正在重新规划');
 
-        var body = {
+        var requestRouteId = navState.request.route_id || null;
+        var start = {
+            type: 'coord',
+            coordinates: { lng: Number(fix.lng), lat: Number(fix.lat) },
+            name: '我的位置',
+        };
+        var hasRouteState = navState.request.schema_version === 1 && requestRouteId;
+        var body = hasRouteState ? {
+            route_state: navState.request,
+            change: { navigation_progress: {
+                start: start,
+                completed_via_count: navState.completedViaCount,
+                current_leg_index: navState.legIdx || 0,
+            } },
+        } : {
             task_type: 'path_planning',
-            start: {
-                type: 'coord',
-                coordinates: { lng: fix.lng, lat: fix.lat },
-                name: '我的位置',
-            },
+            start: start,
             end: navState.request.end,
             constraints: navState.request.constraints || {},
             weights: navState.request.weights || null,
             travel_mode: navState.mode,
         };
-        fetch('/api/route', {
+        fetch(hasRouteState ? '/api/route/replan' : '/api/route', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
         }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
             .then(function (res) {
                 navState.rerouting = false;
-                if (!nav || navState !== nav) return;
+                if (!nav || navState !== nav || navState.arrived
+                        || (requestRouteId && navState.request.route_id !== requestRouteId)) return;
                 if (!res.ok || !res.j || !res.j.data || !(res.j.data.recommended || []).length) {
                     if (navState._cb.onToast) navState._cb.onToast('重算失败，将继续按原路线导航');
                     return;
                 }
                 var data = res.j.data;
-                navState.request.start = body.start;
+                if (hasRouteState && (!data.route_state || !data.route_state.route_id
+                        || !data.route_state.start || data.route_state.start.name !== '我的位置')) {
+                    if (navState._cb.onToast) navState._cb.onToast('重算结果未保留当前行程，继续按原路线导航');
+                    return;
+                }
+                navState.request = data.route_state || Object.assign({}, navState.request, { start: start });
                 applyRoute(navState, data);
+                if (navState._cb.onRouteState && data.route_state) {
+                    navState._cb.onRouteState(data.route_state);
+                }
                 if (navState._cb.renderRoute) navState._cb.renderRoute(data);
                 if (window.WhuWalkerVoiceOutput && !window.WhuWalkerVoiceOutput.isMuted()) {
                     window.WhuWalkerVoiceOutput.speak('已为您重新规划路线');
@@ -307,16 +361,12 @@
         navState.lastProjection = null;
         navState.lastProjTs = 0;
         navState.lastProgress = 0;
+        navState.completedViaCount = 0;
+        navState.viaConfirmCount = 0;
         navState.speed = MODE_SPEED_MS[navState.mode] || MODE_SPEED_MS.walk;
         if (routeData.end && routeData.end.name) navState.endName = routeData.end.name;
         // 多模态路径：保存 legs 以便跨段切换 mode（每段 mode 不同，影响速度/偏航阈值）
-        if (routeData.route_kind === 'multimodal' && routeData.legs && routeData.legs.length > 1) {
-            navState.legs = routeData.legs;
-            navState.legIdx = 0;
-        } else {
-            navState.legs = null;
-            navState.legIdx = 0;
-        }
+        setLegState(navState, routeData);
     }
 
     // ---------- GPS 推送（app.js 蓝点更新时调用） ----------
@@ -329,6 +379,7 @@
         if (gcjLng == null || gcjLat == null) return;
 
         var proj = projectOn(nav.geo, gcjLng, gcjLat);
+        updateConfirmedViaPoints(nav, loc);
 
         // 速度 EMA（沿线进度增量 / 时间）
         var nowMs = Date.now();
@@ -471,10 +522,11 @@
                     navState.legIdx < navState.legs.length - 1) {
                     navState.legIdx += 1;
                     var nextLeg = navState.legs[navState.legIdx];
-                    if (nextLeg && nextLeg.mode && nextLeg.mode !== navState.mode) {
-                        navState.mode = nextLeg.mode;
+                    var nextMode = nextLeg && (nextLeg.mode || nextLeg.travel_mode);
+                    if (nextMode && nextMode !== navState.mode) {
+                        navState.mode = nextMode;
                         navState.offCount = 0;
-                        var modeLabel = { walk: '步行', bike: '骑行', drive: '驾车' }[nextLeg.mode] || nextLeg.mode;
+                        var modeLabel = { walk: '步行', bike: '骑行', drive: '驾车' }[nextMode] || nextMode;
                         if (V) V.speak('已到达换乘点，切换为' + modeLabel + '模式，继续前行');
                     } else {
                         if (V) V.speak('到达途经点，继续前行');
@@ -520,6 +572,15 @@
             remainingM: 0, remainingText: '已到达', remainingMin: 0,
             roadName: '',
         });
+    }
+
+    function setLegState(navState, routeData) {
+        if (routeData.route_kind === 'multimodal' && routeData.legs && routeData.legs.length > 1) {
+            navState.legs = routeData.legs;
+        } else {
+            navState.legs = null;
+        }
+        navState.legIdx = 0;
     }
 
     function releaseWake(navState) {
@@ -584,6 +645,8 @@
                 speed: MODE_SPEED_MS[opts.routeData.mode || 'walk'] || MODE_SPEED_MS.walk,
                 progress: 0,
                 offCount: 0,
+                completedViaCount: 0,
+                viaConfirmCount: 0,
                 lastProgress: 0,
                 lastProjTs: 0,
                 lastRerouteAt: 0,
@@ -596,6 +659,7 @@
                 _stale: false,
                 _cb: opts,
             };
+            setLegState(nav, opts.routeData);
 
             // 拖拽地图 → 退出跟随
             nav._onDragStart = function () {
@@ -644,6 +708,7 @@
         // 导航进行中路线被替换（切交通方式/新查询/偏航重算统一入口）
         update: function (routeData) {
             if (!nav || !routeData || !(routeData.recommended || []).length) return;
+            if (routeData.route_state) nav.request = routeData.route_state;
             applyRoute(nav, routeData);
             nav.arrived = false;
         },

@@ -28,13 +28,53 @@
     var recognition = null;
     var srStarted = false;     // onstart 已触发
     var pendingRelease = false; // onstart 前松手
-    var finalFired = false;
     var pendingFinal = null;
+    var restartTimer = null;
+
+    function appendTranscript(previous, next) {
+        previous = previous || '';
+        next = (next || '').trim();
+        if (!next) return previous;
+        return previous && /[A-Za-z0-9]$/.test(previous) && /^[A-Za-z0-9]/.test(next)
+            ? previous + ' ' + next : previous + next;
+    }
+
+    function emitInterim(text) {
+        if (!text) return;
+        emitTranscript(appendTranscript(pendingFinal || '', text));
+    }
+
+    function emitTranscript(text) {
+        if (!text) return;
+        setInterim(text);
+        if (hooks && hooks.onInterim) hooks.onInterim(text);
+    }
+
+    function finishIdle() {
+        active = false;
+        recognition = null;
+        srStarted = false;
+        pendingRelease = false;
+        if (restartTimer !== null) {
+            window.clearTimeout(restartTimer);
+            restartTimer = null;
+        }
+        hideCard();
+        if (hooks && hooks.onStateChange) hooks.onStateChange('idle');
+        hooks = null;
+    }
 
     function finishFinal(text) {
         var cb = hooks;
         active = false;
+        recognition = null;
+        srStarted = false;
+        pendingRelease = false;
         pendingFinal = null;
+        if (restartTimer !== null) {
+            window.clearTimeout(restartTimer);
+            restartTimer = null;
+        }
         hideCard();
         if (cb && text && cb.onFinal) cb.onFinal(text);
         if (cb && cb.onStateChange) cb.onStateChange('idle');
@@ -43,13 +83,9 @@
 
     function receiveFinal(text) {
         text = (text || '').trim();
-        if (!released) {
-            pendingFinal = text;
-            setInterim(text);
-            if (text && hooks && hooks.onInterim) hooks.onInterim(text);
-        } else {
-            finishFinal(text);
-        }
+        if (text) pendingFinal = appendTranscript(pendingFinal || '', text);
+        emitTranscript(pendingFinal || '');
+        if (released) finishFinal(pendingFinal || '');
     }
 
     function isWeChat() {
@@ -137,61 +173,58 @@
 
         if (ev.event === 'start') {
             showCard();
+            if (pendingFinal) emitTranscript(pendingFinal);
             if (hooks.onStateChange) hooks.onStateChange('listening');
         } else if (ev.event === 'level') {
             setLevel(ev.value);
         } else if (ev.event === 'partial') {
-            if (ev.text) {
-                setInterim(ev.text);
-                if (hooks.onInterim) hooks.onInterim(ev.text);
-            }
+            emitInterim(ev.text);
         } else if (ev.event === 'final') {
             receiveFinal(ev.text);
         } else if (ev.event === 'error') {
-            active = false;
-            hideCard();
-            if (hooks.onStateChange) hooks.onStateChange('idle');
-            if (hooks.onError) hooks.onError(ev.message || '语音识别失败');
-            hooks = null;
+            var cb = hooks;
+            finishIdle();
+            if (cb && cb.onError) cb.onError(ev.message || '语音识别失败');
         } else if (ev.event === 'end') {
-            active = false;
-            hideCard();
-            if (hooks.onStateChange) hooks.onStateChange('idle');
-            hooks = null;
+            if (released) finishFinal(pendingFinal || '');
         }
     };
 
     // ================= 浏览器（Web Speech）按住语义 =================
-    function startViaBrowser(cb) {
+    function startViaBrowser(cb, restarting) {
         if (!SR) {
             if (cb.onUnsupported) cb.onUnsupported(isWeChat() ? 'wechat' : 'unsupported');
+            finishIdle();
             return;
         }
         try {
             recognition = new SR();
         } catch (e) {
             if (cb.onUnsupported) cb.onUnsupported('unsupported');
+            finishIdle();
             return;
         }
-        recognition.lang = 'zh-CN';
-        recognition.interimResults = true;
-        recognition.continuous = false;
-        recognition.maxAlternatives = 1;
+        var currentRecognition = recognition;
+        currentRecognition.lang = 'zh-CN';
+        currentRecognition.interimResults = true;
+        currentRecognition.continuous = true;
+        currentRecognition.maxAlternatives = 1;
         srStarted = false;
-        pendingRelease = false;
-        finalFired = false;
+        if (!restarting) pendingRelease = false;
 
-        recognition.onstart = function () {
+        currentRecognition.onstart = function () {
+            if (!active || currentRecognition !== recognition) return;
             srStarted = true;
             showCard();
+            if (pendingFinal) emitTranscript(pendingFinal);
             if (cb.onStateChange) cb.onStateChange('listening');
             // 点按极快：start 回来时手指已经松开
             if (pendingRelease) {
-                try { recognition.stop(); } catch (e) { /* ignore */ }
+                try { currentRecognition.stop(); } catch (e) { /* ignore */ }
             }
         };
 
-        recognition.onresult = function (e) {
+        currentRecognition.onresult = function (e) {
             var interim = '';
             var finalText = '';
             for (var i = e.resultIndex; i < e.results.length; i++) {
@@ -199,44 +232,51 @@
                 if (r.isFinal) finalText += r[0].transcript;
                 else interim += r[0].transcript;
             }
-            if (interim) {
-                setInterim(interim);
-                if (cb.onInterim) cb.onInterim(interim);
-            }
-            if (finalText && !finalFired) {
-                finalFired = true;
-                receiveFinal(finalText);
-            }
+            if (finalText) receiveFinal(finalText);
+            if (interim) emitInterim(interim);
         };
 
-        recognition.onerror = function (e) {
+        currentRecognition.onerror = function (e) {
             if (cancelled) return;  // abort() 会跟一个 error，忽略
-            // 松手后没说话（no-speech）/极短录音：安静结束，不打扰
+            // 识别服务通常在一段静音后报 no-speech；onend 会在按住期间重启。
+            if ((e.error === 'no-speech' || e.error === 'aborted') && !released) return;
+            // 松手后没说话/极短录音：安静结束，不打扰。
             if (released && (e.error === 'no-speech' || e.error === 'aborted')) return;
             if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
                 if (cb.onUnsupported) cb.onUnsupported('permission');
-                return;
+                finishIdle();
+            } else {
+                var map = {
+                    'audio-capture': '找不到麦克风设备',
+                    'network': '语音服务网络异常',
+                };
+                finishIdle();
+                if (cb.onError) cb.onError(map[e.error] || '没有听清，请按住重说');
             }
-            var map = {
-                'audio-capture': '找不到麦克风设备',
-                'network': '语音服务网络异常',
-            };
-            if (cb.onError) cb.onError(map[e.error] || '没有听清，请按住重说');
         };
 
-        recognition.onend = function () {
+        currentRecognition.onend = function () {
             srStarted = false;
-            if (!active) return;
-            if (!released && pendingFinal !== null) return;
-            active = false;
-            hideCard();
-            if (cb.onStateChange) cb.onStateChange('idle');
-            hooks = null;
+            if (!active || currentRecognition !== recognition) return;
+            if (!released && !cancelled) {
+                restartTimer = window.setTimeout(function () {
+                    restartTimer = null;
+                    if (!active) return;
+                    if (released) {
+                        finishFinal(pendingFinal || '');
+                    } else {
+                        startViaBrowser(cb, true);
+                    }
+                }, 120);
+                return;
+            }
+            finishFinal(pendingFinal || '');
         };
 
         try {
-            recognition.start();
+            currentRecognition.start();
         } catch (e) {
+            finishIdle();
             if (cb.onError) cb.onError('语音启动中，请稍后再试');
         }
     }
@@ -253,6 +293,10 @@
             cancelled = false;
             released = false;
             pendingFinal = null;
+            if (restartTimer !== null) {
+                window.clearTimeout(restartTimer);
+                restartTimer = null;
+            }
 
             var bridge = apkBridge();
             if (bridge) {
@@ -276,10 +320,6 @@
         release: function () {
             if (!active || released) return;
             released = true;
-            if (pendingFinal !== null) {
-                finishFinal(pendingFinal);
-                return;
-            }
             var bridge = apkBridge();
             if (bridge) {
                 try { bridge.release(); } catch (e) { /* ignore */ }
@@ -290,6 +330,7 @@
                     try { recognition.stop(); } catch (e) { /* ignore */ }
                 } else {
                     pendingRelease = true;
+                    if (restartTimer === null) finishFinal(pendingFinal || '');
                 }
             }
         },

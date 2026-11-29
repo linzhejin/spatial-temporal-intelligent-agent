@@ -2603,12 +2603,7 @@
         syncMuteIcon();
 
         var routeState = state.routeStore ? state.routeStore.current() : null;
-        var navRequest = routeState ? {
-            start: routeState.start,
-            end: routeState.end,
-            constraints: routeState.hard_constraints || {},
-            weights: routeState.strategy && routeState.strategy.weights,
-        } : { end: route.end || null };
+        var navRequest = routeState || { end: route.end || null };
         var ok = Nav.start({
             map: state.map,
             routeData: route,
@@ -2630,6 +2625,9 @@
                 trackEvent('nav_arrive', { mode: route.mode || 'walk' });
             },
             onToast: showNavToast,
+            onRouteState: function (nextRouteState) {
+                adoptRouteState({ route_state: nextRouteState });
+            },
             onProgress: function (path) {
                 if (state.recommendedLine) {
                     state.recommendedLine.setLatLngs(path.map(function (point) {

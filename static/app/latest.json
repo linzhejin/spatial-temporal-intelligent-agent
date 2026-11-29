@@ -1,12 +1,11 @@
 {
-  "versionCode": 7,
-  "versionName": "1.4.2",
+  "versionCode": 8,
+  "versionName": "1.4.3",
   "apkUrl": "https://whuspati.online/app/whu-walker.apk",
-  "sha256": "1e0fd35365dae38de96ba67e2c87ecf6d59ee62fed732805d510003f48cb82d9",
-  "publishedAt": "2026-11-06",
+  "sha256": "98f9894666e9508b77036dc6510b3d9b28ff2e10ee88166cadfd91c872b9bbc5",
+  "publishedAt": "2026-11-29",
   "changelog": [
-    "改进多轮对话与地点、路线任务的连续处理",
-    "后台返回和页面刷新保留当前会话，关闭应用后重新打开开始新会话",
-    "处理失败时可重试或取消，并保留已有条件"
+    "偏航重算保留未到达的途经点、路线约束和策略",
+    "按住说话在停顿后自动续听，松开后再发送"
   ]
 }

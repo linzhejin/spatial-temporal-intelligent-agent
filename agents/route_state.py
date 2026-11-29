@@ -37,6 +37,122 @@ class RouteStateVersionConflict(ValueError):
     """Raised when route data changed after the state was issued."""
 
 
+def _navigation_start(raw):
+    if not isinstance(raw, dict) or raw.get("type") != "coord":
+        raise ValueError("navigation progress requires a coordinate start")
+    coordinates = raw.get("coordinates")
+    if not isinstance(coordinates, dict):
+        raise ValueError("navigation progress start coordinates are required")
+    try:
+        lng, lat = float(coordinates.get("lng")), float(coordinates.get("lat"))
+    except (TypeError, ValueError):
+        raise ValueError("navigation progress start coordinates are invalid") from None
+    if (not math.isfinite(lng) or not math.isfinite(lat)
+            or not -180 <= lng <= 180 or not -90 <= lat <= 90):
+        raise ValueError("navigation progress start coordinates are invalid")
+    return {
+        **deepcopy(raw),
+        "type": "coord",
+        "coordinates": {"lng": lng, "lat": lat},
+        "name": str(raw.get("name") or "我的位置"),
+    }
+
+
+def _navigation_via_points(via):
+    if isinstance(via, dict) and via.get("type") == "multi":
+        points = via.get("points")
+        if not isinstance(points, list):
+            raise ValueError("route via points are invalid")
+        return deepcopy(points)
+    return [deepcopy(via)] if isinstance(via, dict) else []
+
+
+def _set_remaining_via(state, points):
+    if points:
+        state["route_kind"] = "itinerary" if state["route_kind"] == "itinerary" else "via"
+        state["via"] = ({"type": "multi", "points": deepcopy(points)}
+                        if len(points) > 1 else deepcopy(points[0]))
+    else:
+        state["route_kind"] = "direct"
+        state["via"] = None
+        state["itinerary"] = None
+
+
+def _apply_navigation_progress(state, progress):
+    if not isinstance(progress, dict) or set(progress) != {
+        "start", "completed_via_count", "current_leg_index",
+    }:
+        raise ValueError("navigation_progress fields are invalid")
+    completed = progress.get("completed_via_count")
+    leg_index = progress.get("current_leg_index")
+    if (isinstance(completed, bool) or not isinstance(completed, int) or completed < 0
+            or isinstance(leg_index, bool) or not isinstance(leg_index, int) or leg_index < 0):
+        raise ValueError("navigation progress indices are invalid")
+
+    out = deepcopy(state)
+    out["start"] = _navigation_start(progress.get("start"))
+    kind = out["route_kind"]
+
+    if kind in {"via", "itinerary"}:
+        if leg_index != 0:
+            raise ValueError("non-multimodal navigation leg index must be zero")
+        points = _navigation_via_points(out.get("via"))
+        if completed > len(points):
+            raise ValueError("completed via count exceeds the route stops")
+        _set_remaining_via(out, points[completed:])
+    elif kind == "tour":
+        if leg_index != 0:
+            raise ValueError("non-multimodal navigation leg index must be zero")
+        tour = out["tour"]
+        points = tour.get("pois")
+        if not isinstance(points, list) or completed > len(points):
+            raise ValueError("completed tour stop count exceeds the route stops")
+        remaining = deepcopy(points[completed:])
+        if not tour.get("loop", True) and remaining:
+            end = out["end"]
+            last = remaining[-1]
+            if end.get("name") and end.get("name") == last.get("name"):
+                remaining = remaining[:-1]
+        _set_remaining_via(out, remaining)
+        out["tour"] = None
+    elif kind == "multimodal":
+        if completed != 0:
+            raise ValueError("multimodal navigation does not accept via completion counts")
+        legs = out["legs"]
+        if leg_index >= len(legs):
+            raise ValueError("current leg index exceeds the route legs")
+        remaining = deepcopy(legs[leg_index:])
+        if len(remaining) >= 2:
+            out["legs"] = remaining
+            out["travel_mode"] = (
+                remaining[0].get("travel_mode") or remaining[0].get("mode")
+                or out["travel_mode"]
+            )
+            out["end"] = deepcopy(remaining[-1]["end"])
+        else:
+            final_leg = remaining[0]
+            out["end"] = deepcopy(final_leg["end"])
+            out["travel_mode"] = (
+                final_leg.get("travel_mode") or final_leg.get("mode")
+                or out["travel_mode"]
+            )
+            out["legs"] = []
+            via = final_leg.get("via")
+            if isinstance(via, dict):
+                out["route_kind"] = "via"
+                out["via"] = deepcopy(via)
+            else:
+                out["route_kind"] = "direct"
+                out["via"] = None
+    else:
+        if completed != 0 or leg_index != 0:
+            raise ValueError("direct navigation progress indices are invalid")
+
+    out["route_id"] = _route_id()
+    out.pop("reuse_certificate", None)
+    return validate_route_state(out)
+
+
 def current_data_version(graph=None) -> str:
     """Hash the effective graph and local source bytes used by replanning."""
     if graph is None:
@@ -187,9 +303,12 @@ def apply_change(state, change) -> dict:
         {"travel_mode"},
         {"strategy"},
         {"refresh_road_conditions"},
+        {"navigation_progress"},
     ):
         raise ValueError("change must contain exactly one supported field")
     out = deepcopy(validate_route_state(state))
+    if "navigation_progress" in change:
+        return _apply_navigation_progress(out, change["navigation_progress"])
     if "refresh_road_conditions" in change:
         if change["refresh_road_conditions"] is not True:
             raise ValueError("refresh_road_conditions must be true")

@@ -101,6 +101,7 @@ public class MainActivity extends Activity {
     private boolean volumeWarned = false;   // 媒体音量为 0 的提示每次运行只发一次
     private SpeechRecognizer recognizer;
     private boolean pendingVoiceStart = false;  // 等麦克风授权后自动开始
+    private boolean pendingVoiceRelease = false; // 权限弹窗期间松手
     // ===== 按住说话状态 =====
     private final List<ComponentName> asrServices = new ArrayList<>();  // 本机可用识别服务（厂商优先）
     private int asrServiceIdx = 0;
@@ -114,12 +115,12 @@ public class MainActivity extends Activity {
     private boolean asrReady = false;        // 当前服务已 onReadyForSpeech
     private boolean asrStarting = false;     // 已 startListening，等待首个回调
     private final Handler asrHandler = new Handler(Looper.getMainLooper());
-    private Runnable maxHoldTask = null;     // 30s 自动松手
     private Runnable finishGuardTask = null; // 松手后无结果兜底
     private Runnable startTimeoutTask = null; // startListening 后长时间无响应→换服务
-    private static final long MAX_HOLD_MS = 30000L;
+    private Runnable segmentRestartTask = null; // 一段识别结束后按住期间继续聆听
     private static final long FINISH_GUARD_MS = 2500L;
     private static final long START_TIMEOUT_MS = 2500L;
+    private static final long SEGMENT_RESTART_MS = 120L;
 
     // 应用内更新状态
     private boolean updatePromptShown = false;          // 一次运行最多弹一次
@@ -752,11 +753,14 @@ public class MainActivity extends Activity {
             mainHandler.post(new Runnable() {
                 @Override
                 public void run() {
+                    if (holdActive || pendingVoiceStart) return;
                     if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                         pendingVoiceStart = true;
+                        pendingVoiceRelease = false;
                         requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, RECORD_PERM_REQ);
                         return;
                     }
+                    pendingVoiceRelease = false;
                     beginHolding();
                 }
             });
@@ -766,7 +770,10 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void release() {
             mainHandler.post(new Runnable() {
-                @Override public void run() { finishHolding(); }
+                @Override public void run() {
+                    if (pendingVoiceStart) pendingVoiceRelease = true;
+                    else finishHolding();
+                }
             });
         }
 
@@ -776,6 +783,7 @@ public class MainActivity extends Activity {
             mainHandler.post(new Runnable() {
                 @Override public void run() {
                     pendingVoiceStart = false;  // 权限弹窗期间取消：授权后也不再启动
+                    pendingVoiceRelease = false;
                     cancelHolding();
                 }
             });
@@ -826,6 +834,7 @@ public class MainActivity extends Activity {
     }
 
     private void beginHolding() {
+        if (holdActive) return;
         ensureAsrServices();
         asrUsingDefault = false;
         holdActive = true;
@@ -839,11 +848,6 @@ public class MainActivity extends Activity {
         } else {
             bindAndStart(asrServiceIdx);
         }
-        // 最长 30 秒自动松手
-        maxHoldTask = new Runnable() {
-            @Override public void run() { if (holdActive && !holdReleased) finishHolding(); }
-        };
-        asrHandler.postDelayed(maxHoldTask, MAX_HOLD_MS);
     }
 
     private void bindAndStart(int idx) {
@@ -936,6 +940,10 @@ public class MainActivity extends Activity {
                         if (holdReleased) {
                             emitVoiceEvent("end", null, null);
                             cleanupHold();
+                        } else {
+                            asrStarting = false;
+                            asrReady = false;
+                            scheduleSegmentRestart(asrCurrentCn);
                         }
                         return;
                     }
@@ -956,10 +964,16 @@ public class MainActivity extends Activity {
                     String text = (list != null && !list.isEmpty() && list.get(0) != null) ? list.get(0).trim() : "";
                     if (!TextUtils.isEmpty(text)) {
                         emitVoiceEvent("final", text, null);
-                    } else {
+                    } else if (holdReleased) {
                         emitVoiceEvent("end", null, null);
                     }
-                    cleanupHold();
+                    if (holdReleased) {
+                        cleanupHold();
+                    } else {
+                        asrStarting = false;
+                        asrReady = false;
+                        scheduleSegmentRestart(asrCurrentCn);
+                    }
                 }
 
                 @Override
@@ -1006,6 +1020,7 @@ public class MainActivity extends Activity {
 
     private void tryNextService() {
         cancelStartTimeout();
+        cancelSegmentRestart();
         destroyRecognizer();
         if (asrUsingDefault) {
             // 默认识别器也失败：放弃本轮
@@ -1032,7 +1047,7 @@ public class MainActivity extends Activity {
         if (!holdActive) return;
         if (holdCancelled) { cleanupHold(); return; }
         holdReleased = true;
-        cancelMaxHold();
+        cancelSegmentRestart();
         // 服务还没 ready（还在枚举/切换）：等 ready 后立即 stop —— 用小轮询兜底
         if (recognizer != null && asrReady) {
             try { recognizer.stopListening(); } catch (Exception e) { /* ignore */ }
@@ -1044,7 +1059,7 @@ public class MainActivity extends Activity {
         if (!holdActive) return;
         holdCancelled = true;
         holdReleased = true;
-        cancelMaxHold();
+        cancelSegmentRestart();
         cancelStartTimeout();
         cancelFinishGuard();
         destroyRecognizer();
@@ -1073,14 +1088,32 @@ public class MainActivity extends Activity {
         asrStarting = false;
         asrReady = false;
         asrUsingDefault = false;
-        cancelMaxHold();
+        pendingVoiceRelease = false;
+        cancelSegmentRestart();
         cancelStartTimeout();
         cancelFinishGuard();
         destroyRecognizer();
     }
 
-    private void cancelMaxHold() {
-        if (maxHoldTask != null) { asrHandler.removeCallbacks(maxHoldTask); maxHoldTask = null; }
+    private void scheduleSegmentRestart(final ComponentName service) {
+        cancelSegmentRestart();
+        if (!holdActive || holdReleased || holdCancelled || recognizer == null) return;
+        final SpeechRecognizer finishedRecognizer = recognizer;
+        segmentRestartTask = new Runnable() {
+            @Override public void run() {
+                segmentRestartTask = null;
+                if (!holdActive || holdReleased || holdCancelled
+                        || recognizer == null || recognizer != finishedRecognizer) return;
+                startListeningIntent(service);
+            }
+        };
+        asrHandler.postDelayed(segmentRestartTask, SEGMENT_RESTART_MS);
+    }
+    private void cancelSegmentRestart() {
+        if (segmentRestartTask != null) {
+            asrHandler.removeCallbacks(segmentRestartTask);
+            segmentRestartTask = null;
+        }
     }
     private void cancelFinishGuard() {
         if (finishGuardTask != null) { asrHandler.removeCallbacks(finishGuardTask); finishGuardTask = null; }
@@ -1480,9 +1513,13 @@ public class MainActivity extends Activity {
             boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
             if (granted && pendingVoiceStart) {
                 pendingVoiceStart = false;
+                boolean releaseAfterStart = pendingVoiceRelease;
+                pendingVoiceRelease = false;
                 beginHolding();
+                if (releaseAfterStart) finishHolding();
             } else if (!granted) {
                 pendingVoiceStart = false;
+                pendingVoiceRelease = false;
                 emitVoiceEvent("error", null, "麦克风权限被拒绝，可在系统设置中开启");
             }
         } else if (requestCode == LOC_PERM_REQ) {

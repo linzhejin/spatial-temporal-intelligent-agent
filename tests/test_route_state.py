@@ -92,6 +92,86 @@ def test_itinerary_state_preserves_budget_and_stop_duration_across_changes():
     assert changed["via"]["points"] == itinerary["via"]["points"]
 
 
+def test_navigation_progress_replans_from_current_location_and_keeps_unvisited_vias():
+    route = deepcopy(BASE)
+    route.update(
+        route_kind="via",
+        via={"type": "multi", "points":[
+            {"name": "樱顶", "type": "poi"},
+            {"name": "老图书馆", "type": "poi"},
+        ]},
+    )
+    location = {
+        "type": "coord",
+        "coordinates": {"lng": 114.36, "lat": 30.53},
+        "name": "我的位置",
+    }
+
+    changed = apply_change(route, {"navigation_progress": {
+        "start": location, "completed_via_count": 1, "current_leg_index": 0,
+    }})
+
+    assert changed["start"] == location
+    assert changed["end"] == route["end"]
+    assert changed["route_kind"] == "via"
+    assert changed["via"] == {"name": "老图书馆", "type": "poi"}
+    assert changed["hard_constraints"] == route["hard_constraints"]
+    assert changed["strategy"] == route["strategy"]
+    assert changed["route_id"] != route["route_id"]
+
+
+def test_navigation_progress_drops_completed_tour_stops_but_keeps_loop_endpoint():
+    route = deepcopy(BASE)
+    route.update(
+        route_kind="tour",
+        start={"name": "珞珈门", "type": "poi"},
+        end={"name": "珞珈门", "type": "poi"},
+        via=None,
+        tour={"theme": "scenery", "loop": True, "pois": [
+            {"name": "樱顶", "type": "poi"},
+            {"name": "老图书馆", "type": "poi"},
+        ]},
+    )
+
+    changed = apply_change(route, {"navigation_progress": {
+        "start": {"type": "coord", "coordinates": {"lng": 114.36, "lat": 30.53}},
+        "completed_via_count": 1,
+        "current_leg_index": 0,
+    }})
+
+    assert changed["route_kind"] == "via"
+    assert changed["start"]["type"] == "coord"
+    assert changed["end"] == route["end"]
+    assert changed["via"] == {"name": "老图书馆", "type": "poi"}
+    assert changed["tour"] is None
+
+
+def test_navigation_progress_keeps_remaining_multimodal_legs_in_order():
+    route = deepcopy(BASE)
+    route.update(
+        route_kind="multimodal",
+        via=None,
+        legs=[
+            {"end": {"name": "珞珈门", "type": "poi"}, "travel_mode": "walk"},
+            {"end": {"name": "樱顶", "type": "poi"}, "travel_mode": "bike",
+             "via": {"name": "老图书馆", "type": "poi"}},
+            {"end": {"name": "图书馆", "type": "poi"}, "travel_mode": "walk"},
+        ],
+        end={"name": "图书馆", "type": "poi"},
+    )
+
+    changed = apply_change(route, {"navigation_progress": {
+        "start": {"type": "coord", "coordinates": {"lng": 114.36, "lat": 30.53}},
+        "completed_via_count": 0,
+        "current_leg_index": 1,
+    }})
+
+    assert changed["route_kind"] == "multimodal"
+    assert changed["travel_mode"] == "bike"
+    assert changed["legs"] == route["legs"][1:]
+    assert changed["end"] == route["end"]
+
+
 def test_itinerary_state_rejects_missing_or_invalid_budget():
     itinerary = deepcopy(BASE)
     itinerary.update(

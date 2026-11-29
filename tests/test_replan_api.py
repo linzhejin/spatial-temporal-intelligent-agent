@@ -381,6 +381,48 @@ def test_multimodal_change_applies_mode_to_every_leg():
     assert [leg["mode"] for leg in arguments["legs"]] == ["drive", "drive"]
 
 
+def test_navigation_progress_replan_targets_only_unvisited_via_stops(client):
+    state = _state_for("via")
+    state["via"] = {"type": "multi", "points": [
+        {"name": "樱顶", "type": "poi"},
+        {"name": "老图书馆", "type": "poi"},
+    ]}
+    change = {"navigation_progress": {
+        "start": {
+            "type": "coord",
+            "coordinates": {"lng": 114.36, "lat": 30.53},
+            "name": "我的位置",
+        },
+        "completed_via_count": 1,
+        "current_leg_index": 0,
+    }}
+    expected = _verified_replan_state(state, change, conditions=[])
+    payload = {
+        "recommended": [{"lng": 114.36, "lat": 30.53}, {"lng": 114.37, "lat": 30.54}],
+        "distance_m": 1000,
+        "mode": "walk",
+        "route_state": expected,
+        "route_verification": {"status": "pass"},
+    }
+
+    def execute(name, arguments, _context):
+        assert name == "plan_via_route"
+        assert arguments["start"] == change["navigation_progress"]["start"]
+        assert arguments["end"] == state["end"]
+        assert arguments["via_name"] == "老图书馆"
+        return payload, {"route": payload}
+
+    with patch("api.routes.list_conditions", return_value=[]), \
+         patch("agents.tools.execute_tool", side_effect=execute):
+        response = client.post(
+            "/api/route/replan",
+            json={"route_state": state, "change": change},
+        )
+
+    assert response.status_code == 200
+    assert response.get_json()["data"]["route_state"]["via"] == expected["via"]
+
+
 def test_replan_keeps_verified_tour_order_from_tool(client):
     state = _state_for("tour")
     state["tour"]["pois"] = [
