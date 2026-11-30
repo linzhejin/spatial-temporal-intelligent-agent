@@ -1,15 +1,17 @@
 # 珞珈智行：当前进度与接手交接
 
-核对时间：2026-11-29（北京时间）。本轮修复偏航重算保留途经任务、语音按住期间停顿后续听，并完成回归、双远端同步和生产部署；论文稿件与论文实验记录未处理。下方旧交接和研究记录按各自日期理解。
+核对时间：2026-11-30（北京时间）。本轮系统排查访客端与管理端交互，修复管理台长道路名导致事件类型后缀被截断的问题，并通过回归、双远端同步和生产部署；11 月 29 日的导航与语音修复继续生效。论文稿件与论文实验记录未处理。下方旧交接和研究记录按各自日期理解。
 
-**当前状态：**本轮功能代码提交 `b588e57` 已同步至 GitHub、Gitee 和生产。生产服务重启后四个服务均为 active，公网 `/health` 返回 200/ok。偏航重算保留未完成途经点、路线约束与策略；按住说话时浏览器和 Android 原生识别都会在分段结束后续听，松开后再提交文字。
+**当前状态：**生产功能提交 `263ccc1` 已同步至 GitHub、Gitee 和生产，包含 11 月 29 日的路线/语音修复与本轮管理台静态修复。生产从 `d0920f8` 快进更新；本轮只改前端静态资源，未重启服务。四个服务均为 active，公网 `/health` 返回 200/ok，管理台脚本版本为 `20261130-event-name-limit-v1`。
 
-## 0. 当前产品与发布状态（2026-11-29）
+## 0. 当前产品与发布状态（2026-11-30）
 
-- 生产 `/home/ubuntu/campus-spatial-intelligence-agent` 的功能代码为 `b588e57`；`whu-walker`、`whu-agent-worker`、`whu-vision-worker`、`whu-vision-trial-worker` 均 active。本机与公网 `/health` 返回 200，状态为 `ok`；公网 Service Worker 为 `whu-walker-v145`。
+- 生产 `/home/ubuntu/campus-spatial-intelligence-agent` 的功能代码为 `263ccc1`；`whu-walker`、`whu-agent-worker`、`whu-vision-worker`、`whu-vision-trial-worker` 均 active。本机与公网 `/health` 返回 200，状态为 `ok`；公网 Service Worker 为 `whu-walker-v145`，管理台脚本版本为 `20261130-event-name-limit-v1`。
+- 2026-11-30 交互层修复提交 `263ccc1` 已推送 GitHub、Gitee 并快进部署，旧版本为 `d0920f8`。发布前管理台 HTML/JS 备份位于 `/home/ubuntu/luojia-release-backups/manager-ui-20261130-263ccc1-from-d0920f8`，文件哈希与旧提交对象核对一致；无数据库迁移，静态更新未重启服务。公网 `/manager`、版本化 JS 与 `/health` 均返回 HTTP 200，服务端 JS 与提交对象一致。详见[84 号交互层验收记录](docs/development/84_用户交互层系统排查与修复验收_20261130.md)。
 - Android 更新包已发布为 1.4.3（versionCode 8），SHA-256 为 `98f9894666e9508b77036dc6510b3d9b28ff2e10ee88166cadfd91c872b9bbc5`。生产清单与公网实际 APK 字节哈希一致，APK 签名证书与上一版一致。
 - 发布前数据库、环境配置、道路事件文件和四个服务单元的备份已在临时库恢复验证：`/home/ubuntu/luojia-release-backups/20261129T100404Z-44800596`。备份时 Agent 与视觉任务队列均为空；本次无数据库迁移。
 - 本轮验收：JavaScript 259/259、路线状态和重算 API 47/47、Service Worker 浏览器升级/回退 1/1 通过；Android APK 编译、包版本检查和签名验证通过。尚未在实体手机上验证持续收音，也未进行校园实地 GPS 偏航测试，相关硬件行为不视为现场验收通过。详见[83 号上线验收记录](docs/development/83_偏航重算与语音续听上线验收_20261129.md)。
+- 本次交互层复核：JavaScript 259/259、浏览器 59 项通过/29 项可选环境门控跳过、课程路网与玉兰二门路线测试 12/12 通过。未运行的可选场景、实体 Android 设备和校园现场核验边界见 84 号记录。
 - 已接入线索来源为官方通知（A 级）、网页检索（C 级）、无人机巡检影像（B 级）、用户现场上报（B 级）。天气预警、交管接口、校内电子屏和历史记录采集器保持关闭，不向管理员或用户宣称已经接入。任何来源都只产生待核线索，不会自动发布。
 - 管理台线索接口为 `GET/POST /api/manager/clues`、`POST /api/manager/clues/from-vision`、`GET/PATCH /api/manager/clues/<id>`、`POST /api/manager/clues/<id>/adopt` 和 `/reject`；采用现有双通道管理员鉴权。智能体工具总数为 17，其中新增 `query_road_clues`、`collect_road_clues`、`report_field_clue`。
 - 线索 JSON 文件尚未创建；路况事件仍使用既有 `ROAD_CONDITIONS_FILE`。2026-11-23 发布前的数据库与路况文件备份记录为 `/home/ubuntu/luojia-release-backups/20261123T134356Z-94dbc20e`。
