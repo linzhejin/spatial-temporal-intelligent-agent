@@ -28,6 +28,15 @@ def static_site():
         thread.join(timeout=5)
 
 
+def test_primary_request_textbox_has_programmatic_name(static_site):
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        page.goto(static_site, wait_until="networkidle")
+        expect(page.get_by_role("textbox", name="说说你的出行想法，我来规划")).to_be_visible()
+        browser.close()
+
+
 @pytest.mark.parametrize("mobile", [False, True], ids=["desktop", "mobile-simulation"])
 def test_strategy_is_visible_before_route_and_food_candidates_can_be_paged(static_site, mobile):
     messages = []

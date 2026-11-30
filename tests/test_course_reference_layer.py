@@ -58,6 +58,26 @@ def test_runtime_graph_and_spatial_reference_share_release_fingerprint():
     assert graph.graph["course_release_fingerprint"] == reference["release_fingerprint"]
 
 
+def test_yulan_second_gate_is_available_as_a_walk_route_endpoint(monkeypatch):
+    from api import routes as api_routes
+
+    monkeypatch.setattr(api_routes, "_weather_snapshot", lambda: None)
+    client = create_app().test_client()
+
+    response = client.post("/api/route", json={
+        "start": {"name": "玉兰二门"},
+        "end": {"name": "武汉大学信息学部图书馆"},
+        "travel_mode": "walk",
+        "query": "从玉兰二门步行到武汉大学信息学部图书馆",
+    })
+
+    assert response.status_code == 200, response.get_json()
+    result = response.get_json()["data"]
+    assert result["route_verification"]["status"] == "pass"
+    assert result["endpoint_access"]["起点"]["snap_distance_m"] <= 80
+    assert result["recommended_edge_ids"][0][0] == 1204194363
+
+
 def test_course_coverage_audit_accounts_for_every_road_without_claiming_access():
     path = ROOT / "data" / "course_road_coverage_audit.json"
     audit = json.loads(path.read_text(encoding="utf-8"))

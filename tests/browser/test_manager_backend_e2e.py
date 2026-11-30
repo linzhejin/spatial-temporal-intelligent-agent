@@ -128,7 +128,12 @@ def test_manager_publication_persists_and_user_route_avoids_closed_edge(tmp_path
             stored = road_conditions.list_conditions(include_inactive=True, strict=True)
             assert len(stored) == 1
             event = stored[0]
-            assert event["name"] == f"{snapped_roads[-1]['road_name']} · 活动或人流密集"
+            event_suffix = " · 活动或人流密集"
+            assert len(event["name"]) <= 30
+            assert event["name"].endswith(event_suffix), repr(event["name"])
+            assert event["name"].startswith(
+                snapped_roads[-1]["road_name"][:30 - len(event_suffix)].rstrip()
+            )
             assert event["action"] == "closure"
             assert event["affected_modes"] == ["walk"]
 

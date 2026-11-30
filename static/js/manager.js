@@ -1054,7 +1054,10 @@
     var roadName = state.picked && state.picked.snap && state.picked.snap.road_name;
     var subject = typeof roadName === 'string' && roadName.trim() && roadName !== '未命名道路'
       ? roadName.trim() : '校园道路';
-    return (subject + ' · ' + (typeNames[byId('event-type').value] || '路况事件')).slice(0, 200);
+    var suffix = ' · ' + (typeNames[byId('event-type').value] || '路况事件');
+    var subjectLimit = Math.max(0, 30 - Array.from(suffix).length);
+    var compactSubject = Array.from(subject).slice(0, subjectLimit).join('').trim();
+    return (compactSubject || '校园道路') + suffix;
   }
 
   function updatePublishState() {
