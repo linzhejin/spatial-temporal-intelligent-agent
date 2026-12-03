@@ -21,6 +21,7 @@ import time
 
 from agents import route_state as route_state_module
 from agents import route_reuse as route_reuse_module
+from agents import counterfactual_planner
 from spatial.poi import (
     find_poi_ambiguous, search_by_category, search_pois,
     load_pois, importance_score, _flatten_poi, source_refs_for_poi,
@@ -317,13 +318,41 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "plan_route",
-            "description": "规划起点到终点的路径（多因素优化：距离/坡度/景观）。起点终点都明确时调用。",
+            "description": "规划起点到终点的路径（多因素优化：距离/坡度/景观）。起点终点都明确时调用。若用户意图存在会改变路线的合理歧义，可用 decision_scenarios 对 2–4 种解释反事实规划；只有各情景得到相同路线才提交，否则询问用户。只适用于单段路线，用户明确约束不得放宽。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "start": _ENDPOINT_SCHEMA,
                     "end": _ENDPOINT_SCHEMA,
                     **_PREFERENCE_SCHEMA,
+                    "decision_question": {
+                        "type": "string", "maxLength": 240,
+                        "description": "仅在用户表述存在会影响路线选择的真实歧义时填写；写出区分不同理解的简短问题。",
+                    },
+                    "decision_scenarios": {
+                        "type": "array", "minItems": 2, "maxItems": 4,
+                        "description": "对同一条单段路线的 2 至 4 种合理解释做反事实规划。起终点只能补充同名候选地点 ID 来消解歧义，不能替换用户地点；已明确的用户约束不得放宽。",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "label": {"type": "string", "minLength": 1, "maxLength": 80,
+                                          "description": "面向用户的简洁中文选项，例如‘最短路线’或‘较平坦路线’。"},
+                                "overrides": {
+                                    "type": "object",
+                                    "properties": {
+                                        "start": _ENDPOINT_SCHEMA,
+                                        "end": _ENDPOINT_SCHEMA,
+                                        "mode": {"type": "string", "enum": ["walk", "bike", "drive"]},
+                                        "strategy": {"type": "string", "enum": ["shortest", "recommended", "scenery", "flat"]},
+                                        "constraints": _PREFERENCE_SCHEMA["constraints"],
+                                    },
+                                    "additionalProperties": False,
+                                },
+                            },
+                            "required": ["label", "overrides"],
+                            "additionalProperties": False,
+                        },
+                    },
                 },
                 "required": ["start", "end"],
             },
@@ -2496,7 +2525,36 @@ def _unverified_transfer_gap_m(graph, first_end_node, second_start_node):
         return float("inf")
 
 
+def _tool_plan_route_scenarios(args: dict, ctx: dict | None):
+    """Counterfactually plan plausible readings, then commit only an invariant route."""
+    try:
+        question, prepared = counterfactual_planner.prepare_scenarios(args)
+    except counterfactual_planner.ScenarioInputError as exc:
+        return {"error": exc.code, "message": str(exc)}, None
+
+    context, snapshot_error = _prepare_route_context(ctx)
+    if snapshot_error:
+        return snapshot_error, None
+
+    evaluated = []
+    for label, scenario_args in prepared:
+        scenario_context = dict(context)
+        # A counterfactual branch must neither consume nor issue a user's route proof.
+        for key in ("_reuse_route_state", "_reuse_expected_state", "_route_proof_identity"):
+            scenario_context.pop(key, None)
+        result, artifact = _tool_plan_route(scenario_args, scenario_context)
+        route = (artifact or {}).get("route") if isinstance(artifact, dict) else None
+        if not isinstance(result, dict):
+            return {"error": "decision_scenario_evaluation_failed",
+                    "message": "有一种路线解释未能完成核验，本轮没有提交路线。"}, None
+        evaluated.append({"label": label, "result": result,
+                          "route": route if isinstance(route, dict) else None})
+    return counterfactual_planner.decide_route(question, evaluated)
+
+
 def _tool_plan_route(args, ctx):
+    if isinstance(args, dict) and args.get("decision_scenarios") is not None:
+        return _tool_plan_route_scenarios(args, ctx)
     graph_started = time.perf_counter()
     context, snapshot_error = _prepare_route_context(ctx)
     if snapshot_error:
