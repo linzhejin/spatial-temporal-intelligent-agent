@@ -45,3 +45,29 @@ def test_certificate_fails_closed_for_negative_costs_and_changed_edges_outside_l
     assert certify_unchanged_shortest_path(
         old_graph, disconnected_new_edge, old_path, 0, 2,
     )["reason"] == "changed_edge_outside_old_potential_domain"
+
+
+def test_certificate_preserves_parallel_multigraph_edge_keys_and_checks_new_edges():
+    old_graph = {
+        (0, 1, 0): 2, (0, 1, 1): 9,
+        (1, 2, 0): 3, (0, 2, 0): 8,
+    }
+    old_cost, old_path = shortest_path(old_graph, 0, 2)
+    assert old_cost == 5
+    assert old_path == [(0, 1, 0), (1, 2, 0)]
+
+    non_improving_parallel_edge = {**old_graph, (0, 1, 2): 2.25}
+    improving_parallel_edge = {**old_graph, (0, 1, 2): 1.5}
+
+    safe = certify_unchanged_shortest_path(
+        old_graph, non_improving_parallel_edge, old_path, 0, 2,
+    )
+    unsafe_to_reuse = certify_unchanged_shortest_path(
+        old_graph, improving_parallel_edge, old_path, 0, 2,
+    )
+
+    assert safe["certified"] is True
+    assert shortest_path(non_improving_parallel_edge, 0, 2)[0] == old_cost
+    assert unsafe_to_reuse["certified"] is False
+    assert unsafe_to_reuse["reason"] == "potential_violated"
+    assert shortest_path(improving_parallel_edge, 0, 2)[0] < old_cost

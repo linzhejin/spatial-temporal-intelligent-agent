@@ -13,13 +13,13 @@ import math
 from pathlib import Path
 from typing import Mapping
 
-Edge = tuple[int, int]
+Edge = tuple[int, ...]
 Graph = Mapping[Edge, float]
 
 
 def _valid_weights(graph: Graph) -> bool:
     return all(
-        isinstance(edge, tuple) and len(edge) == 2
+        isinstance(edge, tuple) and len(edge) in (2, 3)
         and isinstance(weight, (int, float))
         and math.isfinite(float(weight)) and float(weight) >= 0
         for edge, weight in graph.items()
@@ -30,11 +30,12 @@ def shortest_path(graph: Graph, start: int, target: int) -> tuple[float, list[Ed
     """Return an exact Dijkstra path for a finite, non-negative edge map."""
     if not _valid_weights(graph):
         raise ValueError("graph must contain finite non-negative edge weights")
-    adjacency: dict[int, list[tuple[int, float]]] = {}
-    for (u, v), weight in graph.items():
-        adjacency.setdefault(u, []).append((v, float(weight)))
+    adjacency: dict[int, list[tuple[int, Edge, float]]] = {}
+    for edge, weight in graph.items():
+        u, v = edge[:2]
+        adjacency.setdefault(u, []).append((v, edge, float(weight)))
     distances = {start: 0.0}
-    previous: dict[int, int] = {}
+    previous_edge: dict[int, Edge] = {}
     queue = [(0.0, start)]
     while queue:
         distance, node = heapq.heappop(queue)
@@ -42,24 +43,28 @@ def shortest_path(graph: Graph, start: int, target: int) -> tuple[float, list[Ed
             continue
         if node == target:
             break
-        for neighbor, weight in adjacency.get(node, []):
+        for neighbor, edge, weight in adjacency.get(node, []):
             candidate = distance + weight
             if candidate < distances.get(neighbor, math.inf):
                 distances[neighbor] = candidate
-                previous[neighbor] = node
+                previous_edge[neighbor] = edge
                 heapq.heappush(queue, (candidate, neighbor))
     if target not in distances:
         return math.inf, []
-    nodes = [target]
-    while nodes[-1] != start:
-        nodes.append(previous[nodes[-1]])
-    nodes.reverse()
-    return distances[target], list(zip(nodes, nodes[1:]))
+    path = []
+    node = target
+    while node != start:
+        edge = previous_edge[node]
+        path.append(edge)
+        node = edge[0]
+    path.reverse()
+    return distances[target], path
 
 
 def _distances_to_target(graph: Graph, target: int) -> dict[int, float]:
     reverse: dict[int, list[tuple[int, float]]] = {}
-    for (u, v), weight in graph.items():
+    for edge, weight in graph.items():
+        u, v = edge[:2]
         reverse.setdefault(v, []).append((u, float(weight)))
     distances = {target: 0.0}
     queue = [(0.0, target)]
@@ -93,7 +98,9 @@ def certify_unchanged_shortest_path(
     result = {"certified": False, "reason": "invalid_input"}
     if not _valid_weights(old_graph) or not _valid_weights(new_graph):
         return result
-    if not old_path or old_path[0][0] != start or old_path[-1][1] != target:
+    if (not old_path or any(not isinstance(edge, tuple) or len(edge) not in (2, 3)
+                            for edge in old_path)
+            or old_path[0][0] != start or old_path[-1][1] != target):
         return result
     if any(left[1] != right[0] for left, right in zip(old_path, old_path[1:])):
         return result
@@ -127,7 +134,7 @@ def certify_unchanged_shortest_path(
     for edge in changed_edges:
         if edge not in new_graph:  # Removing an edge cannot violate a lower bound.
             continue
-        u, v = edge
+        u, v = edge[:2]
         if u not in labels or v not in labels:
             return {**result, "reason": "changed_edge_outside_old_potential_domain",
                     "baseline_cost": baseline_cost,
