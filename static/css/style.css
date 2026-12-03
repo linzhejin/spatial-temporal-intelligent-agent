@@ -731,6 +731,17 @@ body {
     animation: result-in 0.45s ease-out;
 }
 .results-section[hidden] { display: none !important; }
+.route-change-summary {
+    margin: 0;
+    padding: 10px 13px;
+    border-left: 3px solid var(--cherry);
+    border-radius: 3px 8px 8px 3px;
+    background: var(--surface);
+    color: var(--ink-light);
+    font-size: 12px;
+    line-height: 1.65;
+}
+.route-change-summary[hidden] { display: none !important; }
 
 /* ===== Device-specific product modes ===== */
 .desktop-only,

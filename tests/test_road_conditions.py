@@ -2064,3 +2064,79 @@ def test_store_replace_persistent_permission_error_preserves_old_snapshot(monkey
     assert len(attempts) == 6
     assert Path(rc._CONDITIONS_FILE).read_bytes() == old
     assert not list(Path(rc._CONDITIONS_FILE).parent.glob(".road-conditions-*.json"))
+
+
+def test_review_deadline_does_not_expire_or_release_an_active_closure(G, monkeypatch):
+    fixed_now = 2_000_000_000.0
+    monkeypatch.setattr(rc.time, "time", lambda: fixed_now)
+    snap = rc.snap_to_edge(G, *_mid_12_gcj(G))
+    condition = rc.add_condition(
+        "closure", "仍在施工", snap, blocked_modes=["walk"],
+    )
+    assert condition["review_due_at"] == pytest.approx(fixed_now + 24 * 60 * 60)
+
+    monkeypatch.setattr(rc.time, "time", lambda: fixed_now + 25 * 60 * 60)
+    active = rc.list_conditions(strict=True)
+    penalties, closed, applied = rc.resolve_condition_effects(
+        G, active, mode="walk", strict=True,
+    )
+
+    assert not penalties
+    assert applied == 1
+    assert (1, 2, 0) in closed and (2, 1, 0) in closed
+
+
+def test_review_record_is_audited_without_changing_routing_version(G):
+    from agents.route_state import current_road_condition_version
+
+    snap = rc.snap_to_edge(G, *_mid_12_gcj(G))
+    condition = rc.add_condition(
+        "closure", "待复核施工", snap, blocked_modes=["walk"],
+    )
+    before = current_road_condition_version(rc.list_conditions(include_inactive=True))
+    reviewed = rc.review_condition(
+        condition["id"], note="现场再次确认施工围挡仍在原位置，步行暂不可通行。",
+        review_due_at=time.time() + 48 * 60 * 60, actor="review-test",
+    )
+    after = current_road_condition_version(rc.list_conditions(include_inactive=True))
+
+    assert reviewed["audit"][-1]["action"] == "reviewed"
+    assert reviewed["audit"][-1]["actor"] == "review-test"
+    assert reviewed["last_review_note"].startswith("现场再次确认")
+    assert before == after
+
+
+def test_road_condition_review_api_requires_auth_and_records_review(client, G):
+    from agents.route_state import current_road_condition_version
+
+    snap = rc.snap_to_edge(G, *_mid_12_gcj(G))
+    condition = rc.add_condition(
+        "closure", "路况复核接口", snap, blocked_modes=["walk"],
+    )
+    version_before = current_road_condition_version(rc.list_conditions(include_inactive=True))
+    endpoint = f"/api/road-conditions/{condition['id']}/review"
+    due = time.time() + 48 * 60 * 60
+
+    denied = client.post(endpoint, json={
+        "note": "已现场复核并确认仍在施工。", "review_due_at": due,
+    })
+    invalid = client.post(endpoint, json={
+        "note": "不清楚", "review_due_at": due,
+    }, headers={"X-Admin-Token": "test-token-xyz"})
+    saved = client.post(endpoint, json={
+        "note": "已现场复核并确认仍在施工。", "review_due_at": due,
+    }, headers={"X-Admin-Token": "test-token-xyz"})
+    version_after = current_road_condition_version(rc.list_conditions(include_inactive=True))
+
+    assert denied.status_code == 401
+    assert invalid.status_code == 400
+    assert saved.status_code == 200
+    assert saved.get_json()["data"]["condition"]["audit"][-1]["action"] == "reviewed"
+    assert version_before == version_after
+    admin_item = client.get(
+        "/api/road-conditions?all=1", headers={"X-Admin-Token": "test-token-xyz"},
+    ).get_json()["data"]["conditions"][0]
+    assert admin_item["review_status"] == "scheduled"
+    public_item = client.get("/api/road-conditions").get_json()["data"]["conditions"][0]
+    assert "review_due_at" not in public_item
+    assert "last_review_note" not in public_item

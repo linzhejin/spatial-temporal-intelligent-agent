@@ -104,6 +104,68 @@ def test_weighted_strategy_never_returns_route_beyond_cap(detour_graph, monkeypa
     assert result["length_capped"] is True
 
 
+def test_pareto_strategy_selects_scenic_route_only_when_detour_limit_allows_it(
+    detour_graph, monkeypatch,
+):
+    monkeypatch.setattr(routing_module, "_should_degrade_annotations", lambda: None)
+    result = compute_route(
+        detour_graph, 1, 4, strategy_name="scenery",
+        weights={"distance": 0.5, "slope": 0.1, "scenery": 0.4},
+        detour_cap=2.0, road_conditions=[], include_pareto_frontier=True,
+    )
+
+    assert result["recommended_length_m"] == 160.0
+    assert result["pareto_decision"]["status"] == "complete"
+    assert result["pareto_decision"]["selection_rule"] == "min_scenery_deficit_within_route_limits"
+    assert result["pareto_frontier"]["frontier_size"] >= 2
+    assert all("edges" in item for item in result["pareto_frontier"]["alternatives"])
+
+
+def test_minimax_reference_point_can_select_a_nonconvex_pareto_compromise():
+    routes = [
+        {"id": "short", "distance_m": 1, "slope_step_burden_m": 0,
+         "scenery_deficit_m": 6, "duration_min": 1,
+         "unknown_annotation_m": 0, "outside_road_m": 0},
+        {"id": "compromise", "distance_m": 3, "slope_step_burden_m": 0,
+         "scenery_deficit_m": 5, "duration_min": 2,
+         "unknown_annotation_m": 0, "outside_road_m": 0},
+        {"id": "scenic", "distance_m": 6, "slope_step_burden_m": 0,
+         "scenery_deficit_m": 1, "duration_min": 3,
+         "unknown_annotation_m": 0, "outside_road_m": 0},
+    ]
+
+    selected, rule = routing_module._select_pareto_route(
+        routes, "recommended", {"distance": 0.5, "slope": 0.0, "scenery": 0.5},
+    )
+
+    assert selected["id"] == "compromise"
+    assert rule == "weighted_chebyshev_minimax_deviation"
+    assert all("_weighted_regret" not in route for route in routes)
+
+
+def test_incomplete_pareto_search_keeps_the_verified_route_and_marks_frontier_incomplete(
+    detour_graph, monkeypatch,
+):
+    monkeypatch.setattr(routing_module, "_should_degrade_annotations", lambda: None)
+
+    def incomplete(*_args, **_kwargs):
+        raise routing_module.BudgetSearchIncomplete(
+            "达到标签上限", labels_generated=123,
+        )
+
+    monkeypatch.setattr(routing_module, "_pareto_routes", incomplete)
+    result = compute_route(
+        detour_graph, 1, 4, strategy_name="shortest", road_conditions=[],
+        include_pareto_frontier=True,
+    )
+
+    assert result["recommended_edges"] == result["shortest_edges"]
+    assert result["pareto_decision"]["status"] == "incomplete"
+    assert result["pareto_decision"]["fallback"] == "previously_verified_scalar_strategy_route"
+    assert result["pareto_frontier"]["status"] == "incomplete"
+    assert "alternatives" not in result["pareto_frontier"]
+
+
 def test_hard_distance_budget_uses_feasible_shortest_when_scenic_detour_exceeds_it(
     detour_graph, monkeypatch,
 ):

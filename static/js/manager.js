@@ -2,7 +2,7 @@
   'use strict';
 
   var legacyDismissedVisionStorageKey = 'managerDismissedVisionJobs';
-  var state = { csrf: '', map: null, eventLayers: null, visionLayers: null, eventItems: [], preview: null, anchorMarker: null, pickFeedbackLayers: [], pickRequestId: 0, picked: null, anchor: null, sourceJobId: null, sourceCandidateIndex: null, reviewDrafts: {}, editingEventId: null, eventEditBusy: false, legacyDismissedVisionJobs: loadLegacyDismissedVisionJobs(), deletedVisionJobs: new Set(), visionDeleteBusy: new Set(), legacyDeleteBusy: false, picking: false, pickPurpose: null, selectedRegionForRoad: null, maxImageBytes: 24 * 1024 * 1024, maxVideoBytes: 1024 * 1024 * 1024, uploadChunkBytes: 8 * 1024 * 1024, inferenceReady: false, floodAssistance: { ready: false }, visionCapabilities: {}, visionStatusBusy: false, visionUploadBusy: false, mediaPreviewUrl: '', mediaInvalidReason: '', impactPreviewRequestId: 0, observationRegions: [], observationScenes: [], observationSceneId: null, frameSignature: null, currentRegionPoints: [], drawingRegion: false, mediaObjectUrl: null, poll: null, djiTrackPoints: [], djiTrackLayers: [], djiTrackTimedCoordinates: [], djiPlaybackLayer: null, clues: [], clueDetail: null, selectedClueId: null, clueBusy: false, clueDetailBusy: false, clueMap: null, clueMapLayers: null, clueSelectedCandidate: -1, clueBinding: null, cluePickingCandidate: false, clueForm: null, cluePendingOpen: '', clueMergeIds: new Set() };
+  var state = { csrf: '', map: null, eventLayers: null, visionLayers: null, eventItems: [], preview: null, anchorMarker: null, pickFeedbackLayers: [], pickRequestId: 0, picked: null, anchor: null, sourceJobId: null, sourceCandidateIndex: null, reviewDrafts: {}, editingEventId: null, eventEditBusy: false, reviewingEventId: null, eventReviewBusy: false, legacyDismissedVisionJobs: loadLegacyDismissedVisionJobs(), deletedVisionJobs: new Set(), visionDeleteBusy: new Set(), legacyDeleteBusy: false, picking: false, pickPurpose: null, selectedRegionForRoad: null, maxImageBytes: 24 * 1024 * 1024, maxVideoBytes: 1024 * 1024 * 1024, uploadChunkBytes: 8 * 1024 * 1024, inferenceReady: false, floodAssistance: { ready: false }, visionCapabilities: {}, visionStatusBusy: false, visionUploadBusy: false, mediaPreviewUrl: '', mediaInvalidReason: '', impactPreviewRequestId: 0, observationRegions: [], observationScenes: [], observationSceneId: null, frameSignature: null, currentRegionPoints: [], drawingRegion: false, mediaObjectUrl: null, poll: null, djiTrackPoints: [], djiTrackLayers: [], djiTrackTimedCoordinates: [], djiPlaybackLayer: null, clues: [], clueDetail: null, selectedClueId: null, clueBusy: false, clueDetailBusy: false, clueMap: null, clueMapLayers: null, clueSelectedCandidate: -1, clueBinding: null, cluePickingCandidate: false, clueForm: null, cluePendingOpen: '', clueMergeIds: new Set() };
   var pendingVisionUploadKey = 'whu-walker-pending-vision-video-v1';
   var visionPreviewStates = new Map();
   var playingVisionVideos = new Set();
@@ -1693,9 +1693,10 @@
 
   function eventEditTimestamp(value) {
     var text = String(value || '').trim();
-    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(text)) return NaN;
-    var milliseconds = Date.parse(text + '+08:00');
-    if (!Number.isFinite(milliseconds) || eventEditDateTime(milliseconds / 1000) !== text) return NaN;
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(text)) return NaN;
+    var normalized = text.length === 16 ? text + ':00' : text;
+    var milliseconds = Date.parse(normalized + '+08:00');
+    if (!Number.isFinite(milliseconds) || eventEditDateTime(milliseconds / 1000) !== normalized) return NaN;
     return milliseconds / 1000;
   }
 
@@ -1773,6 +1774,65 @@
     return panel;
   }
 
+  function renderEventReviewPanel(item) {
+    var panel = document.createElement('form');
+    panel.className = 'event-review-panel';
+    var noteField = eventEditField('本次复核记录（8–300 字）', 'event-review-note', 'textarea', '', {
+      maxlength: '300', minlength: '8', rows: '2', required: 'required',
+      placeholder: '例如：现场确认该路段仍在施工，步行通行方式未变。',
+    });
+    var fallbackDue = Math.ceil(Date.now() / 60000) * 60 + 24 * 60 * 60;
+    if (Number(item.end_time || 0) > Date.now() / 1000) {
+      fallbackDue = Math.min(fallbackDue, Number(item.end_time));
+    }
+    var dueField = eventEditField('下次复核时间（北京时间）', 'event-review-due', 'datetime-local',
+      eventEditDateTime(item.review_due_at || fallbackDue), { step: '1', required: 'required' });
+    panel.append(noteField.label, dueField.label);
+    var hint = document.createElement('p');
+    hint.className = 'event-review-message';
+    hint.setAttribute('role', 'status');
+    var actions = document.createElement('div');
+    actions.className = 'event-review-actions';
+    var save = document.createElement('button');
+    save.type = 'submit'; save.className = 'event-review-save';
+    save.textContent = state.eventReviewBusy ? '正在记录…' : '记录复核并安排提醒';
+    save.disabled = state.eventReviewBusy;
+    var cancel = document.createElement('button');
+    cancel.type = 'button'; cancel.textContent = '取消';
+    cancel.addEventListener('click', function () { state.reviewingEventId = null; refreshEvents(); });
+    actions.append(save, cancel);
+    panel.append(hint, actions);
+    panel.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      if (state.eventReviewBusy) return;
+      var reason = noteField.input.value.trim();
+      var due = eventEditTimestamp(dueField.input.value);
+      if (reason.length < 8 || reason.length > 300) {
+        hint.textContent = '请填写 8–300 字的本次复核记录。'; return;
+      }
+      if (!Number.isFinite(due) || due <= Date.now() / 1000) {
+        hint.textContent = '请设置一个未来的下次复核时间。'; return;
+      }
+      if (Number(item.end_time || 0) > 0 && due > Number(item.end_time)) {
+        hint.textContent = '下次复核时间不能晚于事件结束时间。'; return;
+      }
+      state.eventReviewBusy = true; save.disabled = true;
+      try {
+        await request('/api/road-conditions/' + encodeURIComponent(item.id) + '/review', 'POST', {
+          note: reason, review_due_at: new Date(due * 1000).toISOString(),
+        });
+        state.reviewingEventId = null;
+        message('form-message', '复核记录已保存；到期只提醒管理员，不会自动解除道路限制。', true);
+        refreshEvents();
+      } catch (error) {
+        hint.textContent = error.message || '复核记录保存失败，请重试。';
+      } finally {
+        state.eventReviewBusy = false; save.disabled = false;
+      }
+    });
+    return panel;
+  }
+
   function renderEventRow(item) {
     var row = document.createElement('article');
     row.className = 'event-row';
@@ -1816,9 +1876,22 @@
     if (item.audit && item.audit.length) {
       var last = item.audit[item.audit.length - 1];
       var audit = document.createElement('div'); audit.className = 'event-sub';
-      audit.textContent = '最近操作：' + ({ created: '发布', updated: '修改', ended: '结束', revoked: '撤销' }[last.action] || last.action) +
+      audit.textContent = '最近操作：' + ({ created: '发布', updated: '修改', ended: '结束', revoked: '撤销', reviewed: '复核' }[last.action] || last.action) +
         ' · ' + (last.actor || '未知') + ' · ' + (last.at ? formatBeijingDateTime(last.at, true) : '时间未知');
       detailBody.appendChild(audit);
+    }
+    if (eventStatus(item) !== 'expired' && eventStatus(item) !== 'revoked') {
+      var reviewStatus = document.createElement('div');
+      reviewStatus.className = 'event-sub event-review-status' +
+        (item.review_status === 'overdue' ? ' is-overdue' : '');
+      var reviewLabel = {
+        overdue: '复核已逾期',
+        scheduled: '下次复核 ' + formatBeijingDateTime(item.review_due_at, true),
+        unscheduled: '未安排复核',
+      }[item.review_status] || '复核状态未知';
+      reviewStatus.textContent = reviewLabel + '；到期不会自动解除道路限制。';
+      if (item.last_review_note) reviewStatus.textContent += ' 最近记录：' + item.last_review_note;
+      detailBody.appendChild(reviewStatus);
     }
     detail.append(detailSummary, detailBody);
     name.appendChild(detail);
@@ -1865,6 +1938,10 @@
     if (eventStatus(item) !== 'revoked' && state.editingEventId === item.id) {
       row.appendChild(renderEventEditPanel(item));
     }
+    if (eventStatus(item) !== 'expired' && eventStatus(item) !== 'revoked'
+        && state.reviewingEventId === item.id) {
+      row.appendChild(renderEventReviewPanel(item));
+    }
     var type = document.createElement('div'); type.className = 'event-type'; type.textContent = item.type_label || item.type || '管制';
     var road = document.createElement('div'); road.className = 'event-meta';
     var edge = item.edge || {};
@@ -1886,6 +1963,16 @@
       endButton.addEventListener('click', function () { endEvent(item.id); }); actions.appendChild(endButton);
     }
     if (eventStatus(item) !== 'revoked') {
+      if (eventStatus(item) !== 'expired') {
+        var reviewButton = document.createElement('button'); reviewButton.type = 'button';
+        reviewButton.textContent = state.reviewingEventId === item.id ? '收起复核' :
+          (item.review_status === 'overdue' ? '复核已逾期' : '记录复核');
+        reviewButton.addEventListener('click', function () {
+          state.reviewingEventId = state.reviewingEventId === item.id ? null : item.id;
+          refreshEvents();
+        });
+        actions.appendChild(reviewButton);
+      }
       var editButton = document.createElement('button'); editButton.type = 'button';
       editButton.textContent = state.editingEventId === item.id ? '收起修改' : '修改事件';
       editButton.addEventListener('click', function () {
@@ -3748,7 +3835,7 @@
       var publication = await request('/api/road-conditions', 'POST', body);
       message('form-message', publication && publication.already_published
         ? '这个影像候选已经关联到路况，没有重复新增事件。'
-        : '事件已发布，路线规划会按该路段状态处理。', true);
+        : '事件已发布，路线规划会按该路段状态处理；复核提醒到期只通知管理员，不会自动解除道路限制。', true);
       resetEventValidity();
       resetEventModes();
       byId('event-action').value = '';

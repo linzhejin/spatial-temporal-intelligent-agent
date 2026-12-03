@@ -62,6 +62,8 @@ class ManagerEventControlsTest(unittest.TestCase):
         self.page = self.context.new_page()
         self.errors = []
         self.posts = []
+        self.review_posts = []
+        self.condition_gets = 0
         self.rebind_requests = []
         self.snap_requests = []
         self.hold_snap_direction = None
@@ -101,6 +103,7 @@ class ManagerEventControlsTest(unittest.TestCase):
                 route.fulfill(status=503, json={"message": "发布失败，请重试"})
                 return
         elif path == "/api/road-conditions":
+            self.condition_gets += 1
             data = {"conditions": self.road_conditions}
         elif path == "/api/road-conditions/snap":
             self.snap_requests.append(route.request.url)
@@ -126,6 +129,21 @@ class ManagerEventControlsTest(unittest.TestCase):
             if direction == self.hold_snap_direction:
                 self.pending_snap_requests.append((route, data))
                 return
+        elif (path.startswith("/api/road-conditions/") and path.endswith("/review")
+              and route.request.method == "POST"):
+            body = route.request.post_data_json
+            self.review_posts.append(body)
+            event_id = path.split("/")[-2]
+            condition = next(item for item in self.road_conditions if item["id"] == event_id)
+            due = datetime.fromisoformat(body["review_due_at"].replace("Z", "+00:00"))
+            condition["review_due_at"] = due.timestamp()
+            condition["review_status"] = "scheduled"
+            condition["last_review_note"] = body["note"]
+            condition.setdefault("audit", []).append({
+                "action": "reviewed", "actor": "browser-test",
+                "at": datetime.now(timezone.utc).timestamp(),
+            })
+            data = {"condition": condition}
         elif path.startswith("/api/road-conditions/") and route.request.method == "PATCH":
             self.rebind_requests.append(route.request.post_data_json)
             if self.road_conditions:
@@ -236,6 +254,39 @@ class ManagerEventControlsTest(unittest.TestCase):
 
         self.page.locator("#clear-event-filters").click()
         expect(rows).to_have_count(3)
+
+    def test_overdue_event_review_records_note_without_ending_closure(self):
+        now = datetime.now(timezone.utc).timestamp()
+        self.road_conditions = [{
+            "id": "event-review-overdue", "status": "active", "name": "现场复核测试封路",
+            "start_time": now - 3600, "end_time": 0,
+            "type": "construction", "type_label": "施工", "action": "closure",
+            "edge": {"road_name": "测试路", "geometry_gcj": []},
+            "review_due_at": now - 60, "review_status": "overdue",
+            "audit": [{"action": "created", "actor": "browser-test", "at": now - 3600}],
+        }]
+        self.open_manager(open_analysis=False)
+        self.page.locator(".workflow-nav a[href='#event-history']").click()
+        row = self.page.locator("#event-list .event-row").filter(has_text="现场复核测试封路")
+        expect(row).to_contain_text("复核已逾期")
+        expect(row).to_contain_text("到期不会自动解除道路限制")
+        expect(row.locator(".event-status")).to_contain_text("生效中")
+        row.get_by_role("button", name="复核已逾期", exact=True).click()
+
+        panel = self.page.locator("#event-list .event-review-panel")
+        expect(panel).to_be_visible(timeout=10000)
+        self.assertGreaterEqual(self.condition_gets, 2)
+        panel.locator(".event-review-note").fill("已现场复核，确认施工仍在进行，步行通行限制继续有效。")
+        panel.locator(".event-review-due").fill("2099-01-01T12:00")
+        panel.get_by_role("button", name="记录复核并安排提醒").click()
+
+        expect(self.page.locator("#form-message")).to_contain_text("不会自动解除道路限制")
+        expect(row.locator(".event-status")).to_contain_text("生效中")
+        expect(row).to_contain_text("下次复核")
+        expect(row).to_contain_text("已现场复核，确认施工仍在进行")
+        self.assertEqual(len(self.review_posts), 1)
+        self.assertEqual(len(self.posts), 0)
+        self.assertEqual(self.road_conditions[0]["action"], "closure")
 
     def test_required_viewport_widths_fit_without_horizontal_page_scroll(self):
         self.open_manager(open_analysis=False)

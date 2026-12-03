@@ -325,6 +325,7 @@
         if (!state.routeStore) return false;
         var current = state.routeStore.current();
         if (!current) return false;
+        var previousRoute = state.latestRoute;
 
         var token = state.routeStore.begin(change);
         state.requestSeq += 1;
@@ -356,6 +357,13 @@
             if (state.map) loadAndRenderRoadConditions(state.roadConditionAdminView);
             renderRoute(result);
             showResults(result);
+            var changeSummary = document.getElementById('route-change-summary');
+            if (changeSummary && window.WHURouteDelta) {
+                changeSummary.textContent = window.WHURouteDelta.summarize(
+                    previousRoute, result, actionText || '路线已更新',
+                );
+                changeSummary.hidden = false;
+            }
             trackRouteShown();
             if (window.WhuWalkerNavigation && window.WhuWalkerNavigation.isActive()) {
                 trackRouteSignal('navigation_started', result.route_state);
@@ -3451,6 +3459,11 @@
     }
 
     function showResults(data) {
+        var routeChangeSummary = document.getElementById('route-change-summary');
+        if (routeChangeSummary) {
+            routeChangeSummary.textContent = '';
+            routeChangeSummary.hidden = true;
+        }
         var resultChatContent = document.getElementById('chat-content');
         var followLatestMessage = chatIsNearLatest(resultChatContent);
         adoptRouteState(data);
@@ -4531,6 +4544,21 @@
             card.appendChild(missing);
         });
 
+        var frontier = comparison.pareto_frontier || {};
+        if (frontier.status === 'complete') {
+            var frontierNote = document.createElement('p');
+            frontierNote.className = 'route-comparison-note';
+            frontierNote.textContent = '多目标搜索完整前沿共 ' + Number(frontier.frontier_size || 0) +
+                ' 条，本卡展示 ' + Number(frontier.representative_count || 0) +
+                ' 条代表路线；同时考虑距离、模型用时、坡度与台阶负担、风景缺失、未知标注暴露和非道路长度。坡度/风景来自路网标注，不是现场实测。';
+            card.appendChild(frontierNote);
+        } else if (frontier.status === 'incomplete') {
+            var incompleteNote = document.createElement('p');
+            incompleteNote.className = 'route-comparison-note';
+            incompleteNote.textContent = '多目标搜索未能确认完整前沿；当前仅展示可核验的固定策略路线。' +
+                (frontier.reason ? ' ' + String(frontier.reason) : '');
+            card.appendChild(incompleteNote);
+        }
         var note = document.createElement('p');
         note.className = 'route-comparison-note';
         note.textContent = '用时按速度模型估算；坡度数值越低越平缓，风景数值越高沿线景观越好。';

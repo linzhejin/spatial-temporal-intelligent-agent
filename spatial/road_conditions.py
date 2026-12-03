@@ -251,6 +251,10 @@ def _validate_condition_record(condition: dict) -> None:
     start, end = float(start), float(end)
     if start < 0 or end < 0 or (end and start and end <= start):
         raise ValueError("路况事件时间范围无效")
+    if condition.get("review_due_at") is not None:
+        due = condition.get("review_due_at")
+        if not _finite_number(due) or float(due) <= 0:
+            raise ValueError("路况事件复核时间无效")
 
     edge_ok = _valid_edge_binding(condition.get("edge"))
     coords = condition.get("coordinates")
@@ -411,6 +415,7 @@ def add_condition(
     description: str = "",
     start_time: Optional[float] = None,
     end_time: Optional[float] = None,
+    review_due_at: Optional[float] = None,
     created_by: str = "web",
     source: Optional[dict] = None,
     blocked_modes: Optional[list] = None,
@@ -458,6 +463,15 @@ def add_condition(
         raise ValueError("缺少绑定路段信息 edge（u/v）")
 
     now = time.time()
+    review_start = max(now, float(start_time or now))
+    default_review_due = math.ceil(review_start / 60.0) * 60.0 + 24 * 60 * 60
+    if end_time and float(end_time) > now:
+        default_review_due = min(default_review_due, float(end_time))
+    if review_due_at is None:
+        review_due_at = default_review_due
+    if (not _finite_number(review_due_at) or float(review_due_at) <= now
+            or float(review_due_at) < review_start):
+        raise ValueError("下次复核时间必须晚于当前时间和事件开始时间")
     condition = {
         "id": str(uuid.uuid4())[:8],
         "type": cond_type,
@@ -488,6 +502,7 @@ def add_condition(
         "click_point": click_point or {},
         "start_time": start_time if start_time is not None else now,
         "end_time": end_time if end_time is not None else 0,  # 0 = 长期有效
+        "review_due_at": float(review_due_at),
         "created_by": created_by,
         "created_at": now,
         "updated_at": now,
@@ -574,6 +589,43 @@ def update_condition(cond_id: str, changes: dict, *, actor: str = "web",
         })
         _save_conditions(conditions)
     logger.info("更新路况事件 %s: %s", cond_id, list(changes.keys()))
+    return target
+
+
+def review_condition(cond_id: str, *, note: str, review_due_at: float,
+                     actor: str = "web") -> Optional[dict]:
+    """Record an operator review and its next reminder without changing routing."""
+    reason = str(note or "").strip()
+    if not 8 <= len(reason) <= 300:
+        raise ValueError("复核记录须为 8 到 300 字")
+    if not _finite_number(review_due_at):
+        raise ValueError("下次复核时间无效")
+
+    with _condition_write_lock():
+        conditions = _load_conditions(strict=True)
+        target = next((item for item in conditions if item.get("id") == cond_id), None)
+        if target is None or target.get("revoked_at"):
+            return None
+        now = time.time()
+        due = float(review_due_at)
+        if due <= now:
+            raise ValueError("下次复核时间必须在未来")
+        end = float(target.get("end_time", 0) or 0)
+        if end and end <= now:
+            raise ValueError("事件已结束，无需安排后续复核")
+        if end and due > end:
+            raise ValueError("下次复核时间不能晚于当前事件结束时间")
+
+        target["review_due_at"] = due
+        target["last_reviewed_at"] = now
+        target["last_review_note"] = reason
+        target["updated_at"] = now
+        target.setdefault("audit", []).append({
+            "action": "reviewed", "actor": actor, "at": now,
+            "changes": {"review_due_at": due, "note": reason},
+        })
+        _save_conditions(conditions)
+    logger.info("复核路况事件 %s 并安排下次复核 by=%s", cond_id, actor)
     return target
 
 

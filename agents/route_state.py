@@ -201,7 +201,19 @@ def current_road_condition_version(conditions=None) -> str:
         if conditions is None:
             from spatial.road_conditions import list_conditions
             conditions = list_conditions()
-        payload = json.dumps(conditions, ensure_ascii=False, sort_keys=True, default=str)
+        route_snapshot = []
+        for condition in conditions:
+            if not isinstance(condition, dict):
+                route_snapshot.append(condition)
+                continue
+            route_snapshot.append({
+                key: value for key, value in condition.items()
+                if key not in {
+                    "audit", "created_at", "updated_at", "review_due_at",
+                    "last_reviewed_at", "last_review_note",
+                }
+            })
+        payload = json.dumps(route_snapshot, ensure_ascii=False, sort_keys=True, default=str)
     except Exception:
         payload = "unavailable"
     return "roads-" + hashlib.sha256(payload.encode()).hexdigest()[:16]

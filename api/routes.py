@@ -65,7 +65,7 @@ from spatial.coord_transform import gcj02_to_wgs84, wgs84_to_gcj02
 from spatial.result_verifier import verify_display_geometry, verify_route_result
 from spatial.amap_poi import navigation_wgs
 from spatial.road_conditions import (
-    list_conditions, add_condition, remove_condition, update_condition,
+    list_conditions, add_condition, remove_condition, update_condition, review_condition,
     route_condition_notices,
     rebind_vision_condition_edge,
     purge_revoked_conditions, snap_to_edge, nearest_edges, CONDITION_LABELS, CONDITION_EFFECTS,
@@ -2476,9 +2476,21 @@ def get_road_conditions():
                 c["status"] = "scheduled"
             else:
                 c["status"] = "active"
+            due = c.get("review_due_at")
+            if c["status"] in {"revoked", "expired"}:
+                c["review_status"] = "not_required"
+            elif due is None:
+                c["review_status"] = "unscheduled"
+            elif float(due) <= now:
+                c["review_status"] = "overdue"
+            else:
+                c["review_status"] = "scheduled"
         else:
             c.pop("audit", None)
             c.pop("source", None)
+            c.pop("review_due_at", None)
+            c.pop("last_reviewed_at", None)
+            c.pop("last_review_note", None)
     if request.args.get("version_only") in ("1", "true", "yes"):
         version = {"active_event_version": active_event_version}
         if request.args.get("include_route_data_version") == "1":
@@ -3069,6 +3081,35 @@ def create_road_condition():
     except Exception as e:
         logger.exception("新增路况失败")
         return _err("create_failed", f"新增失败: {e}", 500)
+
+
+@api_bp.route("/road-conditions/<cond_id>/review", methods=["POST"])
+def post_road_condition_review(cond_id):
+    """Record a human review and set the next reminder; routing state is unchanged."""
+    auth_error = _require_admin()
+    if auth_error:
+        return auth_error
+    body = request.get_json(silent=True) or {}
+    note = str(body.get("note") or "").strip()
+    if not 8 <= len(note) <= 300:
+        return _err("review_note_required", "复核记录须为 8 到 300 字。", 400)
+    try:
+        due = _parse_time_input(body.get("review_due_at"))
+        if due is None:
+            return _err("review_due_required", "请设置未来的下次复核时间。", 400)
+        updated = review_condition(
+            cond_id, note=note, review_due_at=due,
+            actor=_admin_identity() or "unknown",
+        )
+    except RoadConditionsUnavailableError:
+        logger.exception("读取路况事件失败，拒绝记录复核")
+        return _err("road_conditions_unavailable", "路况数据暂不可用，无法记录复核。", 503)
+    except ValueError as error:
+        return _err("invalid_review", str(error), 400)
+    if updated is None:
+        return _err("not_found", f"路况事件 {cond_id} 不存在", 404)
+    updated["type_label"] = CONDITION_LABELS.get(updated.get("type"), updated.get("type"))
+    return _ok({"condition": updated})
 
 
 @api_bp.route("/road-conditions/<cond_id>", methods=["PATCH"])

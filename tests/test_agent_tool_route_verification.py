@@ -65,6 +65,7 @@ def _payload(_graph, result, start_name, end_name, mode):
             "duration_min": result["duration_min"],
             "shortest_duration_min": result["shortest_duration_min"],
             "steps": [], "pois": [], "filter_status": "", "overlap_rate": 1.0,
+            "pareto_frontier": result.get("pareto_frontier"),
             "degraded": False, "length_capped": False, "timings_ms": {
                 "graph_prepare": 0.0, "poi_resolution": 0.0,
             }}
@@ -107,6 +108,39 @@ def test_agent_direct_tool_returns_verified_route(monkeypatch):
     assert result["route_verification"]["violations"] == []
     assert result["route_verification"]["unknowns"] == []
     assert result["route_verification"]["paths"]["recommended"]["task_revision"] == 4
+
+
+def test_agent_direct_tool_verifies_and_sanitizes_pareto_representatives(monkeypatch):
+    graph = _graph()
+    _patch_common(monkeypatch, graph)
+    route_result = _route_result(1, 3)
+    route_result["pareto_frontier"] = {
+        "status": "complete", "frontier_size": 1, "labels_generated": 5,
+        "objective_names": ["distance_m", "duration_s", "slope_step_burden_m"],
+        "alternatives": [{
+            "nodes": [1, 2, 3], "edges": [(1, 2, 0), (2, 3, 0)],
+            "distance_m": 100.0, "duration_min": 1.3,
+            "slope_step_burden_m": 30.0, "scenery_deficit_m": 0.0,
+            "unknown_annotation_m": 100.0, "outside_road_m": 0.0,
+        }],
+    }
+    monkeypatch.setattr(tools, "compute_route", lambda **_kwargs: route_result)
+    monkeypatch.setattr(tools, "_route_payload", _payload)
+
+    result, artifact = tools.execute_tool("plan_route", {
+        "start": {"name": "起点"}, "end": {"name": "终点"},
+        "include_pareto_frontier": True,
+    }, {"query": "从起点到终点", "_route_graph_snapshot": graph,
+        "_route_conditions_snapshot": [], "_route_weather_snapshot": None})
+
+    assert artifact["route"] is result
+    assert result["pareto_frontier"]["status"] == "complete"
+    assert result["pareto_frontier"]["frontier_size"] == 1
+    assert result["pareto_frontier"]["representative_count"] == 1
+    assert "edges" not in result["pareto_frontier"]["alternatives"][0]
+    assert result["route_verification"]["checks"]["pareto_frontier"] == {
+        "status": "pass", "candidate_count": 1,
+    }
 
 
 def test_only_typed_graph_no_path_produces_no_path_evidence(monkeypatch):

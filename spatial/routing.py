@@ -26,6 +26,7 @@ from typing import Optional
 import networkx as nx
 
 from spatial.route_constraints import positive_budget
+from spatial.pareto_routing import ParetoSearchIncomplete, pareto_shortest_paths
 
 logger = logging.getLogger(__name__)
 
@@ -35,10 +36,19 @@ WEIGHT_BOUNDS = {"min": 0.05, "max": 0.90}
 _PATH_LENGTH_CAP_MULTIPLIER = 3.0
 _PATH_LENGTH_CAP_MAX = 2000.0
 _MAX_CONSTRAINED_LABELS = 50000
+_MAX_PARETO_LABELS = 50000
+_PARETO_OBJECTIVES = (
+    "distance_m", "duration_s", "slope_step_burden_m",
+    "scenery_deficit_m", "unknown_annotation_m", "outside_road_m",
+)
 
 
 class BudgetSearchIncomplete(ValueError):
     """The bounded search could not establish whether a budgeted path exists."""
+
+    def __init__(self, message, *, labels_generated=None):
+        super().__init__(message)
+        self.labels_generated = labels_generated
 
 
 class RouteNoPathError(ValueError):
@@ -937,6 +947,191 @@ def _run_path(G: nx.MultiDiGraph, start_node: int, end_node: int, weight):
     return nodes, edges
 
 
+def _pareto_edge_objectives(data, mode, duration_penalty_map):
+    """Return evidence-aware additive costs for one exact directed edge.
+
+    Missing slope/scenery labels are charged at their conservative bounds and
+    separately counted as unknown exposure. These values describe the stored
+    annotations; they are not field accessibility or scenic-truth claims.
+    """
+    try:
+        length = float(data.get("length", 0) or 0)
+    except (TypeError, ValueError) as exc:
+        raise BudgetSearchIncomplete("路线边长度无效，无法生成完整的多目标路线。") from exc
+    if not math.isfinite(length) or length < 0:
+        raise BudgetSearchIncomplete("路线边长度无效，无法生成完整的多目标路线。")
+
+    def annotation_level(name, worst_case):
+        raw = data.get(name)
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            return worst_case, False
+        if not math.isfinite(value):
+            return worst_case, False
+        return max(1.0, min(5.0, value)), True
+
+    slope, slope_known = annotation_level("slope_level", 5.0)
+    scenery, scenery_known = annotation_level("scenery_level", 1.0)
+    edge = (data.get("_u"), data.get("_v"), data.get("_key"))
+    try:
+        duration_s = _edge_duration_min(
+            data, mode, duration_penalty_map.get(edge),
+        ) * 60.0
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise BudgetSearchIncomplete("路线边通行时间无效，无法生成完整的多目标路线。") from exc
+    if not math.isfinite(duration_s) or duration_s < 0:
+        raise BudgetSearchIncomplete("路线边通行时间无效，无法生成完整的多目标路线。")
+
+    has_steps = "steps" in _edge_highway_tags(data)
+    slope_step_burden = length * (slope / 5.0 + (1.0 if has_steps else 0.0))
+    scenery_deficit = length * ((5.0 - scenery) / 5.0)
+    unknown_length = length if not (slope_known and scenery_known) else 0.0
+    outside_length = length if _is_outside_road(data.get("name")) else 0.0
+    return (length, duration_s, slope_step_burden, scenery_deficit,
+            unknown_length, outside_length)
+
+
+def _pareto_routes(G, start_node, end_node, mode, duration_penalty_map,
+                   *, max_distance_m=None, max_duration_s=None,
+                   max_labels=_MAX_PARETO_LABELS):
+    """Run an exact multiobjective search on the already filtered graph."""
+    edge_cache = {}
+
+    def edge_objectives(u, v, key, data):
+        edge = (u, v, key)
+        if edge not in edge_cache:
+            annotated = dict(data)
+            annotated.update({"_u": u, "_v": v, "_key": key})
+            edge_cache[edge] = _pareto_edge_objectives(
+                annotated, mode, duration_penalty_map,
+            )
+        return edge_cache[edge]
+
+    max_costs = (
+        max_distance_m + 0.15 if max_distance_m is not None else float("inf"),
+        max_duration_s + 6.0 if max_duration_s is not None else float("inf"),
+        *(float("inf") for _ in range(len(_PARETO_OBJECTIVES) - 2)),
+    )
+    try:
+        result = pareto_shortest_paths(
+            G, start_node, end_node, edge_objectives,
+            objective_count=len(_PARETO_OBJECTIVES), max_costs=max_costs,
+            max_labels=max_labels,
+        )
+    except ParetoSearchIncomplete as exc:
+        raise BudgetSearchIncomplete(
+            str(exc), labels_generated=exc.labels_generated,
+        ) from exc
+
+    routes = []
+    for item in result["routes"]:
+        vector = tuple(item["costs"])
+        routes.append({
+            "nodes": item["nodes"],
+            "edges": item["edges"],
+            "costs": vector,
+            "distance_m": _path_length(G, item["nodes"], item["edges"]),
+            "duration_min": estimate_duration_min(
+                None, mode, G=G, route_nodes=item["nodes"],
+                route_edges=item["edges"], penalty_map=duration_penalty_map,
+            ),
+            "slope_step_burden_m": vector[2],
+            "scenery_deficit_m": vector[3],
+            "unknown_annotation_m": vector[4],
+            "outside_road_m": vector[5],
+        })
+    return {
+        "complete": True,
+        "labels_generated": result["labels_generated"],
+        "candidate_count": len(routes),
+        "routes": routes,
+    }
+
+
+def _normalized_ideal_deviation(value, minimum, maximum):
+    return 0.0 if maximum - minimum <= 1e-9 else (value - minimum) / (maximum - minimum)
+
+
+def _select_pareto_route(routes, strategy_name, weights):
+    """Select a user-facing route from the exact nondominated set."""
+    if not routes:
+        raise RouteNoPathError("当前约束下没有完整、可行的非支配路线。")
+
+    if strategy_name == "flat":
+        selected = min(routes, key=lambda item: (
+            item["slope_step_burden_m"], item["distance_m"], item["duration_min"],
+            item["unknown_annotation_m"], item["outside_road_m"],
+            item["scenery_deficit_m"],
+        ))
+        return selected, "min_slope_step_burden_within_route_limits"
+    if strategy_name == "scenery":
+        selected = min(routes, key=lambda item: (
+            item["scenery_deficit_m"], item["distance_m"], item["duration_min"],
+            item["unknown_annotation_m"], item["outside_road_m"],
+            item["slope_step_burden_m"],
+        ))
+        return selected, "min_scenery_deficit_within_route_limits"
+
+    # Weighted Chebyshev (minimax normalized deviation from the ideal point) can select
+    # non-convex Pareto points that additive weighted sums cannot reach.
+    objective_keys = ("distance_m", "slope_step_burden_m", "scenery_deficit_m")
+    objective_weights = (
+        float(weights.get("distance", 0.0)),
+        float(weights.get("slope", 0.0)),
+        float(weights.get("scenery", 0.0)),
+    )
+    minima = {key: min(route[key] for route in routes) for key in objective_keys}
+    maxima = {key: max(route[key] for route in routes) for key in objective_keys}
+    for route in routes:
+        route["_weighted_regret"] = max(
+            weight * _normalized_ideal_deviation(route[key], minima[key], maxima[key])
+            for key, weight in zip(objective_keys, objective_weights)
+        )
+    selected = min(routes, key=lambda item: (
+        item["_weighted_regret"], item["unknown_annotation_m"],
+        item["outside_road_m"], item["duration_min"], item["distance_m"],
+    ))
+    for route in routes:
+        route.pop("_weighted_regret", None)
+    return selected, "weighted_chebyshev_minimax_deviation"
+
+
+def _pareto_representatives(routes, limit=8):
+    """Choose a small, diverse summary from a complete frontier."""
+    if len(routes) <= limit:
+        return list(routes)
+    dimensions = (
+        "distance_m", "duration_min", "slope_step_burden_m",
+        "scenery_deficit_m", "unknown_annotation_m", "outside_road_m",
+    )
+    selected_indices = []
+    for key in dimensions:
+        index = min(range(len(routes)), key=lambda i: routes[i][key])
+        if index not in selected_indices:
+            selected_indices.append(index)
+    minima = {key: min(route[key] for route in routes) for key in dimensions}
+    maxima = {key: max(route[key] for route in routes) for key in dimensions}
+    while len(selected_indices) < limit:
+        candidates = [index for index in range(len(routes)) if index not in selected_indices]
+        if not candidates:
+            break
+        def diversity(index):
+            point = routes[index]
+            return min(
+                math.sqrt(sum(
+                    (
+                        _normalized_ideal_deviation(point[key], minima[key], maxima[key])
+                        - _normalized_ideal_deviation(routes[chosen][key], minima[key], maxima[key])
+                    ) ** 2
+                    for key in dimensions
+                ))
+                for chosen in selected_indices
+            )
+        selected_indices.append(max(candidates, key=diversity))
+    return [routes[index] for index in selected_indices]
+
+
 def _budgeted_path(G, start_node, end_node, *, mode, penalty_map, edge_weight,
                    max_distance_m, max_duration_s, duration_penalty_map=None,
                    return_frontier=False, max_labels=None):
@@ -1598,6 +1793,10 @@ def compute_route(
     detour_cap: float = 1.25,
     prepared=None,
     reuse_exact_shortest_edges=None,
+    include_pareto_frontier: bool = False,
+    frontier_detour_cap: Optional[float] = None,
+    max_pareto_labels: int = _MAX_PARETO_LABELS,
+    use_pareto_decision: Optional[bool] = None,
 ) -> dict:
     """
     多因素路径计算主函数。
@@ -1879,6 +2078,98 @@ def compute_route(
         hard_budget_fallback = True
     shortest_baseline_feasible = within_budget(shortest_len, shortest_duration)
 
+    pareto_decision = None
+    pareto_frontier = None
+    use_pareto = include_pareto_frontier or (
+        use_pareto_decision is not False and strategy_name in {
+            "recommended", "scenery", "flat",
+        }
+    )
+    if use_pareto:
+        frontier_cap = (detour_cap if frontier_detour_cap is None
+                        else frontier_detour_cap)
+        frontier_distance_limit = max_distance_m
+        # Preserve the route strategy's detour guard when the shortest route is
+        # itself feasible. If it is not, the explicit user budget is the bound;
+        # do not make an impossible shortest route a hidden feasibility gate.
+        if shortest_baseline_feasible and shortest_len > 0:
+            detour_limit = shortest_len * max(1.0, float(frontier_cap))
+            frontier_distance_limit = (
+                min(frontier_distance_limit, detour_limit)
+                if frontier_distance_limit is not None else detour_limit
+            )
+        try:
+            frontier = _pareto_routes(
+                G_filtered, start_node, end_node, mode, duration_penalty_map,
+                max_distance_m=frontier_distance_limit,
+                max_duration_s=max_duration_s,
+                max_labels=max_pareto_labels,
+            )
+            feasible_frontier = [route for route in frontier["routes"] if within_budget(
+                route["distance_m"], route["duration_min"],
+            )]
+            if not feasible_frontier:
+                raise BudgetSearchIncomplete(
+                    "非支配路线搜索没有找到满足当前距离、时间和绕行限制的完整路线。",
+                    labels_generated=frontier["labels_generated"],
+                )
+        except BudgetSearchIncomplete as exc:
+            # Keep the already-computed, budget-checked scalar route available.
+            # Never present a truncated search as a complete Pareto frontier.
+            pareto_decision = {
+                "algorithm": "exact_multiobjective_label_setting",
+                "status": "incomplete",
+                "reason": str(exc),
+                "labels_generated": getattr(exc, "labels_generated", 0),
+                "fallback": "previously_verified_scalar_strategy_route",
+                "field_truth_verified": False,
+            }
+            if include_pareto_frontier:
+                pareto_frontier = {
+                    "status": "incomplete",
+                    "reason": str(exc),
+                    "objective_names": list(_PARETO_OBJECTIVES),
+                    "labels_generated": getattr(exc, "labels_generated", 0),
+                    "field_truth_verified": False,
+                }
+        else:
+            selected, selection_rule = _select_pareto_route(
+                feasible_frontier, strategy_name, resolved_weights,
+            )
+            recommended = selected["nodes"]
+            recommended_edges = selected["edges"]
+            recommended_len = selected["distance_m"]
+            recommended_duration = selected["duration_min"]
+            if not within_budget(recommended_len, recommended_duration):
+                raise BudgetSearchIncomplete(
+                    "所选非支配路线与公开距离或用时上限规则不一致。",
+                    labels_generated=frontier["labels_generated"],
+                )
+            length_capped = length_capped or bool(
+                shortest_len > 0
+                and recommended_len > shortest_len * max(1.0, float(detour_cap)) + 0.15
+            )
+            pareto_decision = {
+                "algorithm": "exact_multiobjective_label_setting",
+                "status": "complete",
+                "objective_names": list(_PARETO_OBJECTIVES),
+                "frontier_size": len(feasible_frontier),
+                "labels_generated": frontier["labels_generated"],
+                "selection_rule": selection_rule,
+                "detour_cap": float(frontier_cap),
+                "field_truth_verified": False,
+                "unknown_annotation_m": round(selected["unknown_annotation_m"], 1),
+                "outside_road_m": round(selected["outside_road_m"], 1),
+            }
+            if include_pareto_frontier:
+                pareto_frontier = {
+                    "status": "complete",
+                    "objective_names": list(_PARETO_OBJECTIVES),
+                    "frontier_size": len(feasible_frontier),
+                    "labels_generated": frontier["labels_generated"],
+                    "alternatives": _pareto_representatives(feasible_frontier),
+                }
+
     path_search_ms = (time.perf_counter() - path_search_started) * 1000
     response_build_started = time.perf_counter()
 
@@ -1932,6 +2223,10 @@ def compute_route(
         "slope_avg_shortest": round(slope_avg_short, 3),
         "scenery_avg_shortest": round(scenery_avg_short, 3),
     }
+    if pareto_decision is not None:
+        result["pareto_decision"] = pareto_decision
+    if pareto_frontier is not None:
+        result["pareto_frontier"] = pareto_frontier
     result["timings_ms"] = {
         "agent": 0.0,
         "poi_resolution": 0.0,

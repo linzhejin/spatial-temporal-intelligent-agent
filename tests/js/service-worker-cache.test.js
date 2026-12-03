@@ -31,6 +31,16 @@ test('deployed app bundle uses a fresh and consistent service-worker cache key',
   assert.ok(Number(cacheVersion[1]) > 109);
 });
 
+test('route delta module is versioned and precached with the app shell', () => {
+  const htmlAsset = indexSource.match(/<script\s+src="([^\"]*\/js\/route-delta\.js\?v=([^\"]+))"/);
+  const workerAsset = source.match(/'([^']*\/js\/route-delta\.js\?v=([^']+))'/);
+
+  assert.ok(htmlAsset, 'index.html must version route-delta.js');
+  assert.ok(workerAsset, 'the service worker must precache route-delta.js');
+  assert.equal(htmlAsset[1], workerAsset[1]);
+  assert.equal(htmlAsset[2], '20261204-pareto-route-delta-v1');
+});
+
 function loadWorker(overrides = {}) {
   const listeners = {};
   const skipWaitingCalls = [];

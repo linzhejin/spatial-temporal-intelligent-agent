@@ -3,6 +3,7 @@ import agents.tools as tools
 
 def test_compare_routes_returns_three_comparable_summaries_without_committing_route(monkeypatch):
     calls = []
+    frontier_requests = []
     metrics = {
         "shortest": (500.0, 7.0, 3.0, 2.0),
         "scenery": (575.0, 8.1, 2.8, 4.1),
@@ -12,6 +13,8 @@ def test_compare_routes_returns_three_comparable_summaries_without_committing_ro
     def plan_route(args, ctx):
         strategy = args["strategy"]
         calls.append((strategy, args["start"], args["end"], args["mode"], args["constraints"]))
+        frontier_requests.append((strategy, args.get("_skip_pareto"),
+                                  args.get("include_pareto_frontier")))
         distance, duration, slope, scenery = metrics[strategy]
         return {
             "start_name": "星湖园食堂",
@@ -41,6 +44,9 @@ def test_compare_routes_returns_three_comparable_summaries_without_committing_ro
     assert [call[0] for call in calls] == ["shortest", "scenery", "flat"]
     assert all(call[1] == calls[0][1] and call[2] == calls[0][2] for call in calls)
     assert all(call[3] == "walk" and call[4] == {"slope": "normal"} for call in calls)
+    assert frontier_requests == [
+        ("shortest", True, None), ("scenery", True, None), ("flat", True, True),
+    ]
     assert [item["strategy"] for item in result["alternatives"]] == ["shortest", "scenery", "flat"]
     assert [item["distance_m"] for item in result["alternatives"]] == [500, 575, 540]
     assert [item["distance_delta_from_shortest_m"] for item in result["alternatives"]] == [0, 75, 40]
@@ -97,6 +103,38 @@ def test_compare_routes_returns_structured_artifact_when_every_strategy_is_unava
     assert result["alternatives"] == []
     assert len(result["unavailable"]) == 3
     assert artifact == {"route_comparison": result}
+
+
+def test_compare_routes_exposes_complete_frontier_size_and_sample_without_claiming_field_truth(monkeypatch):
+    def plan_route(args, _ctx):
+        result = {
+            "start_name": "起点", "end_name": "终点", "mode": "walk",
+            "recommended_length_m": 400, "duration_min": 6.0,
+            "applied_weights": {},
+        }
+        if args["strategy"] == "flat":
+            result["pareto_frontier"] = {
+                "status": "complete", "frontier_size": 12,
+                "representative_count": 8, "labels_generated": 240,
+                "algorithm": "exact_multiobjective_label_setting",
+                "alternatives": [], "field_truth_verified": False,
+            }
+        return result, None
+
+    monkeypatch.setattr(tools, "_tool_plan_route", plan_route)
+    monkeypatch.setattr(tools, "_ensure_graph", lambda: object())
+    monkeypatch.setattr(tools, "list_conditions", lambda **_kwargs: [])
+    monkeypatch.setattr(tools, "_weather_snapshot", lambda: None)
+
+    result, _artifact = tools.execute_tool("compare_routes", {
+        "start": {"type": "coord", "name": "起点", "lng": 114.36, "lat": 30.53},
+        "end": {"type": "coord", "name": "终点", "lng": 114.37, "lat": 30.54},
+    }, {})
+
+    assert result["pareto_frontier"]["status"] == "complete"
+    assert result["pareto_frontier"]["frontier_size"] == 12
+    assert result["pareto_frontier"]["representative_count"] == 8
+    assert result["pareto_frontier"]["field_truth_verified"] is False
 
 
 def test_compare_routes_reuses_supplied_snapshots(monkeypatch):
