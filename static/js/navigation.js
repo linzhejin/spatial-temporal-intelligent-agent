@@ -703,6 +703,24 @@
 
         isActive: function () { return !!nav; },
 
+        // 当前定位用于路况更新预览；没有新鲜 GPS 时不以旧起点误算剩余路线。
+        getReplanProgress: function () {
+            if (!nav || nav.arrived || !nav.lastFixGcj
+                    || Date.now() - nav.lastFixAt > STALE_MS) return null;
+            var lng = Number(nav.lastFixGcj.lng);
+            var lat = Number(nav.lastFixGcj.lat);
+            if (!Number.isFinite(lng) || !Number.isFinite(lat)) return null;
+            return {
+                start: {
+                    type: 'coord',
+                    coordinates: { lng: lng, lat: lat },
+                    name: '我的位置',
+                },
+                completed_via_count: nav.completedViaCount,
+                current_leg_index: nav.legIdx || 0,
+            };
+        },
+
         isArrived: function () { return !!(nav && nav.arrived); },
 
         // 导航进行中路线被替换（切交通方式/新查询/偏航重算统一入口）

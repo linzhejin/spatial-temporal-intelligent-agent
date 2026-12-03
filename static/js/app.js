@@ -64,6 +64,8 @@
         activeMode: null,
         roadConditionMonitorTimer: null,
         roadConditionMonitorInFlight: false,
+        roadConditionMonitorLastPreviewKey: null,
+        roadConditionPendingPreview: null,
         requestSeq: 0,  // 请求序号：防止先发的请求后返回覆盖后发请求的结果
         conversationEpoch: 0, // 显式重置后使在途请求失效
         nextConversationTurnId: 0,
@@ -1948,7 +1950,260 @@
 
     function clearRoadConditionUpdateNotice() {
         var notice = document.getElementById('road-condition-update-notice');
-        if (notice) notice.hidden = true;
+        if (notice) {
+            notice.hidden = true;
+            notice.textContent = '';
+            notice.classList.remove('is-urgent');
+        }
+        state.roadConditionPendingPreview = null;
+    }
+
+    function roadConditionEventKey(event) {
+        if (event && event.id != null) return String(event.id);
+        return [event && event.name, event && event.road_name, event && event.action,
+            event && event.direction].map(function (value) { return String(value || ''); }).join('|');
+    }
+
+    function roadConditionEventSignature(event) {
+        return JSON.stringify([
+            event && event.name || '', event && event.road_name || '', event && event.action || '',
+            event && event.direction || '', event && event.start_time || null,
+            event && event.end_time || null, event && event.cost_multiplier || null,
+        ]);
+    }
+
+    function routeConditionEventSignature(event) {
+        return JSON.stringify([
+            event && event.road_name || '', event && event.name || '', event && event.action || '',
+            event && event.direction || '', event && event.start_time || null,
+            event && event.end_time || null, event && event.cost_multiplier || null,
+        ]);
+    }
+
+    function routeEventsDiffer(before, after) {
+        function signatures(events) {
+            return (Array.isArray(events) ? events : []).map(routeConditionEventSignature).sort();
+        }
+        return JSON.stringify(signatures(before)) !== JSON.stringify(signatures(after));
+    }
+
+    function routePathSignature(route) {
+        if (Array.isArray(route && route.recommended_edge_ids)) {
+            return JSON.stringify(route.recommended_edge_ids.map(function (edge) {
+                return Array.isArray(edge) ? edge.map(String) : edge;
+            }));
+        }
+        if (Array.isArray(route && route.recommended)) {
+            return JSON.stringify(route.recommended.map(function (point) {
+                if (Array.isArray(point)) return point.map(Number);
+                return [Number(point && (point.lng != null ? point.lng : point.lon)), Number(point && point.lat)];
+            }));
+        }
+        return null;
+    }
+
+    function changedRoadConditionNames(before, after) {
+        var oldEvents = Array.isArray(before && before.road_condition_overview)
+            ? before.road_condition_overview : [];
+        var newEvents = Array.isArray(after && after.road_condition_overview)
+            ? after.road_condition_overview : [];
+        var oldByKey = new Map(oldEvents.map(function (event) {
+            return [roadConditionEventKey(event), roadConditionEventSignature(event)];
+        }));
+        var newByKey = new Map(newEvents.map(function (event) {
+            return [roadConditionEventKey(event), roadConditionEventSignature(event)];
+        }));
+        var changed = [];
+        oldEvents.concat(newEvents).forEach(function (event) {
+            var key = roadConditionEventKey(event);
+            if (oldByKey.get(key) === newByKey.get(key)) return;
+            var name = String(event.road_name || event.name || '').trim();
+            if (name && changed.indexOf(name) === -1) changed.push(name);
+        });
+        return changed.slice(0, 3);
+    }
+
+    function routeLengthMeters(route) {
+        var value = Number(route && (route.recommended_length_m != null
+            ? route.recommended_length_m : route.distance_m));
+        return Number.isFinite(value) && value >= 0 ? value : null;
+    }
+
+    function formatRouteDistance(meters) {
+        if (!Number.isFinite(meters)) return '距离待核算';
+        if (meters >= 1000) return (meters / 1000).toFixed(1) + ' 公里';
+        return Math.round(meters / 10) * 10 + ' 米';
+    }
+
+    function routeChangeSummary(before, after, roads) {
+        var affectedRoads = roads.length ? roads.join('、') : '相关道路';
+        var oldLength = routeLengthMeters(before);
+        var newLength = routeLengthMeters(after);
+        var routeChanged = routePathSignature(before) !== null
+            && routePathSignature(after) !== null
+            && routePathSignature(before) !== routePathSignature(after);
+        if (!routeChanged) {
+            return {
+                routeChanged: false,
+                text: '路况更新影响沿途' + affectedRoads + '。核算后仍推荐沿用当前路线。',
+            };
+        }
+        var summary = '路况变化影响' + affectedRoads + '。新路线约 ' + formatRouteDistance(newLength);
+        if (oldLength != null) {
+            var delta = newLength - oldLength;
+            if (Math.abs(delta) >= 10) {
+                summary += '，较原路线' + (delta > 0 ? '长 ' : '短 ')
+                    + formatRouteDistance(Math.abs(delta));
+            }
+            summary += '（原路线约 ' + formatRouteDistance(oldLength) + '）';
+        }
+        return { routeChanged: true, text: summary + '。' };
+    }
+
+    function navigationProgressMoved(before, after) {
+        if (!before || !after
+                || before.completed_via_count !== after.completed_via_count
+                || before.current_leg_index !== after.current_leg_index) return true;
+        var oldPoint = before.start && before.start.coordinates;
+        var newPoint = after.start && after.start.coordinates;
+        if (!oldPoint || !newPoint) return true;
+        var toRadians = Math.PI / 180;
+        var lat1 = Number(oldPoint.lat) * toRadians;
+        var lat2 = Number(newPoint.lat) * toRadians;
+        var dLat = lat2 - lat1;
+        var dLng = (Number(newPoint.lng) - Number(oldPoint.lng)) * toRadians;
+        if (![lat1, lat2, dLng].every(Number.isFinite)) return true;
+        var haversine = Math.sin(dLat / 2) * Math.sin(dLat / 2)
+            + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+        haversine = Math.max(0, Math.min(1, haversine));
+        var distance = 6371000 * 2 * Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine));
+        return distance > 20;
+    }
+
+    function appendRoadConditionNoticeButton(notice, label, action, onClick) {
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.action = action;
+        button.textContent = label;
+        button.addEventListener('click', onClick);
+        notice.appendChild(button);
+        return button;
+    }
+
+    function showRoadConditionPreviewNotice(sourceRouteId, version, before, preview, navigationProgress) {
+        var notice = document.getElementById('road-condition-update-notice');
+        var roads = changedRoadConditionNames(before, preview);
+        if (routeEventsDiffer(before && before.route_events, preview && preview.route_events)
+                && Array.isArray(preview.route_events)) {
+            preview.route_events.forEach(function (event) {
+                var name = String(event.road_name || event.name || '').trim();
+                if (name && roads.indexOf(name) === -1 && roads.length < 3) roads.push(name);
+            });
+        }
+        var comparison = routeChangeSummary(before, preview, roads);
+        notice.textContent = comparison.text;
+        notice.hidden = false;
+        notice.classList.remove('is-urgent');
+        if (!comparison.routeChanged) {
+            appendRoadConditionNoticeButton(notice, '知道了', 'dismiss-road-condition-preview', function () {
+                clearRoadConditionUpdateNotice();
+            });
+            return;
+        }
+        state.roadConditionPendingPreview = {
+            sourceRouteId: sourceRouteId,
+            version: version,
+            result: preview,
+            navigationProgress: navigationProgress
+                ? JSON.parse(JSON.stringify(navigationProgress)) : null,
+        };
+        var accept = appendRoadConditionNoticeButton(
+            notice, '采用新路线', 'accept-road-condition-preview', function () {
+                return acceptRoadConditionPreview(accept);
+            }
+        );
+    }
+
+    function showRoadConditionBlockedNotice(message, retryAction) {
+        var notice = document.getElementById('road-condition-update-notice');
+        notice.textContent = message;
+        notice.hidden = false;
+        notice.classList.add('is-urgent');
+        state.roadConditionPendingPreview = null;
+        appendRoadConditionNoticeButton(notice, '重试规划', 'retry-road-condition-preview', retryAction);
+    }
+
+    async function acceptRoadConditionPreview(button) {
+        var pending = state.roadConditionPendingPreview;
+        var current = state.routeStore && state.routeStore.current();
+        if (!pending || !current || current.route_id !== pending.sourceRouteId) {
+            clearRoadConditionUpdateNotice();
+            return false;
+        }
+        button.disabled = true;
+        try {
+            var latest = await apiRequest('/api/road-conditions?version_only=1', null, 'GET');
+            var currentRoute = state.routeStore && state.routeStore.current();
+            if (!currentRoute || currentRoute.route_id !== pending.sourceRouteId) {
+                clearRoadConditionUpdateNotice();
+                return false;
+            }
+            if (!latest || latest.active_event_version !== pending.version) {
+                state.roadConditionMonitorLastPreviewKey = null;
+                clearRoadConditionUpdateNotice();
+                await checkRouteConditionVersion();
+                return false;
+            }
+            var navigation = window.WhuWalkerNavigation;
+            var navigationActive = navigation && navigation.isActive();
+            if (pending.navigationProgress && !navigationActive) {
+                state.roadConditionMonitorLastPreviewKey = null;
+                clearRoadConditionUpdateNotice();
+                await checkRouteConditionVersion();
+                return false;
+            }
+            if (navigationActive) {
+                var progress = typeof navigation.getReplanProgress === 'function'
+                    ? navigation.getReplanProgress() : null;
+                if (!progress) {
+                    showRoadConditionBlockedNotice(
+                        '无法取得新鲜定位，暂时没有更换路线。请确认定位后重试。',
+                        function () {
+                            state.roadConditionMonitorLastPreviewKey = null;
+                            return checkRouteConditionVersion();
+                        }
+                    );
+                    return false;
+                }
+                if (navigationProgressMoved(pending.navigationProgress, progress)) {
+                    state.roadConditionMonitorLastPreviewKey = null;
+                    clearRoadConditionUpdateNotice();
+                    await checkRouteConditionVersion();
+                    return false;
+                }
+            }
+            var result = pending.result;
+            if (!result || !result.route_state
+                    || result.route_state.road_condition_version !== pending.version
+                    || !Array.isArray(result.recommended) || !result.recommended.length) {
+                clearRoadConditionUpdateNotice();
+                return false;
+            }
+            state.routeStore.replace(result.route_state);
+            state.latestRoute = result;
+            if (state.map) loadAndRenderRoadConditions(state.roadConditionAdminView);
+            renderRoute(result);
+            showResults(result);
+            trackRouteShown();
+            clearRoadConditionUpdateNotice();
+            return true;
+        } catch (error) {
+            console.warn('[路况] 重新确认路线预览失败:', error);
+            var notice = document.getElementById('road-condition-update-notice');
+            if (notice) notice.textContent = '无法确认最新路况，暂时没有更换路线。请稍后重试。';
+            button.disabled = false;
+            return false;
+        }
     }
 
     function checkRouteConditionVersion() {
@@ -1963,31 +2218,94 @@
         var routeId = current.route_id;
         return apiRequest('/api/road-conditions?version_only=1', null, 'GET').then(function (data) {
             var latest = state.routeStore && state.routeStore.current();
-            if (!latest || latest.route_id !== routeId) return;
+            if (!latest || latest.route_id !== routeId) {
+                clearRoadConditionUpdateNotice();
+                return false;
+            }
             if (!data || !data.active_event_version
                     || data.active_event_version === latest.road_condition_version) {
                 clearRoadConditionUpdateNotice();
-                return;
+                return false;
             }
-            notice.hidden = false;
-            notice.textContent = '校园路况有更新，重新规划会保留起点、途经点和路线偏好。';
-            var button = notice.querySelector('button[data-action="replan-road-conditions"]');
-            if (!button) {
-                button = document.createElement('button');
-                button.type = 'button';
-                button.dataset.action = 'replan-road-conditions';
-                button.textContent = '按最新路况重算';
-                notice.appendChild(button);
+            var previewKey = routeId + ':' + data.active_event_version;
+            if (state.roadConditionMonitorLastPreviewKey === previewKey) return false;
+            state.roadConditionMonitorLastPreviewKey = previewKey;
+            var route = state.latestRoute;
+            if (!route || !Array.isArray(route.recommended) || !route.recommended.length) return false;
+            var change = { refresh_road_conditions: true };
+            var navigation = window.WhuWalkerNavigation;
+            if (navigation && navigation.isActive()) {
+                if (typeof navigation.getReplanProgress !== 'function') return false;
+                var progress = navigation.getReplanProgress();
+                if (!progress) {
+                    showRoadConditionBlockedNotice(
+                        '路况有更新，但当前定位不足以核对剩余路线。请确认定位后重试。',
+                        function () {
+                            state.roadConditionMonitorLastPreviewKey = null;
+                            return checkRouteConditionVersion();
+                        }
+                    );
+                    return false;
+                }
+                change = { navigation_progress: progress };
             }
-            button.disabled = false;
-            button.onclick = function () {
-                button.disabled = true;
-                return replanCurrentRoute({ refresh_road_conditions: true }, '按最新路况重新规划').finally(function () {
-                    button.disabled = false;
-                });
-            };
+            return apiRequest('/api/route/replan', {
+                route_state: latest,
+                change: change,
+            }).then(function (preview) {
+                var currentRoute = state.routeStore && state.routeStore.current();
+                if (!currentRoute || currentRoute.route_id !== routeId) return false;
+                if (!preview || !preview.route_state
+                        || preview.route_state.road_condition_version !== data.active_event_version
+                        || !Array.isArray(preview.recommended) || !preview.recommended.length) return false;
+                var routeChanged = routePathSignature(route) !== null
+                    && routePathSignature(preview) !== null
+                    && routePathSignature(route) !== routePathSignature(preview);
+                var eventsChanged = routeEventsDiffer(route.route_events, preview.route_events);
+                if (!routeChanged && !eventsChanged) return false;
+                showRoadConditionPreviewNotice(routeId, data.active_event_version, route, preview,
+                    change.navigation_progress);
+                return true;
+            }).catch(function (error) {
+                var currentRoute = state.routeStore && state.routeStore.current();
+                if (!currentRoute || currentRoute.route_id !== routeId) return false;
+                if (error && error.code === 'route_state_version_conflict') {
+                    state.roadConditionMonitorLastPreviewKey = null;
+                    return false;
+                }
+                if (error && error.code === 'route_not_found') {
+                    showRoadConditionBlockedNotice(
+                        '当前路线受最新路况影响，尚未找到可核验的替代路线。原路线仍保留，请确认路况后再继续。',
+                        function () {
+                            state.roadConditionMonitorLastPreviewKey = null;
+                            return checkRouteConditionVersion();
+                        }
+                    );
+                    return false;
+                }
+                console.warn('[路况] 重算路线失败，保留当前路线:', error);
+                showRoadConditionBlockedNotice(
+                    '暂时无法核验最新路况，当前路线仍保留。请稍后重试。',
+                    function () {
+                        state.roadConditionMonitorLastPreviewKey = null;
+                        return checkRouteConditionVersion();
+                    }
+                );
+                return false;
+            });
         }).catch(function (error) {
             console.warn('[路况] 检查路线版本失败:', error);
+            var latest = state.routeStore && state.routeStore.current();
+            if (latest && latest.route_id === routeId) {
+                showRoadConditionBlockedNotice(
+                    '暂时无法查询最新路况，当前路线仍保留。请稍后重试。',
+                    function () {
+                        state.roadConditionMonitorLastPreviewKey = null;
+                        return checkRouteConditionVersion();
+                    }
+                );
+            }
+            return false;
         }).finally(function () {
             state.roadConditionMonitorInFlight = false;
         });

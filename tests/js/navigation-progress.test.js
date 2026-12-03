@@ -35,6 +35,7 @@ function navigation(options = {}) {
       now += 1000;
       nav.onFix({ gcjLat: lat, gcjLng: lng, lng, lat, accuracy: 5, ...location });
     },
+    elapse(ms) { now += ms; },
   };
 }
 
@@ -55,6 +56,31 @@ test('route progress starts at the projected position and advances along the rem
   n.fix(114.0015);
   assert.ok(Math.abs(n.paths[1][0].lng - 114.0015) < 1e-8);
   assert.equal(n.paths[1].length, 2);
+  n.nav.stop();
+});
+
+test('road-change replanning can read the current navigation position and remaining stops', () => {
+  const routeData = { mode: 'walk', recommended: [
+    { lat: 30, lng: 114 }, { lat: 30, lng: 114.001 }, { lat: 30, lng: 114.002 },
+  ], steps: [{ type: 'depart', action: 'depart', cumulative_m: 0 },
+    { type: 'via', action: 'via', cumulative_m: 193 },
+    { type: 'arrive', action: 'arrive', cumulative_m: 386 }],
+  route_state: { route_kind: 'via', via: { type: 'multi', points: [
+    { name: '途中地点', type: 'poi' }, { name: '终点', type: 'poi' },
+  ] } } };
+  const n = navigation({ routeData, request: routeData.route_state });
+  assert.equal(n.nav.getReplanProgress(), null);
+
+  n.fix(114.0008, 30.0001);
+  const progress = n.nav.getReplanProgress();
+
+  assert.deepEqual(JSON.parse(JSON.stringify(progress)), {
+    start: { type: 'coord', coordinates: { lng: 114.0008, lat: 30.0001 }, name: '我的位置' },
+    completed_via_count: 0,
+    current_leg_index: 0,
+  });
+  n.elapse(10001);
+  assert.equal(n.nav.getReplanProgress(), null);
   n.nav.stop();
 });
 
