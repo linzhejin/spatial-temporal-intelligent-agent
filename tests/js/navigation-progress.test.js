@@ -9,7 +9,7 @@ function navigation(options = {}) {
   const map = { on() {}, off() {}, removeLayer() {}, getZoom() { return 17; }, panTo() {} };
   const marker = { addTo() { return this; }, setLatLng() {}, getElement() { return null; } };
   const context = vm.createContext({
-    window: {}, navigator: {}, document: { addEventListener() {}, removeEventListener() {} },
+    window: options.window || {}, navigator: {}, document: { addEventListener() {}, removeEventListener() {} },
     L: { marker() { return marker; }, divIcon(o) { return o; } },
     Date: class extends Date { static now() { return now; } },
     setInterval() { return 1; }, clearInterval() {}, console,
@@ -33,7 +33,8 @@ function navigation(options = {}) {
     nav, cards, paths, requests, toasts,
     fix(lng, lat = 30, location = {}) {
       now += 1000;
-      nav.onFix({ gcjLat: lat, gcjLng: lng, lng, lat, accuracy: 5, ...location });
+      nav.onFix({ gcjLat: lat, gcjLng: lng, lng, lat, accuracy: 5,
+        timestamp: location.timestamp == null ? now : location.timestamp, ...location });
     },
     elapse(ms) { now += ms; },
   };
@@ -59,6 +60,22 @@ test('route progress starts at the projected position and advances along the rem
   n.nav.stop();
 });
 
+test('temporal map matching keeps an eastbound fix on the lower leg of a close parallel return path', () => {
+  const routeData = { mode: 'walk', recommended: [
+    { lat: 30, lng: 114 }, { lat: 30, lng: 114.001 },
+    { lat: 30.0001, lng: 114.001 }, { lat: 30.0001, lng: 114 },
+  ], steps: [] };
+  const n = navigation({ routeData });
+
+  n.fix(114.0002, 30, { speed: 1.3, heading: 90 });
+  n.fix(114.0007, 30.00008, { speed: 1.3, heading: 90 });
+
+  assert.equal(n.paths.length, 2);
+  assert.equal(n.paths[1].length, 4);
+  assert.ok(Math.abs(n.paths[1][1].lat - 30) < 1e-8);
+  n.nav.stop();
+});
+
 test('road-change replanning can read the current navigation position and remaining stops', () => {
   const routeData = { mode: 'walk', recommended: [
     { lat: 30, lng: 114 }, { lat: 30, lng: 114.001 }, { lat: 30, lng: 114.002 },
@@ -71,7 +88,7 @@ test('road-change replanning can read the current navigation position and remain
   const n = navigation({ routeData, request: routeData.route_state });
   assert.equal(n.nav.getReplanProgress(), null);
 
-  n.fix(114.0008, 30.0001);
+  n.fix(114.0008, 30.0001, { gcjLng: 114.0011, gcjLat: 30.0003 });
   const progress = n.nav.getReplanProgress();
 
   assert.deepEqual(JSON.parse(JSON.stringify(progress)), {
@@ -81,6 +98,80 @@ test('road-change replanning can read the current navigation position and remain
   });
   n.elapse(10001);
   assert.equal(n.nav.getReplanProgress(), null);
+  n.nav.stop();
+});
+
+test('duplicate native location timestamps do not count as separate off-route fixes', async () => {
+  const routeData = { mode: 'walk', recommended: [
+    { lat: 30, lng: 114 }, { lat: 30, lng: 114.001 }, { lat: 30, lng: 114.002 },
+  ], steps: [{ type: 'depart', action: 'depart', cumulative_m: 0 },
+    { type: 'arrive', action: 'arrive', cumulative_m: 193 }],
+  route_state: { schema_version: 1, route_id: 'route-1', end: { name: '终点' } } };
+  const n = navigation({ routeData, request: routeData.route_state });
+
+  n.fix(114.00098, 30.0005, { timestamp: 101000 });
+  n.fix(114.00098, 30.0005, { timestamp: 101000 });
+  assert.equal(n.requests.length, 0);
+
+  n.fix(114.00105, 30.0005, { timestamp: 103000 });
+  assert.equal(n.requests.length, 1);
+  await Promise.resolve();
+  n.nav.stop();
+});
+
+test('out-of-order location fixes cannot confirm an off-route event', async () => {
+  const routeData = { mode: 'walk', recommended: [
+    { lat: 30, lng: 114 }, { lat: 30, lng: 114.001 }, { lat: 30, lng: 114.002 },
+  ], steps: [{ type: 'depart', action: 'depart', cumulative_m: 0 },
+    { type: 'arrive', action: 'arrive', cumulative_m: 193 }],
+  route_state: { schema_version: 1, route_id: 'route-1', end: { name: '终点' } } };
+  const n = navigation({ routeData, request: routeData.route_state });
+
+  n.fix(114.00098, 30.0005, { timestamp: 101000 });
+  n.fix(114.00105, 30.0005, { timestamp: 100500 });
+  assert.equal(n.requests.length, 0);
+  n.fix(114.00105, 30.0005, { timestamp: 103000 });
+  assert.equal(n.requests.length, 1);
+  await Promise.resolve();
+  n.nav.stop();
+});
+
+test('poor-accuracy GPS points do not trigger automatic rerouting', async () => {
+  const routeData = { mode: 'walk', recommended: [
+    { lat: 30, lng: 114 }, { lat: 30, lng: 114.001 }, { lat: 30, lng: 114.002 },
+  ], steps: [{ type: 'depart', action: 'depart', cumulative_m: 0 },
+    { type: 'arrive', action: 'arrive', cumulative_m: 193 }],
+  route_state: { schema_version: 1, route_id: 'route-1', end: { name: '终点' } } };
+  const n = navigation({ routeData, request: routeData.route_state });
+
+  n.fix(114.00098, 30.0005, { accuracy: 80 });
+  n.fix(114.00105, 30.0005, { accuracy: 80 });
+  n.fix(114.00112, 30.0005, { accuracy: 80 });
+  await Promise.resolve();
+  assert.equal(n.requests.length, 0);
+  n.nav.stop();
+});
+
+test('off-route detection announces reroute immediately and reports a failed recovery', async () => {
+  const calls = [];
+  const voice = {
+    warmup() {}, stop() {}, isMuted() { return false; },
+    speak(text, options) { calls.push({ text, priority: options && options.priority }); },
+  };
+  const routeData = { mode: 'walk', recommended: [
+    { lat: 30, lng: 114 }, { lat: 30, lng: 114.001 }, { lat: 30, lng: 114.002 },
+  ], steps: [{ type: 'depart', action: 'depart', cumulative_m: 0 },
+    { type: 'arrive', action: 'arrive', cumulative_m: 193 }],
+  route_state: { schema_version: 1, route_id: 'route-1', end: { name: '终点' } } };
+  const n = navigation({ routeData, request: routeData.route_state, window: { WhuWalkerVoiceOutput: voice } });
+
+  n.fix(114.00098, 30.0005);
+  n.fix(114.00105, 30.0005);
+  assert.ok(calls.some((call) => call.text === '已偏离路线，正在重新规划'
+    && call.priority === 'critical'));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(calls.some((call) => call.text === '路线重算失败，请按屏幕提示继续'
+    && call.priority === 'high'));
   n.nav.stop();
 });
 
@@ -139,7 +230,7 @@ test('multimodal transfer progress uses the current leg without counting it as a
 
   n.fix(114.001);
   n.fix(114.001, 30.00035);
-  n.fix(114.001, 30.00035);
+  n.fix(114.00108, 30.00035);
   await Promise.resolve();
 
   assert.equal(n.toasts.includes('已偏航，正在重新规划'), true);
@@ -183,7 +274,7 @@ test('off-route replanning carries the complete trip and confirmed visited stop 
   n.fix(114.001);
   n.fix(114.001);
   n.fix(114.001, 30.00035);
-  n.fix(114.001, 30.00035);
+  n.fix(114.00108, 30.00035);
   await Promise.resolve();
 
   assert.equal(n.requests.length, 1);
@@ -191,7 +282,7 @@ test('off-route replanning carries the complete trip and confirmed visited stop 
   assert.deepEqual(n.requests[0].body.route_state, routeState);
   assert.deepEqual(n.requests[0].body.change, {
     navigation_progress: {
-      start: { type: 'coord', coordinates: { lng: 114.001, lat: 30.00035 }, name: '我的位置' },
+      start: { type: 'coord', coordinates: { lng: 114.00108, lat: 30.00035 }, name: '我的位置' },
       completed_via_count: 1,
       current_leg_index: 0,
     },

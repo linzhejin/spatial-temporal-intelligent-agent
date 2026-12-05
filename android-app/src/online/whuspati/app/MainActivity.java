@@ -18,8 +18,11 @@ import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
 import android.media.AudioManager;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
@@ -58,18 +61,20 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.lang.ref.WeakReference;
 
 /**
  * 珞珈智行 Android 壳应用：全屏 WebView 加载 https://whuspati.online/
  * 无任何第三方依赖（纯 android.* API），手工构建链编译。
  *
  * JS 桥（@JavascriptInterface，网页侧约定）：
- *   WhuWalkerTts.speak(text)/stop()/setMuted(bool)  — Android 原生语音播报
+ *   WhuWalkerTts.speak(text,id)/stop()/setMuted(bool) — Android 原生语音播报与完成回执
  *   WhuWalkerVoice.press()/release()/cancel() — 按住说话式 Android 原生语音识别
  *       （显式绑定厂商 RecognitionService，流式 partial + 音量回调），
  *       结果经 window.__whuWalkerVoiceCallback(json) 回传
  *   WhuWalkerScreen.setKeepScreenOn(bool)           — 导航中屏幕常亮
- *   WhuWalkerLocation.start()/stop()               — 原生定位+罗盘融合：
+ *   WhuWalkerLocation.start()/stop()               — 页面前台定位+罗盘融合：
+ *       startNavigation()/stopNavigation()         — 锁屏与后台导航前台服务
  *       window.__whuWalkerLocationCallback(json) 回传
  *       {lat,lng,heading,accuracy,speed,src,ts}（WGS-84，heading 0北90东）
  *
@@ -81,6 +86,7 @@ public class MainActivity extends Activity {
 
     private static final int LOC_PERM_REQ = 1;
     private static final int RECORD_PERM_REQ = 2;
+    private static final int NAV_NOTIFICATION_PERM_REQ = 3;
     private static final String TAG = "WhuWalker";
 
     private static final String UPDATE_MANIFEST_URL =
@@ -90,6 +96,10 @@ public class MainActivity extends Activity {
     private static final long UPDATE_SKIP_WINDOW_MS = 24L * 60 * 60 * 1000; // "以后再说"24h 内不打扰
 
     private WebView webView;
+    private static volatile WeakReference<MainActivity> currentActivity = new WeakReference<>(null);
+    private static volatile boolean navigationServiceActive = false;
+    private boolean pendingNavigationServiceStart = false;
+    private boolean locationPermissionRequestInFlight = false;
     private String launchSessionId;
     private static final String STATE_LAUNCH_SESSION = "whu_launch_session";
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -97,8 +107,11 @@ public class MainActivity extends Activity {
     private boolean ttsMuted = false;
     private boolean ttsReady = false;        // init 完成且语言可用前，speak 只会被丢弃
     private String pendingSpeak = null;     // init 完成前最后一条待播指令
+    private String pendingSpeakId = null;
     private int ttsErrorCount = 0;
     private boolean volumeWarned = false;   // 媒体音量为 0 的提示每次运行只发一次
+    private AudioManager audioManager;
+    private AudioFocusRequest navigationAudioFocus;
     private SpeechRecognizer recognizer;
     private boolean pendingVoiceStart = false;  // 等麦克风授权后自动开始
     private boolean pendingVoiceRelease = false; // 权限弹窗期间松手
@@ -133,11 +146,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        currentActivity = new WeakReference<>(this);
         launchSessionId = savedInstanceState == null ? null : savedInstanceState.getString(STATE_LAUNCH_SESSION);
         if (launchSessionId == null) launchSessionId = UUID.randomUUID().toString();
 
         // Android 6.0+ 定位权限必须运行时申请；未授予也不阻塞页面（网页自己有降级提示）
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            locationPermissionRequestInFlight = true;
             requestPermissions(new String[]{
                     Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.ACCESS_COARSE_LOCATION
@@ -158,6 +173,10 @@ public class MainActivity extends Activity {
                     }
                     tts.setSpeechRate(1.0f);
                     tts.setPitch(1.0f);
+                    tts.setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build());
                     if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
                         Log.w(TAG, "TTS no Chinese voice data: " + r);
                         emitTtsStatus("unavailable");
@@ -167,8 +186,10 @@ public class MainActivity extends Activity {
                     ttsReady = true;
                     if (pendingSpeak != null) {
                         String t = pendingSpeak;
+                        String id = pendingSpeakId;
                         pendingSpeak = null;
-                        speakInternal(t);
+                        pendingSpeakId = null;
+                        speakInternal(t, id);
                     }
                 } else {
                     Log.w(TAG, "TTS init failed: " + status);
@@ -187,7 +208,7 @@ public class MainActivity extends Activity {
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         // UA 追加标识：网页据此抑制"安装到主屏幕"横幅（已在 App 内无需再装）
-        s.setUserAgentString(s.getUserAgentString() + " WHUWalkerApp/1.4.2");
+        s.setUserAgentString(s.getUserAgentString() + " WHUWalkerApp/1.5.0");
 
         webView.addJavascriptInterface(new TtsBridge(), "WhuWalkerTts");
         webView.addJavascriptInterface(new VoiceBridge(), "WhuWalkerVoice");
@@ -218,6 +239,56 @@ public class MainActivity extends Activity {
                 checkForAppUpdate();
             }
         }, 4000);
+    }
+
+    public static void setNavigationServiceActive(boolean active) {
+        navigationServiceActive = active;
+    }
+
+    public static void dispatchNavigationFix(final double lat, final double lng,
+                                             final double accuracy, final double speed,
+                                             final double heading, final long fixTime,
+                                             final String provider) {
+        MainActivity activity = currentActivity.get();
+        if (activity == null) return;
+        activity.mainHandler.post(new Runnable() {
+            @Override public void run() {
+                if (activity.webView == null) return;
+                try {
+                    JSONObject fix = new JSONObject();
+                    fix.put("event", "fix");
+                    fix.put("lat", lat);
+                    fix.put("lng", lng);
+                    fix.put("accuracy", accuracy);
+                    fix.put("speed", speed);
+                    fix.put("src", "navigation-" + (provider == null ? "unknown" : provider));
+                    fix.put("ts", fixTime);
+                    if (Double.isNaN(heading) || Double.isInfinite(heading)) {
+                        fix.put("heading", JSONObject.NULL);
+                    } else {
+                        fix.put("heading", heading);
+                    }
+                    activity.webView.evaluateJavascript(
+                            "window.__whuWalkerLocationCallback && window.__whuWalkerLocationCallback("
+                                    + fix.toString() + ");", null);
+                } catch (Exception e) {
+                    Log.w(TAG, "dispatch navigation fix failed", e);
+                }
+            }
+        });
+    }
+
+    public static void dispatchNavigationServiceStopped() {
+        MainActivity activity = currentActivity.get();
+        if (activity == null) return;
+        activity.mainHandler.post(new Runnable() {
+            @Override public void run() {
+                if (activity.webView == null) return;
+                activity.webView.evaluateJavascript(
+                        "window.__whuWalkerNavigationServiceStopped && window.__whuWalkerNavigationServiceStopped();",
+                        null);
+            }
+        });
     }
 
     private class SessionBridge {
@@ -629,13 +700,18 @@ public class MainActivity extends Activity {
 
     // ============ TTS 引擎状态回调（通知网页降级/提示） ============
     private void emitTtsStatus(final String status) {
+        emitTtsStatus(status, null);
+    }
+
+    private void emitTtsStatus(final String status, final String id) {
         mainHandler.post(new Runnable() {
             @Override
             public void run() {
                 if (webView == null) return;
                 try {
                     JSONObject j = new JSONObject();
-                    j.put("event", status);   // 'unavailable' | 'error'
+                    j.put("event", status);
+                    if (id != null) j.put("id", id);
                     String json = j.toString();
                     webView.evaluateJavascript(
                             "window.__whuWalkerTtsCallback && window.__whuWalkerTtsCallback(" + json + ");",
@@ -653,7 +729,10 @@ public class MainActivity extends Activity {
                 @Override public void onStart(String utteranceId) {
                     ttsErrorCount = 0;
                 }
-                @Override public void onDone(String utteranceId) { }
+                @Override public void onDone(String utteranceId) {
+                    emitTtsStatus("complete", stripTtsId(utteranceId));
+                    abandonNavigationAudioFocus();
+                }
                 @Override
                 public void onError(String utteranceId) {
                     onError(utteranceId, -1);
@@ -662,10 +741,12 @@ public class MainActivity extends Activity {
                 public void onError(String utteranceId, int errorCode) {
                     ttsErrorCount++;
                     Log.w(TAG, "TTS utterance error code=" + errorCode);
-                    // 连续 3 次失败：引擎大概率缺语音数据，通知网页提示一次
+                    emitTtsStatus("error", stripTtsId(utteranceId));
+                    abandonNavigationAudioFocus();
+                    // 连续失败时停止重复尝试原生引擎，网页会转用浏览器语音。
                     if (ttsErrorCount >= 3) {
                         ttsErrorCount = 0;
-                        emitTtsStatus("error");
+                        emitTtsStatus("unavailable", stripTtsId(utteranceId));
                     }
                 }
             });
@@ -675,13 +756,61 @@ public class MainActivity extends Activity {
     }
 
     /** 真正调用系统 TTS（必须在主线程、ttsReady 后） */
-    private void speakInternal(String text) {
+    private static String stripTtsId(String utteranceId) {
+        String prefix = "whu-nav-";
+        return utteranceId != null && utteranceId.startsWith(prefix)
+                ? utteranceId.substring(prefix.length()) : utteranceId;
+    }
+
+    private void requestNavigationAudioFocus() {
+        try {
+            if (audioManager == null) audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (audioManager == null) return;
+            if (Build.VERSION.SDK_INT >= 26) {
+                if (navigationAudioFocus == null) {
+                    AudioAttributes attributes = new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build();
+                    navigationAudioFocus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                            .setAudioAttributes(attributes)
+                            .setAcceptsDelayedFocusGain(false)
+                            .setOnAudioFocusChangeListener(change -> { })
+                            .build();
+                }
+                audioManager.requestAudioFocus(navigationAudioFocus);
+            } else {
+                audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
+            }
+        } catch (Exception e) { Log.w(TAG, "request navigation audio focus failed", e); }
+    }
+
+    private void abandonNavigationAudioFocus() {
+        try {
+            if (audioManager == null) return;
+            if (Build.VERSION.SDK_INT >= 26 && navigationAudioFocus != null) {
+                audioManager.abandonAudioFocusRequest(navigationAudioFocus);
+            } else {
+                audioManager.abandonAudioFocus(null);
+            }
+        } catch (Exception e) { Log.w(TAG, "abandon navigation audio focus failed", e); }
+    }
+
+    private void speakInternal(String text, String id) {
         if (tts == null || !ttsReady) return;
         maybeWarnMediaVolume();  // "没声音"最常见原因：媒体音量为 0（与铃声音量独立）
-        int r = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "whu-nav-" + System.nanoTime());
+        requestNavigationAudioFocus();
+        String utteranceId = "whu-nav-" + (id == null ? System.nanoTime() : id);
+        int r = tts.speak(text, TextToSpeech.QUEUE_ADD, null, utteranceId);
         if (r == TextToSpeech.ERROR) {
             ttsErrorCount++;
-            if (ttsErrorCount >= 3) emitTtsStatus("error");
+            emitTtsStatus("error", id);
+            abandonNavigationAudioFocus();
+            if (ttsErrorCount >= 3) {
+                ttsErrorCount = 0;
+                emitTtsStatus("unavailable", id);
+            }
         }
     }
 
@@ -702,16 +831,26 @@ public class MainActivity extends Activity {
         /** @return true 已受理（含 init 未完成时缓存）；false 静音或引擎不可用，网页应降级 */
         @JavascriptInterface
         public boolean speak(final String text) {
+            return acceptSpeech(text, null);
+        }
+
+        @JavascriptInterface
+        public boolean speakWithId(final String text, final String id) {
+            return acceptSpeech(text, id);
+        }
+
+        private boolean acceptSpeech(final String text, final String id) {
             if (ttsMuted || text == null) return false;
             mainHandler.post(new Runnable() {
                 @Override
                 public void run() {
                     if (tts == null) return;
                     if (ttsReady) {
-                        speakInternal(text);
+                        speakInternal(text, id);
                     } else {
                         // init 未完成：TextToSpeech 此时调用会直接丢弃，缓存最新一条待播
                         pendingSpeak = text;
+                        pendingSpeakId = id;
                     }
                 }
             });
@@ -724,7 +863,9 @@ public class MainActivity extends Activity {
                 @Override
                 public void run() {
                     pendingSpeak = null;
+                    pendingSpeakId = null;
                     if (tts != null) tts.stop();
+                    abandonNavigationAudioFocus();
                 }
             });
         }
@@ -1204,7 +1345,9 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void start() {
             mainHandler.post(new Runnable() {
-                @Override public void run() { startNativeLocation(); }
+                @Override public void run() {
+                    if (!navigationServiceActive) startNativeLocation();
+                }
             });
         }
 
@@ -1214,6 +1357,23 @@ public class MainActivity extends Activity {
                 @Override public void run() { stopNativeLocation(); }
             });
         }
+
+        @JavascriptInterface
+        public void startNavigation() {
+            mainHandler.post(new Runnable() {
+                @Override public void run() { requestNavigationServiceStart(); }
+            });
+        }
+
+        @JavascriptInterface
+        public void stopNavigation() {
+            mainHandler.post(new Runnable() {
+                @Override public void run() { stopNavigationService(); }
+            });
+        }
+
+        @JavascriptInterface
+        public boolean isNavigationActive() { return navigationServiceActive; }
     }
 
     private boolean hasLocationPermission() {
@@ -1226,10 +1386,13 @@ public class MainActivity extends Activity {
         if (!hasLocationPermission()) {
             // 权限弹窗尚未返回；授权成功回调里自动真正启动（解决 WebView 时序死亡）
             pendingLocationStart = true;
-            requestPermissions(new String[]{
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION
-            }, LOC_PERM_REQ);
+            if (!locationPermissionRequestInFlight) {
+                locationPermissionRequestInFlight = true;
+                requestPermissions(new String[]{
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                }, LOC_PERM_REQ);
+            }
             return;
         }
         pendingLocationStart = false;
@@ -1282,6 +1445,57 @@ public class MainActivity extends Activity {
         fusedHeading = Float.NaN;
         locHandler.removeCallbacks(locEmitTask);
         locHandler.post(locEmitTask);
+    }
+
+    private void requestNavigationServiceStart() {
+        if (navigationServiceActive || pendingNavigationServiceStart) return;
+        if (!hasLocationPermission()) {
+            pendingNavigationServiceStart = true;
+            pendingLocationStart = false;
+            if (!locationPermissionRequestInFlight) {
+                locationPermissionRequestInFlight = true;
+                requestPermissions(new String[]{
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                }, LOC_PERM_REQ);
+            }
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                && !getPreferences(MODE_PRIVATE).getBoolean("navigation_notification_permission_asked", false)) {
+            pendingNavigationServiceStart = true;
+            getPreferences(MODE_PRIVATE).edit()
+                    .putBoolean("navigation_notification_permission_asked", true).apply();
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NAV_NOTIFICATION_PERM_REQ);
+            return;
+        }
+        launchNavigationService();
+    }
+
+    private void launchNavigationService() {
+        pendingNavigationServiceStart = false;
+        if (!hasLocationPermission()) {
+            emitLocStatus("error", "需要定位权限才能在锁屏和后台继续导航");
+            return;
+        }
+        stopNativeLocation();
+        Intent intent = new Intent(this, NavigationForegroundService.class)
+                .setAction(NavigationForegroundService.ACTION_START);
+        try {
+            navigationServiceActive = true;
+            startForegroundService(intent);
+        } catch (Exception e) {
+            navigationServiceActive = false;
+            Log.w(TAG, "start navigation foreground service failed", e);
+            emitLocStatus("error", "后台导航服务启动失败，请保持应用在前台并重试");
+        }
+    }
+
+    private void stopNavigationService() {
+        pendingNavigationServiceStart = false;
+        navigationServiceActive = false;
+        stopService(new Intent(this, NavigationForegroundService.class));
     }
 
     private void stopNativeLocation() {
@@ -1444,7 +1658,7 @@ public class MainActivity extends Activity {
                     j.put("accuracy", acc);
                     j.put("speed", speed);
                     j.put("src", src);
-                    j.put("ts", System.currentTimeMillis());
+                    j.put("ts", fix.getTime());
                     if (Float.isNaN(outHeading)) j.put("heading", JSONObject.NULL);
                     else j.put("heading", Math.round(outHeading * 10) / 10.0);
                     String json = j.toString();
@@ -1523,18 +1737,30 @@ public class MainActivity extends Activity {
                 emitVoiceEvent("error", null, "麦克风权限被拒绝，可在系统设置中开启");
             }
         } else if (requestCode == LOC_PERM_REQ) {
+            locationPermissionRequestInFlight = false;
             boolean granted = false;
             for (int g : grantResults) {
                 if (g == PackageManager.PERMISSION_GRANTED) { granted = true; break; }
             }
-            // 关键修复：授权一返回立即启动原生定位（旧 WebView 链路此时 watch 句柄已死）
-            if (granted) {
+            if (pendingNavigationServiceStart) {
+                if (granted) {
+                    pendingLocationStart = false;
+                    launchNavigationService();
+                } else {
+                    pendingNavigationServiceStart = false;
+                    emitLocStatus("error", "定位权限被拒绝，无法启动锁屏和后台导航");
+                }
+            } else if (granted) {
+                // 关键修复：授权一返回立即启动原生定位（旧 WebView 链路此时 watch 句柄已死）
                 pendingLocationStart = false;
                 if (!locRunning) startNativeLocation();
             } else if (pendingLocationStart) {
                 pendingLocationStart = false;
                 emitLocStatus("error", "定位权限被拒绝，可在系统设置中开启，或直接在地图上手动选点");
             }
+        } else if (requestCode == NAV_NOTIFICATION_PERM_REQ) {
+            // 通知是便利项，用户拒绝后仍允许启动导航前台服务。
+            if (pendingNavigationServiceStart) launchNavigationService();
         }
     }
 
@@ -1547,8 +1773,11 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        MainActivity active = currentActivity.get();
+        if (active == this) currentActivity = new WeakReference<>(null);
         destroyRecognizer();
         stopNativeLocation();
+        abandonNavigationAudioFocus();
         if (tts != null) {
             tts.stop();
             tts.shutdown();

@@ -2,7 +2,8 @@
 # 无 Gradle / 无第三方依赖，签名密钥保存在本目录（勿提交）
 param(
     [string]$ToolsRoot = (Join-Path $PSScriptRoot "..\tools"),
-    [string]$SigningDirectory = $PSScriptRoot
+    [string]$SigningDirectory = $PSScriptRoot,
+    [Parameter(Mandatory=$true)][string]$BuildDirectory
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -14,10 +15,12 @@ $jdkBin  = Join-Path $tools "jdk-17.0.20.1+1\bin"
 $env:JAVA_HOME = Join-Path $tools "jdk-17.0.20.1+1"
 $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 
-$verCode = 8
-$verName = "1.4.3"
-$build = Join-Path $proj "build"
-Remove-Item -Recurse -Force $build -ErrorAction SilentlyContinue
+$verCode = 9
+$verName = "1.5.0"
+$build = [System.IO.Path]::GetFullPath($BuildDirectory)
+if (Test-Path -LiteralPath $build) {
+    throw "BuildDirectory already exists; choose a new empty path so existing artifacts are preserved: $build"
+}
 New-Item -ItemType Directory -Force -Path "$build\classes", "$build\dex", "$build\assets" | Out-Null
 
 # 兼容性填充：v1.2 更新器硬编码了"APK < 100KB 即视为异常"的校验，

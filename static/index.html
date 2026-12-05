@@ -120,7 +120,7 @@
                 </div>
                 <div class="nav-bottom__road" id="nav-remain-road"></div>
                 <div class="nav-bottom__actions">
-                    <button type="button" class="nav-icon-btn" id="nav-mute" aria-label="语音播报开关" title="语音播报">
+                    <button type="button" class="nav-icon-btn" id="nav-mute" aria-label="语音模式：标准播报" title="点击切换语音模式（标准、精简、静音）">
                         <span id="nav-mute-icon">🔊</span>
                     </button>
                     <button type="button" class="nav-end-btn" id="nav-stop">结束导航</button>
@@ -583,15 +583,15 @@
     </div>
 
     <!-- 语音播报：APK 原生 TTS 优先，浏览器降级 speechSynthesis -->
-    <script src="/js/voice-output.js?v=20260916d"></script>
+    <script src="/js/voice-output.js?v=20261205-priority-voice-v1"></script>
     <!-- 语音输入：Web Speech API / APK 原生 ASR -->
     <script src="/js/voice-input.js?v=20261129-voice-continuous-v1"></script>
     <!-- 实时导航引擎：投影/偏航重算/指令状态机/北朝上跟随 -->
-    <script src="/js/navigation.js?v=20261203-road-condition-preview-v1"></script>
+    <script src="/js/navigation.js?v=20261205-hmm-mapmatch-v1"></script>
     <!-- 路线状态事务：切换方式/偏好时原子提交，失败保留原路线 -->
     <script src="/js/route-state.js?v=20260928b"></script>
     <script src="/js/route-delta.js?v=20261204-pareto-route-delta-v1"></script>
-    <script src="/js/app.js?v=20261205-greenery-pareto-v1"></script>
+    <script src="/js/app.js?v=20261205-navigation-service-v1"></script>
     <script>
         if ('serviceWorker' in navigator && window.isSecureContext) {
             window.addEventListener('load', function () {

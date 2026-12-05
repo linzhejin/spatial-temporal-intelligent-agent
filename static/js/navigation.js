@@ -19,11 +19,13 @@
     var NEAR_M = 7;          // 临近动作令距离
     var ARRIVE_M = 12;       // 到达判定
     var MERGE_GAP_M = 15;    // 相邻拐点合并窗口
-    var OFFROAD_CONFIRM = 2; // 连续偏航点数确认
+    var OFFROAD_CONFIRM = 2; // 至少两个时间与位置都不同的可靠偏航点
     var VIA_REACHED_M = 20;
     var VIA_REACHED_CONFIRM = 2;
     var REROUTE_COOLDOWN = 30000;
     var STALE_MS = 10000;
+    var FIX_MAX_AGE_MS = 15000;
+    var OFFROAD_MIN_SPACING_MS = 700;
     var MODE_SPEED_MS = { walk: 1.25, bike: 3.9, drive: 6.9 };
 
     // action → {中文口令, 箭头角度(北朝上顺时针), 图标类型}
@@ -94,32 +96,99 @@
         return { pts: pts, cum: cum, total: cum[cum.length - 1], mPerLng: mPerLng, mPerLat: mPerLat, origin: coords[0] };
     }
 
-    // 点 → 最近折线段，返回 {progress(沿线里程), cross(贴线垂直距离), lng, lat}
-    function projectOn(geo, lng, lat) {
+    function projectCandidates(geo, lng, lat, accuracy) {
         var px = (lng - geo.origin.lng) * geo.mPerLng;
         var py = (lat - geo.origin.lat) * geo.mPerLat;
-        var best = null;
-        var pts = geo.pts, cum = geo.cum;
-        for (var i = 0; i < pts.length - 1; i++) {
-            var ax = pts[i].x, ay = pts[i].y;
-            var bx = pts[i + 1].x, by = pts[i + 1].y;
-            var abx = bx - ax, aby = by - ay;
-            var apx2 = px - ax, apy2 = py - ay;
-            var len2 = abx * abx + aby * aby || 1e-9;
-            var t = (apx2 * abx + apy2 * aby) / len2;
-            if (t < 0) t = 0; else if (t > 1) t = 1;
-            var jx = ax + abx * t, jy = ay + aby * t;
-            var cross = Math.sqrt((px - jx) * (px - jx) + (py - jy) * (py - jy));
-            var along = cum[i] + t * (cum[i + 1] - cum[i]);
-            if (!best || cross < best.cross) {
-                best = { progress: along, cross: cross, t: t, seg: i };
-            }
+        var candidates = [];
+        for (var i = 0; i < geo.pts.length - 1; i++) {
+            var a = geo.pts[i], b = geo.pts[i + 1];
+            var dx = b.x - a.x, dy = b.y - a.y;
+            var len2 = dx * dx + dy * dy || 1e-9;
+            var t = Math.max(0, Math.min(1, ((px - a.x) * dx + (py - a.y) * dy) / len2));
+            var jx = a.x + dx * t, jy = a.y + dy * t;
+            var cross = Math.hypot(px - jx, py - jy);
+            candidates.push({
+                progress: geo.cum[i] + t * (geo.cum[i + 1] - geo.cum[i]),
+                cross: cross, t: t, seg: i, lng: lng, lat: lat,
+                bearing: (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360,
+            });
         }
-        if (best.progress < 0) best.progress = 0;
-        if (best.progress > geo.total) best.progress = geo.total;
-        best.lng = lng;
-        best.lat = lat;
-        return best;
+        candidates.sort(function (a, b) { return a.cross - b.cross; });
+        if (!candidates.length) return [];
+        var radius = Math.max(80, Math.min(180, (Number(accuracy) || 0) * 3));
+        var close = candidates.filter(function (candidate) { return candidate.cross <= radius; }).slice(0, 8);
+        return close.length ? close : [candidates[0]];
+    }
+
+    function matchRouteFix(navState, loc, timestamp) {
+        var accuracy = Number(loc.accuracy) || 0;
+        var candidates = projectCandidates(navState.geo, loc.gcjLng, loc.gcjLat, accuracy);
+        if (!candidates.length) return null;
+
+        var previousLayer = navState.matchHistory.length
+            ? navState.matchHistory[navState.matchHistory.length - 1] : null;
+        var currentFix = {
+            lng: Number(loc.gcjLng), lat: Number(loc.gcjLat),
+            accuracy: accuracy, timestamp: timestamp,
+        };
+        var emissionSigma = Math.max(4, Math.min(45, accuracy > 0 ? accuracy / 1.5 : 25));
+
+        candidates.forEach(function (candidate) {
+            var emission = (candidate.cross / emissionSigma) * (candidate.cross / emissionSigma) * 0.5;
+            var bestScore = emission;
+            if (previousLayer) {
+                var elapsed = (timestamp - previousLayer.fix.timestamp) / 1000;
+                var observed = haversine(previousLayer.fix.lat, previousLayer.fix.lng,
+                    currentFix.lat, currentFix.lng);
+                var sensorHeading = Number(loc.heading);
+                var moving = Number(loc.speed) >= 0.8 && isFinite(sensorHeading);
+                var transitionBest = Infinity;
+                previousLayer.candidates.forEach(function (previous) {
+                    var routeDelta = candidate.progress - previous.progress;
+                    var backwards = routeDelta < -Math.max(4, accuracy * 0.5)
+                        ? 3 + Math.abs(routeDelta) / Math.max(8, accuracy) : 0;
+                    var expected = Math.max(0, routeDelta);
+                    var tolerance = Math.max(10, accuracy + previousLayer.fix.accuracy + observed * 0.2);
+                    var movement = Math.min(24, Math.abs(expected - observed) / tolerance);
+                    var headingCost = 0;
+                    if (moving && observed > 3) {
+                        var angle = Math.abs(angDiff(candidate.bearing, sensorHeading));
+                        if (angle > 65) headingCost = Math.min(5, (angle - 65) / 16);
+                    }
+                    var elapsedCost = elapsed > 20 ? Math.min(3, (elapsed - 20) / 10) : 0;
+                    transitionBest = Math.min(transitionBest,
+                        previous.score + backwards + movement + headingCost + elapsedCost);
+                });
+                bestScore += transitionBest;
+            }
+            candidate.score = bestScore;
+        });
+
+        var minimum = Math.min.apply(null, candidates.map(function (candidate) { return candidate.score; }));
+        candidates.forEach(function (candidate) { candidate.score -= minimum; });
+        candidates.sort(function (a, b) { return a.score - b.score; });
+        navState.matchHistory.push({ fix: currentFix, candidates: candidates });
+        if (navState.matchHistory.length > 5) navState.matchHistory.shift();
+        return candidates[0];
+    }
+
+    function countDistinctOffRouteFix(navState, loc, timestamp, crossTrack, threshold) {
+        var accuracy = Number(loc.accuracy) || 0;
+        if (!accuracy || accuracy > 65 || crossTrack <= threshold
+                || !isFinite(Number(loc.lng)) || !isFinite(Number(loc.lat))) {
+            navState.offRouteFixes = [];
+            return 0;
+        }
+        var point = { lng: Number(loc.lng), lat: Number(loc.lat), timestamp: timestamp };
+        var previous = navState.offRouteFixes[navState.offRouteFixes.length - 1];
+        if (previous) {
+            if (timestamp - previous.timestamp < OFFROAD_MIN_SPACING_MS) return navState.offRouteFixes.length;
+            var movement = haversine(previous.lat, previous.lng, point.lat, point.lng);
+            if (movement < Math.max(5, Math.min(accuracy * 0.5, 8))) return navState.offRouteFixes.length;
+        }
+        navState.offRouteFixes.push(point);
+        if (navState.offRouteFixes.length > OFFROAD_CONFIRM) navState.offRouteFixes.shift();
+        return navState.offRouteFixes.length;
     }
 
     // ---------- 指令列表预处理（合并相邻 <15m 拐点） ----------
@@ -275,7 +344,7 @@
         }
     }
 
-    // ---------- 偏航静默重算 ----------
+    // ---------- 偏航自动重算与语音状态反馈 ----------
     function reroute(navState, fix) {
         if (navState.rerouting) return;
         if (!navState.request || !navState.request.end) return;
@@ -288,6 +357,9 @@
         navState.rerouting = true;
         navState.lastRerouteAt = Date.now();
         if (navState._cb.onToast) navState._cb.onToast('已偏航，正在重新规划');
+        if (window.WhuWalkerVoiceOutput && !window.WhuWalkerVoiceOutput.isMuted()) {
+            window.WhuWalkerVoiceOutput.speak('已偏离路线，正在重新规划', { priority: 'critical' });
+        }
 
         var requestRouteId = navState.request.route_id || null;
         var start = {
@@ -322,12 +394,18 @@
                         || (requestRouteId && navState.request.route_id !== requestRouteId)) return;
                 if (!res.ok || !res.j || !res.j.data || !(res.j.data.recommended || []).length) {
                     if (navState._cb.onToast) navState._cb.onToast('重算失败，将继续按原路线导航');
+                    if (window.WhuWalkerVoiceOutput && !window.WhuWalkerVoiceOutput.isMuted()) {
+                        window.WhuWalkerVoiceOutput.speak('路线重算失败，请按屏幕提示继续', { priority: 'high' });
+                    }
                     return;
                 }
                 var data = res.j.data;
                 if (hasRouteState && (!data.route_state || !data.route_state.route_id
                         || !data.route_state.start || data.route_state.start.name !== '我的位置')) {
                     if (navState._cb.onToast) navState._cb.onToast('重算结果未保留当前行程，继续按原路线导航');
+                    if (window.WhuWalkerVoiceOutput && !window.WhuWalkerVoiceOutput.isMuted()) {
+                        window.WhuWalkerVoiceOutput.speak('路线更新未通过核验，继续按原路线导航', { priority: 'high' });
+                    }
                     return;
                 }
                 navState.request = data.route_state || Object.assign({}, navState.request, { start: start });
@@ -337,7 +415,7 @@
                 }
                 if (navState._cb.renderRoute) navState._cb.renderRoute(data);
                 if (window.WhuWalkerVoiceOutput && !window.WhuWalkerVoiceOutput.isMuted()) {
-                    window.WhuWalkerVoiceOutput.speak('已为您重新规划路线');
+                    window.WhuWalkerVoiceOutput.speak('已为您重新规划路线', { priority: 'urgent' });
                 }
                 if (navState._cb.onToast) navState._cb.onToast('路线已更新');
             })
@@ -345,6 +423,9 @@
                 navState.rerouting = false;
                 if (nav && navState === nav && navState._cb.onToast) {
                     navState._cb.onToast('网络异常，暂时无法重新规划');
+                    if (window.WhuWalkerVoiceOutput && !window.WhuWalkerVoiceOutput.isMuted()) {
+                        window.WhuWalkerVoiceOutput.speak('网络异常，暂时无法重算路线', { priority: 'high' });
+                    }
                 }
             });
     }
@@ -359,6 +440,8 @@
         navState.offCount = 0;
         navState.progress = 0;
         navState.lastProjection = null;
+        navState.matchHistory = [];
+        navState.offRouteFixes = [];
         navState.lastProjTs = 0;
         navState.lastProgress = 0;
         navState.completedViaCount = 0;
@@ -372,13 +455,24 @@
     // ---------- GPS 推送（app.js 蓝点更新时调用） ----------
     function onFix(loc) {
         if (!nav || nav.arrived || !loc) return;
-        nav.lastFixAt = Date.now();
-        if (nav._cb.onGps) nav._cb.onGps(false);
-
+        var timestamp = Number(loc.timestamp);
+        if (!isFinite(timestamp) || timestamp <= 0) timestamp = Date.now();
+        if (timestamp > Date.now() + 5000 || Date.now() - timestamp > FIX_MAX_AGE_MS) {
+            if (nav._cb.onGps) nav._cb.onGps(true);
+            return;
+        }
+        if (nav.lastFixTimestamp != null && timestamp <= nav.lastFixTimestamp) return;
         var gcjLng = loc.gcjLng, gcjLat = loc.gcjLat;
         if (gcjLng == null || gcjLat == null) return;
+        nav.lastFixAt = Date.now();
+        nav.lastFixTimestamp = timestamp;
+        if (nav._cb.onGps) nav._cb.onGps(false);
 
-        var proj = projectOn(nav.geo, gcjLng, gcjLat);
+        if (isFinite(Number(loc.lng)) && isFinite(Number(loc.lat))) {
+            nav.lastFixWgs = { lng: Number(loc.lng), lat: Number(loc.lat), timestamp: timestamp };
+        }
+        var proj = matchRouteFix(nav, loc, timestamp);
+        if (!proj) return;
         updateConfirmedViaPoints(nav, loc);
 
         // 速度 EMA（沿线进度增量 / 时间）
@@ -465,18 +559,19 @@
             nav.map.panTo([gcjLat, gcjLng], { animate: true, duration: 0.4 });
         }
 
-        // 偏航判定：精度差(>100m)时只提示不强判；连续 2 点确认
+        // 偏航判定：只累计独立、精度可用且超出动态误差范围的位置点。
         var threshold = OFFROAD_M[nav.mode] || OFFROAD_M.walk;
-        var acc = loc.accuracy || 0;
-        if (proj.cross > threshold && proj.progress > 30 && proj.progress < nav.geo.total - 30 &&
-            (acc === 0 || acc <= 100)) {
-            nav.offCount += 1;
+        var dynamicThreshold = threshold + Math.min(20, (Number(loc.accuracy) || 0) * 0.5);
+        if (proj.progress > 20 && proj.progress < nav.geo.total - 20) {
+            nav.offCount = countDistinctOffRouteFix(nav, loc, timestamp, proj.cross, dynamicThreshold);
             if (nav.offCount >= OFFROAD_CONFIRM) {
                 nav.offCount = 0;
+                nav.offRouteFixes = [];
                 reroute(nav, loc);
             }
         } else {
             nav.offCount = 0;
+            nav.offRouteFixes = [];
         }
 
         updateGuidance(nav, proj.progress);
@@ -502,18 +597,18 @@
         if (m.type === 'arrive') {
             if (!m.spokeFar && remaining <= ARRIVE_FAR_M[navState.mode]) {
                 m.spokeFar = true;
-                if (V) V.speak('即将到达终点' + (navState.endName ? '，' + navState.endName : ''));
+                if (V) V.speak('即将到达终点' + (navState.endName ? '，' + navState.endName : ''), { priority: 'high' });
             }
             if (!m.spokeNear && remaining <= NEAR_M) {
                 m.spokeNear = true;
-                if (V) V.speak(m.text || '到达终点，导航结束');
+                if (V) V.speak(m.text || '到达终点，导航结束', { priority: 'urgent' });
                 finishArrive(navState);
                 return;
             }
         } else if (m.type === 'via') {
             if (!m.spokeFar && distTo <= VIA_FAR_M[navState.mode]) {
                 m.spokeFar = true;
-                if (V) V.speak(m.text || '即将到达途经点');
+                if (V) V.speak(m.text || '即将到达途经点', { priority: 'high' });
             }
             if (!m.spokeNear && distTo <= NEAR_M) {
                 m.spokeNear = true;
@@ -527,12 +622,12 @@
                         navState.mode = nextMode;
                         navState.offCount = 0;
                         var modeLabel = { walk: '步行', bike: '骑行', drive: '驾车' }[nextMode] || nextMode;
-                        if (V) V.speak('已到达换乘点，切换为' + modeLabel + '模式，继续前行');
+                        if (V) V.speak('已到达换乘点，切换为' + modeLabel + '模式，继续前行', { priority: 'urgent' });
                     } else {
-                        if (V) V.speak('到达途经点，继续前行');
+                        if (V) V.speak('到达途经点，继续前行', { priority: 'urgent' });
                     }
                 } else {
-                    if (V) V.speak('到达途经点，继续前行');
+                    if (V) V.speak('到达途经点，继续前行', { priority: 'urgent' });
                 }
             }
         } else if (m.type === 'turn' || m.type === 'depart' || m.type === 'straight' || ACTIONS[m.action]) {
@@ -541,16 +636,16 @@
                 m.spokeFar = true;
                 if (V) {
                     if (m.action === 'straight' || m.action === 'depart') {
-                        V.speak(m.text || info.verb);
+                        V.speak(m.text || info.verb, { priority: 'high' });
                     } else {
                         V.speak(humanDist(Math.max(0, distTo)) + '后' + info.verb +
-                            (m.next_road_name ? '，进入' + m.next_road_name : ''));
+                            (m.next_road_name ? '，进入' + m.next_road_name : ''), { priority: 'high' });
                     }
                 }
             }
             if (!m.spokeNear && distTo <= NEAR_M && m.type !== 'depart') {
                 m.spokeNear = true;
-                if (V && m.action !== 'straight') V.speak(info.verb);
+                if (V && m.action !== 'straight') V.speak(info.verb, { priority: 'urgent' });
             }
         }
 
@@ -562,7 +657,10 @@
         navState.follow = false;
         var V = window.WhuWalkerVoiceOutput;
         var arrive = navState.maneuvers.filter(function (m) { return m.type === 'arrive'; })[0];
-        if (V) V.speak((arrive && arrive.text) || '到达终点，导航结束');
+        if (V) V.speak((arrive && arrive.text) || '到达终点，导航结束', { priority: 'urgent' });
+        if (window.WhuWalkerLocation && typeof window.WhuWalkerLocation.stopNavigation === 'function') {
+            try { window.WhuWalkerLocation.stopNavigation(); } catch (e) { /* ignore */ }
+        }
         releaseWake(navState);
         if (navState._cb.onArrive) navState._cb.onArrive(navState.endName || '');
         navState._cb.onCard({
@@ -655,6 +753,10 @@
                 wakeLock: null,
                 lastFixAt: Date.now(),
                 lastFixGcj: null,
+                lastFixTimestamp: null,
+                lastFixWgs: null,
+                matchHistory: [],
+                offRouteFixes: [],
                 lastProjection: null,
                 _stale: false,
                 _cb: opts,
@@ -705,10 +807,10 @@
 
         // 当前定位用于路况更新预览；没有新鲜 GPS 时不以旧起点误算剩余路线。
         getReplanProgress: function () {
-            if (!nav || nav.arrived || !nav.lastFixGcj
+            if (!nav || nav.arrived || !nav.lastFixWgs
                     || Date.now() - nav.lastFixAt > STALE_MS) return null;
-            var lng = Number(nav.lastFixGcj.lng);
-            var lat = Number(nav.lastFixGcj.lat);
+            var lng = Number(nav.lastFixWgs.lng);
+            var lat = Number(nav.lastFixWgs.lat);
             if (!Number.isFinite(lng) || !Number.isFinite(lat)) return null;
             return {
                 start: {
@@ -742,6 +844,9 @@
             }
             stopGpsHeartbeat();
             if (window.WhuWalkerVoiceOutput) window.WhuWalkerVoiceOutput.stop();
+            if (window.WhuWalkerLocation && typeof window.WhuWalkerLocation.stopNavigation === 'function') {
+                try { window.WhuWalkerLocation.stopNavigation(); } catch (e) { /* ignore */ }
+            }
             nav = null;
             if (n._cb.onStateChange) n._cb.onStateChange(false);
         },

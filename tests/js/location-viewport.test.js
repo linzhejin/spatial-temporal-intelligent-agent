@@ -105,6 +105,18 @@ test('cached marker does not pan the map, then the fresh nearby GPS fix centers 
   assert.equal(helpers.state._hadUserLocation, true);
 });
 
+test('a real GPS fix can replace a cached display point even with an older sample timestamp', () => {
+  resetLocationMap();
+  const cachedTimestamp = Date.now();
+  helpers.renderUserLocation(114.50, 30.60, 20, false, true, null, null, cachedTimestamp);
+
+  helpers.renderUserLocation(114.3630, 30.5365, 18, false, false,
+    null, null, cachedTimestamp - 5000);
+
+  assert.equal(helpers.state.userLocation.lng, 114.3630);
+  assert.equal(helpers.state.userLocation.cached, false);
+});
+
 test('a distant first GPS fix keeps Wuhan University centered and displays a notice', () => {
   const views = resetLocationMap();
   helpers.renderUserLocation(114.50, 30.60, 20, false, false);

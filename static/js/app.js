@@ -1225,7 +1225,8 @@
             if (d.event !== 'fix') return;
             if (!silent) setLocateBtnState(false);
             var hd = (d.heading == null) ? null : d.heading;
-            renderUserLocation(d.lng, d.lat, d.accuracy > 0 ? d.accuracy : 0, false, false, hd, d.speed || 0);
+            renderUserLocation(d.lng, d.lat, d.accuracy > 0 ? d.accuracy : 0,
+                false, false, hd, d.speed || 0, d.ts);
         };
         _setLocStatus('定位中…（原生 GPS）', 'info');
         try {
@@ -1258,7 +1259,7 @@
                 // navigator.geolocation 坐标系不确定（国内 Windows 可能返回 GCJ-02），
                 // 用校园中心锚点猜测并统一为 WGS-84
                 var wgs = _guessWgs84FromNavigator(c.longitude, c.latitude);
-                renderUserLocation(wgs[0], wgs[1], c.accuracy, false, false, hd, sp);
+                renderUserLocation(wgs[0], wgs[1], c.accuracy, false, false, hd, sp, pos.timestamp);
                 console.log('[TRACK] 原生位置更新(猜系后 WGS-84):', wgs[1].toFixed(4), wgs[0].toFixed(4),
                     '原始:', c.latitude.toFixed(4), c.longitude.toFixed(4),
                     hd != null ? 'heading=' + Math.round(hd) : '');
@@ -1315,7 +1316,8 @@
                                     var gcjLng = result.position.lng, gcjLat = result.position.lat;
                                     var wgs = gcj02ToWgs84(gcjLng, gcjLat);
                                     if (!silent) setLocateBtnState(false);
-                                    renderUserLocation(wgs[0], wgs[1], result.accuracy || 0);
+                                    renderUserLocation(wgs[0], wgs[1], result.accuracy || 0,
+                                        false, false, null, null, Number(result.position.timestamp) || Date.now());
                                     console.log('[TRACK] AMap 位置更新, GCJ:', gcjLng.toFixed(4), gcjLat.toFixed(4));
                                 } else {
                                     console.warn('[TRACK] AMap watch 状态:', status);
@@ -1501,11 +1503,19 @@
         startTracking(true);
     }
 
-    function renderUserLocation(lng, lat, accuracy, isManual, isCached, heading, speed) {
+    function renderUserLocation(lng, lat, accuracy, isManual, isCached, heading, speed, fixTimestamp) {
         // 电脑端只接受用户在地图上的明确选点；系统、浏览器和地图商定位一律不进入状态。
         if ((state.productMode === 'planning' || !isNavigationDevice()) && !isManual) {
             console.log('[TRACK] 电脑规划模式忽略非手动位置');
             return;
+        }
+        var incomingFixTime = Number(fixTimestamp) || 0;
+        var previousFixTime = state.userLocation ? Number(state.userLocation.timestamp) || 0 : 0;
+        var previousFixIsProvisional = state.userLocation
+            && (state.userLocation.manual || state.userLocation.cached);
+        if (!isManual && !isCached && !previousFixIsProvisional
+                && incomingFixTime > 0 && previousFixTime > incomingFixTime) {
+            return; // AMap 与原生定位切换时，迟到的旧点不得把蓝点拉回去。
         }
         // ===== PC 端精度门槛 =====
         // PC 无 GPS，定位多走 Windows 位置服务（WiFi 指纹）或纯 IP，精度差时会乱跳到
@@ -1590,7 +1600,9 @@
             lng: lng, lat: lat,
             gcjLng: gcjLng, gcjLat: gcjLat,
             accuracy: accuracy || 0,
+            timestamp: incomingFixTime > 0 ? incomingFixTime : Date.now(),
             manual: !!isManual,
+            cached: !!isCached,
             // 本次无航向（如 AMap/WiFi 源）时保留上一次航向，避免箭头突然朝北
             heading: hasHeading ? heading : (prevLoc ? prevLoc.heading : null),
             speed: (speed != null && isFinite(speed)) ? speed : (prevLoc ? prevLoc.speed : 0),
@@ -2901,8 +2913,16 @@
 
     function syncMuteIcon() {
         var ic = document.getElementById('nav-mute-icon');
-        if (ic && window.WhuWalkerVoiceOutput) {
-            ic.textContent = WhuWalkerVoiceOutput.isMuted() ? '🔇' : '🔊';
+        var button = document.getElementById('nav-mute');
+        var voice = window.WhuWalkerVoiceOutput;
+        if (!voice) return;
+        var mode = voice.getMode ? voice.getMode() : (voice.isMuted() ? 'silent' : 'standard');
+        var labels = { standard: '标准播报', concise: '精简播报', silent: '静音' };
+        var icons = { standard: '🔊', concise: '🔉', silent: '🔇' };
+        if (ic) ic.textContent = icons[mode] || icons.standard;
+        if (button) {
+            button.setAttribute('aria-label', '语音模式：' + (labels[mode] || labels.standard));
+            button.title = '点击切换语音模式（标准、精简、静音）';
         }
     }
 
@@ -2981,6 +3001,10 @@
             showError('导航启动失败', '路线数据不完整，重新规划一次试试。');
             return;
         }
+        if (window.WhuWalkerLocation && typeof window.WhuWalkerLocation.startNavigation === 'function') {
+            try { window.WhuWalkerLocation.startNavigation(); }
+            catch (e) { showTopBanner('后台定位未能启动，请保持导航页面在前台。', 'warning'); }
+        }
         trackRouteSignal('navigation_started', routeState);
 
         document.body.classList.add('nav-running');
@@ -3012,6 +3036,9 @@
     function stopNavigation() {
         var Nav = window.WhuWalkerNavigation;
         if (Nav && Nav.isActive()) Nav.stop();  // onStateChange(false) 里收 UI
+        else if (window.WhuWalkerLocation && typeof window.WhuWalkerLocation.stopNavigation === 'function') {
+            try { window.WhuWalkerLocation.stopNavigation(); } catch (e) { /* ignore */ }
+        }
         var w = document.getElementById('nav-gps-warn');
         if (w) w.hidden = true;
         var t = document.getElementById('nav-toast');
@@ -3019,6 +3046,14 @@
         var btn = document.getElementById('nav-recenter');
         if (btn) btn.hidden = true;
     }
+
+    window.__whuWalkerNavigationServiceStopped = function () {
+        var Nav = window.WhuWalkerNavigation;
+        if (Nav && Nav.isActive() && !Nav.isArrived()) {
+            Nav.stop();
+            showNavToast('后台导航已结束');
+        }
+    };
 
     // ===================== 语音输入 =====================
 
@@ -5513,9 +5548,12 @@
         if (navMuteBtn) {
             navMuteBtn.addEventListener('click', function () {
                 if (window.WhuWalkerVoiceOutput) {
-                    var muted = WhuWalkerVoiceOutput.toggleMuted();
+                    var mode = WhuWalkerVoiceOutput.cycleMode();
                     syncMuteIcon();
-                    if (!muted) WhuWalkerVoiceOutput.speak('语音已开启');
+                    if (mode !== 'silent') {
+                        var label = mode === 'concise' ? '已切换为精简播报' : '已开启标准播报';
+                        WhuWalkerVoiceOutput.speak(label, { priority: 'high' });
+                    }
                 }
             });
         }

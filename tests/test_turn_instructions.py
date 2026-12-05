@@ -126,6 +126,16 @@ class TestBuildTurnByTurn:
         assert t["point"]["lng"] == pytest.approx(G.nodes[1]["x"], abs=1e-6)
         assert t["point"]["lat"] == pytest.approx(G.nodes[1]["y"], abs=1e-6)
 
+    def test_same_road_name_does_not_hide_a_real_turn(self):
+        G = _grid_graph()
+        _edge(G, 0, 1, 50, "校园路")
+        _edge(G, 1, 3, 50, "校园路")
+        steps = build_turn_by_turn(G, [0, 1, 3])
+        turn = [s for s in steps if s["type"] == "turn"]
+        assert len(turn) == 1
+        assert turn[0]["action"] == "right"
+        assert "右转" in turn[0]["text"]
+
     def test_left_turn(self):
         G = _grid_graph()
         # 2→1 向西（270°）→ 1→3 向南（180°）= 左转；3→4 继续向南同名合并

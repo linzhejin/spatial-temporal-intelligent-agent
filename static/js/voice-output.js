@@ -2,13 +2,14 @@
    珞珈智行 · 语音播报（voice-output.js）
    · APK 内优先走 Android 原生 TextToSpeech（window.WhuWalkerTts 桥）
    · 浏览器/PWA 降级 Web Speech API（speechSynthesis，zh-CN）
-   · 语义：speak() 一律 QUEUE_FLUSH（新指令打断旧播报，导航场景必须及时）
+   · 普通指令排队；只有偏航和路线变更等紧急提示可以抢播
    · 静音偏好持久化 localStorage；任何异常 fail-soft，绝不影响导航主流程
    ======================================================================== */
 (function () {
     'use strict';
 
     var MUTE_KEY = 'whu_walker:voice_muted';
+    var MODE_KEY = 'whu_walker:voice_mode';
     var synth = window.speechSynthesis || null;
     var zhVoice = null;
     var voicesTried = false;
@@ -20,9 +21,16 @@
         try { window.localStorage.setItem(k, v); } catch (e) { /* ignore */ }
     }
 
-    var muted = safeLsGet(MUTE_KEY) === '1';
+    var mode = safeLsGet(MODE_KEY) || (safeLsGet(MUTE_KEY) === '1' ? 'silent' : 'standard');
+    if (['standard', 'concise', 'silent'].indexOf(mode) < 0) mode = 'standard';
+    var muted = mode === 'silent';
     var nativeBroken = false;   // 原生 TTS 引擎确认不可用/连续失败后，不再走桥
     var warnedOnce = {};        // 各类提示每会话最多弹一次
+    var queue = [];
+    var active = null;
+    var activeTimer = null;
+    var nextId = 1;
+    var recentText = {};
 
     // 提前挑一个中文语音（Chrome 语音表异步加载，需要 onvoiceschanged）
     function pickZhVoice() {
@@ -49,7 +57,8 @@
     // Android 原生桥是否就绪（APK MainActivity 注入 WhuWalkerTts）
     function apkBridge() {
         try {
-            if (window.WhuWalkerTts && typeof window.WhuWalkerTts.speak === 'function') {
+            if (window.WhuWalkerTts && (typeof window.WhuWalkerTts.speakWithId === 'function'
+                    || typeof window.WhuWalkerTts.speak === 'function')) {
                 return window.WhuWalkerTts;
             }
         } catch (e) { /* 跨域访问异常时视为不存在 */ }
@@ -81,34 +90,61 @@
             showVoiceHint('手机媒体音量为 0，调高音量即可听到导航播报');
         } else {
             nativeBroken = true;
-            showVoiceHint('系统语音引擎不可用，本次导航请看屏幕上的转向提示；'
-                + '可在系统「设置 → 语言和输入法 → 文字转语音」中启用语音引擎');
+            showVoiceHint('系统语音引擎出现问题，正在切换备用播报；如仍无声音，可查看屏幕转向提示');
         }
     }
 
-    // 原生引擎状态回调（MainActivity.emitTtsStatus 注入）
-    // event: 'unavailable' 无中文语音数据/init 失败；'error' 连续播报失败；'volume0' 媒体音量为零
+    function finishSpeech(id) {
+        if (!active || String(active.id) !== String(id)) return;
+        if (activeTimer) { clearTimeout(activeTimer); activeTimer = null; }
+        active = null;
+        playNext();
+    }
+
+    function clearActiveTimer() {
+        if (!activeTimer) return;
+        clearTimeout(activeTimer);
+        activeTimer = null;
+    }
+
+    function failoverToBrowser(id) {
+        if (!active || String(active.id) !== String(id)) return;
+        clearActiveTimer();
+        nativeBroken = true;
+        active.backend = 'browser';
+        if (!speakViaBrowser(active)) finishSpeech(id);
+    }
+
+    // 原生引擎状态回调（MainActivity.emitTtsStatus 注入）。
     window.__whuWalkerTtsCallback = function (d) {
         if (!d || !d.event) return;
-        console.warn('[TTS] 原生引擎状态:', d.event);
-        if (d.event === 'volume0') {
-            notifyTtsProblem('volume0');
-        } else {
+        if (d.event === 'volume0') { notifyTtsProblem('volume0'); return; }
+        if (d.event === 'complete') { finishSpeech(d.id); return; }
+        if (d.event === 'unavailable' || d.event === 'error') {
+            var nativeActive = active && (active.backend === 'native' || active.backend === 'native-legacy');
+            var matchesActive = nativeActive && (d.id == null
+                || (active.backend === 'native' && String(active.id) === String(d.id)));
+            if (d.id != null && !matchesActive) return;
+            console.warn('[TTS] 原生引擎状态:', d.event);
             notifyTtsProblem('engine');
+            if (matchesActive) failoverToBrowser(active.id);
         }
     };
 
-    function speakViaBrowser(text) {
+    function speakViaBrowser(item) {
         if (!synth) return false;
         try {
-            synth.cancel();  // QUEUE_FLUSH：清掉排队中的旧指令
-            var u = new SpeechSynthesisUtterance(text);
+            var u = new SpeechSynthesisUtterance(item.text);
             u.lang = 'zh-CN';
-            u.rate = 1.0;
+            u.rate = mode === 'concise' ? 1.12 : 1.0;
             u.pitch = 1.0;
             u.volume = 1.0;
             if (zhVoice) u.voice = zhVoice;
+            u.onend = function () { finishSpeech(item.id); };
+            u.onerror = function () { finishSpeech(item.id); };
             synth.speak(u);
+            var watchdogMs = Math.max(5000, Math.min(20000, item.text.length * 500 + 3000));
+            activeTimer = setTimeout(function () { finishSpeech(item.id); }, watchdogMs);
             return true;
         } catch (e) {
             console.warn('[TTS] speechSynthesis 播报失败:', e);
@@ -116,53 +152,135 @@
         }
     }
 
+    function stopActiveBackend(item) {
+        if (!item) return;
+        if (item.backend === 'native' || item.backend === 'native-legacy') {
+            var bridge = apkBridge();
+            if (bridge && typeof bridge.stop === 'function') {
+                try { bridge.stop(); } catch (e) { /* ignore */ }
+            }
+        } else if (synth) {
+            try { synth.cancel(); } catch (e) { /* ignore */ }
+        }
+    }
+
+    function playNext() {
+        if (muted || active) return;
+        var now = Date.now();
+        queue = queue.filter(function (item) { return item.expiresAt > now; });
+        if (!queue.length) return;
+        var item = queue.shift();
+        var bridge = nativeBroken ? null : apkBridge();
+        active = item;
+        if (bridge && typeof bridge.speakWithId === 'function') {
+            item.backend = 'native';
+            try {
+                if (bridge.speakWithId(item.text, String(item.id)) !== false) return;
+            } catch (e) { /* 桥异常降级浏览器 */ }
+        }
+        if (bridge && typeof bridge.speak === 'function') {
+            item.backend = 'native-legacy';
+            try {
+                if (bridge.speak(item.text) !== false) {
+                    // 旧 APK 没有播报完成回执，只能按中文语速估算结束时间并继续队列。
+                    var estimatedMs = Math.max(1400, Math.min(10000, item.text.length * 420 + 600));
+                    activeTimer = setTimeout(function () { finishSpeech(item.id); }, estimatedMs);
+                    return;
+                }
+            } catch (e) { /* 兼容桥异常时转浏览器语音 */ }
+        }
+        item.backend = 'browser';
+        if (!speakViaBrowser(item)) finishSpeech(item.id);
+    }
+
+    function simplify(text) {
+        return text.replace(/^导航开始，/, '开始，')
+            .replace(/^已为您重新规划路线$/, '路线已重算')
+            .replace(/，进入[^，。]+$/, '');
+    }
+
+    function priorityValue(value) {
+        if (value === 'critical' || value === 4) return 4;
+        if (value === 'urgent' || value === 3) return 3;
+        if (value === 'high' || value === 2) return 2;
+        return 1;
+    }
+
     var VoiceOutput = {
-        /**
-         * 播报一条指令（打断当前播报）。
-         * @param {string} text
-         * @param {{priority?: boolean}} [opts] priority 目前与普通同级（均 flush），预留
-         */
+        /** 普通指令顺序播放；更重要的路线变化可抢播。 */
         speak: function (text, opts) {
             if (!text) return;
-            if (muted) return;
-            var msg = String(text);
-            var bridge = nativeBroken ? null : apkBridge();
-            if (bridge) {
-                try {
-                    // 桥返回 false = 未受理（静音/引擎不可用）→ 尝试浏览器 synth 兜底
-                    var accepted = bridge.speak(msg);
-                    if (accepted === false) speakViaBrowser(msg);
-                    return;
-                } catch (e) { /* 桥异常降级浏览器 */ }
+            if (muted) return false;
+            var msg = mode === 'concise' ? simplify(String(text)) : String(text);
+            var priority = priorityValue(opts && opts.priority);
+            var now = Date.now();
+            if ((active && active.text === msg)
+                    || queue.some(function (item) { return item.text === msg; })
+                    || (recentText[msg] && now - recentText[msg] < 1800)) return false;
+
+            var item = {
+                id: nextId++, text: msg, priority: priority,
+                expiresAt: now + (priority >= 3 ? 12000 : 30000),
+            };
+            recentText[msg] = now;
+            Object.keys(recentText).forEach(function (key) {
+                if (now - recentText[key] > 10000) delete recentText[key];
+            });
+
+            if (active && priority > active.priority) {
+                var interrupted = active;
+                clearActiveTimer();
+                active = null;
+                queue = queue.filter(function (queued) { return queued.priority > priority; });
+                stopActiveBackend(interrupted);
+                queue.unshift(item);
+            } else {
+                queue.push(item);
+                queue.sort(function (a, b) {
+                    return b.priority - a.priority || a.id - b.id;
+                });
             }
-            speakViaBrowser(msg);
+            playNext();
+            return true;
         },
 
         stop: function () {
-            var bridge = apkBridge();
-            if (bridge) {
-                try { bridge.stop(); } catch (e) { /* ignore */ }
-            }
-            if (synth) {
-                try { synth.cancel(); } catch (e) { /* ignore */ }
-            }
+            queue = [];
+            var current = active;
+            clearActiveTimer();
+            active = null;
+            stopActiveBackend(current);
         },
 
         isMuted: function () { return muted; },
+        getMode: function () { return mode; },
 
-        setMuted: function (v) {
-            muted = !!v;
+        setMode: function (nextMode) {
+            if (['standard', 'concise', 'silent'].indexOf(nextMode) < 0) return mode;
+            mode = nextMode;
+            muted = mode === 'silent';
+            safeLsSet(MODE_KEY, mode);
             safeLsSet(MUTE_KEY, muted ? '1' : '0');
             if (muted) this.stop();
-            // 通知 APK 端同步静音状态（若桥支持）
             var bridge = apkBridge();
             if (bridge && typeof bridge.setMuted === 'function') {
                 try { bridge.setMuted(muted); } catch (e) { /* ignore */ }
             }
+            return mode;
+        },
+
+        cycleMode: function () {
+            var modes = ['standard', 'concise', 'silent'];
+            return this.setMode(modes[(modes.indexOf(mode) + 1) % modes.length]);
+        },
+
+        setMuted: function (v) {
+            return this.setMode(v ? 'silent' : 'standard') === 'silent';
         },
 
         toggleMuted: function () {
-            this.setMuted(!muted);
+            if (muted) this.setMode('standard');
+            else this.setMode('silent');
             return muted;
         },
 
@@ -183,11 +301,18 @@
         supported: function () { return !!(apkBridge() || synth); },
     };
 
-    // 页面隐藏/关闭时停止播报，避免后台念念有词
+    // Android 前台导航服务运行时允许锁屏播报；普通网页隐藏后仍停止语音。
+    function navigationServiceActive() {
+        var bridge = window.WhuWalkerLocation;
+        try { return !!(bridge && typeof bridge.isNavigationActive === 'function'
+            && bridge.isNavigationActive()); } catch (e) { return false; }
+    }
     document.addEventListener('visibilitychange', function () {
-        if (document.visibilityState === 'hidden') VoiceOutput.stop();
+        if (document.visibilityState === 'hidden' && !navigationServiceActive()) VoiceOutput.stop();
     });
-    window.addEventListener('pagehide', function () { VoiceOutput.stop(); });
+    window.addEventListener('pagehide', function () {
+        if (!navigationServiceActive()) VoiceOutput.stop();
+    });
 
     window.WhuWalkerVoiceOutput = VoiceOutput;
 })();

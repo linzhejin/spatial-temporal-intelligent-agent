@@ -619,10 +619,18 @@ def build_turn_by_turn(G, route_nodes: list, mode: str = "walk",
     if not raw_edges:
         return []
 
-    # ---------- 2. 同名连续边合并成路段 ----------
+    # ---------- 2. 同名且几何连续的边合并成路段 ----------
     segments = []
     for e in raw_edges:
+        split_for_turn = False
         if segments and segments[-1]["name"] == e["name"]:
+            previous_points = segments[-1]["points"]
+            if len(previous_points) >= 2 and len(e["points"]) >= 2:
+                incoming = _bearing(previous_points[-2], previous_points[-1])
+                outgoing = _bearing(e["points"][0], e["points"][1])
+                action, _ = _classify_turn(incoming, outgoing)
+                split_for_turn = action not in {"straight", "slight_left", "slight_right"}
+        if segments and segments[-1]["name"] == e["name"] and not split_for_turn:
             seg = segments[-1]
             # 拼接几何：跳过重复首点
             seg["points"].extend(e["points"][1:])
@@ -668,7 +676,7 @@ def build_turn_by_turn(G, route_nodes: list, mode: str = "walk",
             text = f"继续直行{('，进入' + nxt_name) if nxt['name'] else ''}".rstrip("，")
         else:
             text = f"{d_text}{zh}"
-            if nxt["name"]:
+            if nxt["name"] and nxt["name"] != cur["name"]:
                 text += f"，进入{nxt_name}"
         point = cur["points"][-1]
         steps.append({

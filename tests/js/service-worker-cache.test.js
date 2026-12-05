@@ -12,12 +12,20 @@ test('deployed app bundle uses a fresh and consistent service-worker cache key',
   const workerAsset = source.match(/'([^']*\/js\/app\.js\?v=([^']+))'/);
   const htmlStylesheet = indexSource.match(/<link\s+rel="stylesheet"\s+href="([^"]*\/css\/style\.css\?v=([^"]+))"/);
   const workerStylesheet = source.match(/'([^']*\/css\/style\.css\?v=([^']+))'/);
+  const htmlVoice = indexSource.match(/<script\s+src="([^\"]*\/js\/voice-output\.js\?v=([^\"]+))"/);
+  const workerVoice = source.match(/'([^']*\/js\/voice-output\.js\?v=([^']+))'/);
+  const htmlNavigation = indexSource.match(/<script\s+src="([^\"]*\/js\/navigation\.js\?v=([^\"]+))"/);
+  const workerNavigation = source.match(/'([^']*\/js\/navigation\.js\?v=([^']+))'/);
   const cacheVersion = source.match(/var CACHE_NAME = 'whu-walker-v(\d+)'/);
 
   assert.ok(htmlAsset, 'index.html must version app.js');
   assert.ok(workerAsset, 'the service worker must precache versioned app.js');
   assert.ok(htmlStylesheet, 'index.html must version style.css');
   assert.ok(workerStylesheet, 'the service worker must precache versioned style.css');
+  assert.ok(htmlVoice, 'index.html must version voice-output.js');
+  assert.ok(workerVoice, 'the service worker must precache versioned voice-output.js');
+  assert.ok(htmlNavigation, 'index.html must version navigation.js');
+  assert.ok(workerNavigation, 'the service worker must precache versioned navigation.js');
   assert.ok(cacheVersion, 'the service worker must declare its cache version');
   assert.equal(htmlAsset[1], workerAsset[1]);
   assert.equal(htmlStylesheet[1], workerStylesheet[1]);
@@ -28,10 +36,14 @@ test('deployed app bundle uses a fresh and consistent service-worker cache key',
   assert.notEqual(htmlAsset[2], '20261104-repeat-dining-v9');
   assert.notEqual(htmlAsset[2], '20261106-model-session-v1');
   assert.notEqual(htmlStylesheet[2], '20261104-legend-v4');
-  assert.equal(htmlAsset[2], '20261205-greenery-pareto-v1');
+  assert.equal(htmlAsset[2], '20261205-navigation-service-v1');
   assert.equal(htmlStylesheet[2], '20261205-greenery-pareto-v1');
-  assert.equal(cacheVersion[1], '148');
-  assert.ok(Number(cacheVersion[1]) > 109);
+  assert.equal(htmlVoice[1], workerVoice[1]);
+  assert.equal(htmlVoice[2], '20261205-priority-voice-v1');
+  assert.equal(htmlNavigation[1], workerNavigation[1]);
+  assert.equal(htmlNavigation[2], '20261205-hmm-mapmatch-v1');
+  assert.equal(cacheVersion[1], '149');
+  assert.ok(Number(cacheVersion[1]) > 148);
 });
 
 test('route delta module is versioned and precached with the app shell', () => {
