@@ -10,6 +10,7 @@
   python scripts/network/derive_greenery_from_ndvi.py --ndvi input.ndvi.tif --dem input.dem.tif
 """
 import argparse
+import hashlib
 import io
 import json
 import warnings
@@ -21,7 +22,7 @@ from pathlib import Path
 import networkx as nx
 import numpy as np
 import rasterio
-from pyproj import Transformer
+from pyproj import CRS, Transformer
 from rasterio.mask import mask as rio_mask
 from shapely import wkt
 from shapely.geometry import LineString
@@ -30,6 +31,7 @@ from shapely.ops import transform as shp_transform
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
 GRAPH = ROOT / "data" / "whu_road_network.graphml"
 NDVI = ROOT / "非项目材料" / "OGE东方航天港杯" / "local" / "track1-runs" / \
        "20261017-sentinel-autumn-v3-20251114" / "whu_s2_autumn_20251114_ndvi.tif"
@@ -47,6 +49,43 @@ def slope_level(g):
         if g < th:
             return lv
     return 5
+
+
+def _file_sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _canonical_line_key(line):
+    points = tuple((round(float(x), 3), round(float(y), 3)) for x, y in line.coords)
+    reverse = tuple(reversed(points))
+    return min(points, reverse)
+
+
+def _sample_ndvi(ndvi, geometry):
+    try:
+        arr, _ = rio_mask(ndvi, [geometry], crop=True, filled=True, nodata=np.nan)
+    except Exception:
+        return None
+    values = np.asarray(arr[0], dtype="float64").ravel()
+    values = values[np.isfinite(values)]
+    if ndvi.nodata is not None and not np.isnan(ndvi.nodata):
+        values = values[values != ndvi.nodata]
+    value = float(np.median(values)) if values.size else None
+    return value if value is not None and -1.0 <= value <= 1.0 else None
+
+
+def _sample_endpoint_elevation(dem, x, y):
+    row, col = dem.index(x, y)
+    if not (0 <= row < dem.height and 0 <= col < dem.width):
+        return None
+    value = float(dem.read(1, window=((row, row + 1), (col, col + 1)))[0, 0])
+    if not math.isfinite(value) or (dem.nodata is not None and value == dem.nodata):
+        return None
+    return value
 
 
 def build_parser():
@@ -71,21 +110,29 @@ def main(argv=None):
 
     warnings.filterwarnings('ignore')
     g = nx.read_graphml(str(args.graph))
-    tr = Transformer.from_crs("EPSG:4326", "EPSG:32650", always_xy=True)
+    from scripts.network.build_edge_attribute_master import graph_fingerprint
+
+    network_version = graph_fingerprint(g)
 
     ndvi = rasterio.open(args.ndvi)
     dem = rasterio.open(args.dem)
-    nd_no = ndvi.nodata if ndvi.nodata is not None else np.nan
-    dem_no = dem.nodata if dem.nodata is not None else np.nan
+    if ndvi.crs is None or dem.crs is None:
+        parser.error("NDVI 与 DEM 栅格必须声明坐标系")
+    raster_crs = {
+        "NDVI": CRS.from_user_input(ndvi.crs),
+        "DEM": CRS.from_user_input(dem.crs),
+    }
+    for label, crs in raster_crs.items():
+        if not crs.is_projected or not crs.axis_info \
+                or abs(crs.axis_info[0].unit_conversion_factor - 1.0) > 1e-6:
+            parser.error(f"{label} 栅格必须使用米为单位的投影坐标系")
+    tr_ndvi = Transformer.from_crs("EPSG:4326", raster_crs["NDVI"], always_xy=True)
+    tr_dem = Transformer.from_crs("EPSG:4326", raster_crs["DEM"], always_xy=True)
 
     rows = []
     skipped = 0
-    seen = set()
-    for u, v, d in g.edges(data=True):
-        key = tuple(sorted((u, v)))
-        if key in seen:          # 有向边成对，同一几何只采样一次
-            continue
-        seen.add(key)
+    sampled = {}
+    for u, v, key, d in g.edges(keys=True, data=True):
         geom = d.get("geometry")
         if geom:
             line = wkt.loads(geom)
@@ -93,33 +140,24 @@ def main(argv=None):
             nu, nv = g.nodes[u], g.nodes[v]
             line = LineString([(nu["x"], nu["y"]), (nv["x"], nv["y"])])
             skipped += 1
-        line_m = shp_transform(tr.transform, line)
-        length = float(d.get("length") or line_m.length)
-
-        buf = line_m.buffer(BUFFER_M)
-        try:
-            arr, _ = rio_mask(ndvi, [buf], crop=True, filled=True, nodata=np.nan)
-            vals = np.asarray(arr[0], dtype="float64").ravel()
-            vals = vals[np.isfinite(vals)]
-            if ndvi.nodata is not None and not np.isnan(ndvi.nodata):
-                vals = vals[vals != nd_no]
-            nd = float(np.median(vals)) if vals.size else None
-        except Exception:
-            nd = None
-        if nd is not None and not (-1.0 <= nd <= 1.0):
-            nd = None
-
-        hs = []
-        for x, y in (line_m.coords[0], line_m.coords[-1]):
-            r, c = dem.index(x, y)
-            if 0 <= r < dem.height and 0 <= c < dem.width:
-                h = float(dem.read(1, window=((r, r + 1), (c, c + 1)))[0, 0])
-                if not (dem.nodata is not None and h == dem_no) and not np.isnan(h):
-                    hs.append(h)
-        grade = abs(hs[0] - hs[1]) / length if len(hs) == 2 and length > 0 else None
+        line_ndvi = shp_transform(tr_ndvi.transform, line)
+        line_dem = shp_transform(tr_dem.transform, line)
+        length = float(d.get("length") or line_ndvi.length)
+        geometry_key = _canonical_line_key(line_ndvi)
+        if geometry_key not in sampled:
+            greenery_ndvi = _sample_ndvi(ndvi, line_ndvi.buffer(BUFFER_M))
+            start_h = _sample_endpoint_elevation(dem, *line_dem.coords[0])
+            end_h = _sample_endpoint_elevation(dem, *line_dem.coords[-1])
+            elevation_delta = (
+                abs(start_h - end_h)
+                if start_h is not None and end_h is not None else None
+            )
+            sampled[geometry_key] = (greenery_ndvi, elevation_delta)
+        nd, elevation_delta = sampled[geometry_key]
+        grade = elevation_delta / length if elevation_delta is not None and length > 0 else None
 
         rows.append({
-            "u": u, "v": v,
+            "edge_id": [str(u), str(v), int(key)],
             "length_m": round(length, 2),
             "greenery_ndvi": None if nd is None else round(nd, 4),
             "slope_grade_abs_pct": None if grade is None else round(grade * 100, 3),
@@ -134,16 +172,19 @@ def main(argv=None):
         gr = r["slope_grade_abs_pct"]
         r["slope_level"] = None if gr is None else int(slope_level(gr / 100.0))
 
-    covered_keys = {tuple(sorted((r["u"], r["v"]))) for r in rows}
-    directed_covered = sum(1 for u, v in g.edges() if tuple(sorted((u, v))) in covered_keys)
     stats = {
         "graph_edges_directed": g.number_of_edges(),
-        "directed_edges_covered": directed_covered,
-        "sampled_undirected_pairs": len(rows),
+        "directed_edges_with_records": len(rows),
+        "unique_geometries_sampled": len(sampled),
         "fallback_no_geometry": skipped,
         "buffer_m": BUFFER_M,
         "ndvi_source": args.ndvi.name,
+        "ndvi_sha256": _file_sha256(args.ndvi),
+        "ndvi_crs": str(ndvi.crs),
         "dem_source": args.dem.name,
+        "dem_sha256": _file_sha256(args.dem),
+        "dem_crs": str(dem.crs),
+        "network_version": network_version,
         "greenery_covered": sum(1 for r in rows if r["greenery_level"] is not None),
         "slope_covered": sum(1 for r in rows if r["slope_level"] is not None),
         "greenery_hist": {str(k): int(v) for k, v in sorted(Counter(r["greenery_level"] for r in rows).items(), key=lambda x: str(x[0]))},
@@ -157,7 +198,28 @@ def main(argv=None):
     args.stats_output.parent.mkdir(parents=True, exist_ok=True)
     args.attributes_output.parent.mkdir(parents=True, exist_ok=True)
     args.stats_output.write_text(json.dumps(stats, ensure_ascii=False, indent=2), encoding="utf-8")
-    args.attributes_output.write_text(json.dumps({"records": rows}, ensure_ascii=False), encoding="utf-8")
+    attributes = {
+        "schema_version": 1,
+        "network_version": network_version,
+        "method": {
+            "greenery": "Sentinel-2 NDVI median in a 15 m buffer on both sides of the road",
+            "greenery_level": "five global NDVI quantile classes; 1=low, 5=high",
+            "slope": "absolute DEM endpoint elevation difference divided by edge length",
+            "buffer_m": BUFFER_M,
+            "quantile_cuts": [round(float(c), 4) for c in cuts],
+        },
+        "sources": {
+            "ndvi": {"file": args.ndvi.name, "sha256": stats["ndvi_sha256"],
+                     "crs": str(ndvi.crs)},
+            "dem": {"file": args.dem.name, "sha256": stats["dem_sha256"],
+                    "crs": str(dem.crs)},
+        },
+        "records": rows,
+    }
+    args.attributes_output.write_text(
+        json.dumps(attributes, ensure_ascii=False, separators=(",", ":")),
+        encoding="utf-8",
+    )
     print("written:", args.stats_output, args.attributes_output)
 
 

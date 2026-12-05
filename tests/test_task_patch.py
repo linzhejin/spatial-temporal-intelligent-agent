@@ -133,7 +133,9 @@ def test_undo_cannot_contain_client_supplied_state_or_other_operations():
 def test_default_commute_is_pure_shortest_and_contract_forbids_extra_fields():
     TaskState, _, _ = contracts()
     task = TaskState(task_id="a", conversation_id="b")
-    assert task.route_spec.strategy.weights.model_dump() == {"distance": 1.0, "slope": 0.0, "scenery": 0.0}
+    assert task.route_spec.strategy.weights.model_dump() == {
+        "distance": 1.0, "slope": 0.0, "scenery": 0.0, "greenery": 0.0,
+    }
     assert task.route_spec.objective == "shortest_distance"
     with pytest.raises(ValidationError):
         TaskState(task_id="a", conversation_id="b", hidden="ignored")

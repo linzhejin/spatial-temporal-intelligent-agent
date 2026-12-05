@@ -1,13 +1,16 @@
+import networkx as nx
+
 import agents.tools as tools
 
 
-def test_compare_routes_returns_three_comparable_summaries_without_committing_route(monkeypatch):
+def test_compare_routes_returns_four_comparable_summaries_without_committing_route(monkeypatch):
     calls = []
     frontier_requests = []
     metrics = {
         "shortest": (500.0, 7.0, 3.0, 2.0),
         "scenery": (575.0, 8.1, 2.8, 4.1),
         "flat": (540.0, 7.8, 1.7, 2.4),
+        "greenery": (560.0, 7.9, 2.4, 3.0),
     }
 
     def plan_route(args, ctx):
@@ -24,6 +27,9 @@ def test_compare_routes_returns_three_comparable_summaries_without_committing_ro
             "duration_min": duration,
             "slope_avg_recommended": slope,
             "scenery_avg_recommended": scenery,
+            "greenery_level_avg_recommended": 4.4 if strategy == "greenery" else 3.5,
+            "greenery_ndvi_avg_recommended": 0.42 if strategy == "greenery" else 0.28,
+            "greenery_coverage_recommended": 0.92,
             "applied_weights": {"distance": 1, "slope": 0, "scenery": 0},
             "route_state": {"should_not": "be_committed_by_comparison"},
             "recommended": [[114.36, 30.53]],
@@ -39,20 +45,24 @@ def test_compare_routes_returns_three_comparable_summaries_without_committing_ro
         "end": {"type": "poi", "name": "卓尔体育馆"},
         "mode": "walk",
         "constraints": {"slope": "normal"},
-    }, {"query": "比较三种走法"})
+    }, {"query": "比较四种走法"})
 
-    assert [call[0] for call in calls] == ["shortest", "scenery", "flat"]
+    assert [call[0] for call in calls] == ["shortest", "scenery", "flat", "greenery"]
     assert all(call[1] == calls[0][1] and call[2] == calls[0][2] for call in calls)
     assert all(call[3] == "walk" and call[4] == {"slope": "normal"} for call in calls)
     assert frontier_requests == [
         ("shortest", True, None), ("scenery", True, None), ("flat", True, True),
+        ("greenery", True, True),
     ]
-    assert [item["strategy"] for item in result["alternatives"]] == ["shortest", "scenery", "flat"]
-    assert [item["distance_m"] for item in result["alternatives"]] == [500, 575, 540]
-    assert [item["distance_delta_from_shortest_m"] for item in result["alternatives"]] == [0, 75, 40]
+    assert [item["strategy"] for item in result["alternatives"]] == ["shortest", "scenery", "flat", "greenery"]
+    assert [item["distance_m"] for item in result["alternatives"]] == [500, 575, 540, 560]
+    assert [item["distance_delta_from_shortest_m"] for item in result["alternatives"]] == [0, 75, 40, 60]
     assert result["alternatives"][1]["duration_min"] == 8.1
     assert result["alternatives"][1]["slope_level_avg"] == 2.8
     assert result["alternatives"][1]["scenery_level_avg"] == 4.1
+    assert result["alternatives"][3]["greenery_level_avg"] == 4.4
+    assert result["alternatives"][3]["greenery_ndvi_avg"] == 0.42
+    assert result["alternatives"][3]["greenery_coverage"] == 0.92
     assert artifact == {"route_comparison": result}
 
 
@@ -80,7 +90,7 @@ def test_compare_routes_reports_partial_success_and_each_unavailable_strategy(mo
         "end": {"type": "coord", "name": "终点", "lng": 114.37, "lat": 30.54},
     }, {})
 
-    assert [item["strategy"] for item in result["alternatives"]] == ["shortest", "flat"]
+    assert [item["strategy"] for item in result["alternatives"]] == ["shortest", "flat", "greenery"]
     assert result["unavailable"] == [{"strategy": "scenery", "label": "风景优先", "reason": "无可行路线"}]
     assert result["status"] == "partial"
 
@@ -101,7 +111,7 @@ def test_compare_routes_returns_structured_artifact_when_every_strategy_is_unava
 
     assert result["status"] == "unavailable"
     assert result["alternatives"] == []
-    assert len(result["unavailable"]) == 3
+    assert len(result["unavailable"]) == 4
     assert artifact == {"route_comparison": result}
 
 
@@ -112,7 +122,7 @@ def test_compare_routes_exposes_complete_frontier_size_and_sample_without_claimi
             "recommended_length_m": 400, "duration_min": 6.0,
             "applied_weights": {},
         }
-        if args["strategy"] == "flat":
+        if args["strategy"] == "greenery":
             result["pareto_frontier"] = {
                 "status": "complete", "frontier_size": 12,
                 "representative_count": 8, "labels_generated": 240,
@@ -166,7 +176,7 @@ def test_compare_routes_reuses_supplied_snapshots(monkeypatch):
 
     assert result["status"] == "complete"
     assert artifact == {"route_comparison": result}
-    assert len(seen_contexts) == 3
+    assert len(seen_contexts) == 4
     assert all(ctx["_route_graph_snapshot"] is graph for ctx in seen_contexts)
     assert all(ctx["_route_conditions_snapshot"] is conditions for ctx in seen_contexts)
 
@@ -184,6 +194,8 @@ def test_route_payload_preserves_spatial_quality_metrics_for_route_comparison(mo
     monkeypatch.setattr(tools, "_coords_wgs_to_gcj", lambda coords: coords)
     monkeypatch.setattr(tools, "_build_steps_gcj", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(tools, "_pois_along_route", lambda *_args: [])
+    graph = nx.MultiDiGraph()
+    graph.add_edge(1, 2, key=0, length=100, greenery_ndvi=0.42, greenery_level=4)
     route_result = {
         "recommended": [1, 2],
         "shortest": [1, 2],
@@ -205,7 +217,10 @@ def test_route_payload_preserves_spatial_quality_metrics_for_route_comparison(mo
         "timings_ms": {},
     }
 
-    payload = tools._route_payload(None, route_result, "起点", "终点", "walk")
+    payload = tools._route_payload(graph, route_result, "起点", "终点", "walk")
 
     assert payload["slope_avg_recommended"] == 1.7
     assert payload["scenery_avg_recommended"] == 3.2
+    assert payload["greenery_ndvi_avg_recommended"] == 0.42
+    assert payload["greenery_level_avg_recommended"] == 4.0
+    assert payload["greenery_coverage_recommended"] == 1.0

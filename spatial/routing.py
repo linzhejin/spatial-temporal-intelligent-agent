@@ -41,6 +41,19 @@ _PARETO_OBJECTIVES = (
     "distance_m", "duration_s", "slope_step_burden_m",
     "scenery_deficit_m", "unknown_annotation_m", "outside_road_m",
 )
+_GREENERY_PARETO_OBJECTIVES = (
+    "distance_m", "duration_s", "slope_step_burden_m",
+    "scenery_deficit_m", "greenery_deficit_m", "unknown_annotation_m",
+    "outside_road_m",
+)
+_GREENERY_STRATEGY_OBJECTIVES = (
+    "distance_m", "slope_step_burden_m", "scenery_deficit_m",
+    "greenery_deficit_m",
+)
+_GREENERY_STRATEGY_BUDGET_OBJECTIVES = (
+    "distance_m", "duration_s", "slope_step_burden_m",
+    "scenery_deficit_m", "greenery_deficit_m",
+)
 
 
 class BudgetSearchIncomplete(ValueError):
@@ -57,6 +70,7 @@ class RouteNoPathError(ValueError):
 _EDGE_ATTR_DEFAULTS = {
     "slope_level": 3,
     "scenery_level": 3,
+    "greenery_level": 1,
 }
 
 # ====== 校园边界多边形（精确剔除"真校外"路段） ======
@@ -699,7 +713,7 @@ def resolve_weights(llm_weights: Optional[dict]) -> dict:
         llm_weights: LLM 输出的 weights dict，可为 None
 
     Returns:
-        校验并归一化后的权重 dict {"distance": float, "slope": float, "scenery": float}
+        校验并归一化后的权重 dict；绿量权重仅在调用方明确提供时加入。
     """
     if llm_weights is None:
         return dict(DEFAULT_WEIGHTS)
@@ -711,6 +725,9 @@ def resolve_weights(llm_weights: Optional[dict]) -> dict:
     for key in ("distance", "slope", "scenery"):
         raw = float(llm_weights.get(key, DEFAULT_WEIGHTS[key]))
         w[key] = max(bounds_min, min(bounds_max, raw))
+    if "greenery" in llm_weights:
+        raw = float(llm_weights.get("greenery", 0.0))
+        w["greenery"] = max(0.0, min(bounds_max, raw))
 
     total = sum(w.values())
     if total == 0:
@@ -779,14 +796,23 @@ def _compute_edge_cost(
     """
     slope, slope_degraded = _get_edge_attr(data, "slope_level")
     scenery, scenery_degraded = _get_edge_attr(data, "scenery_level")
+    greenery_weight = float(weights.get("greenery", 0.0))
+    if greenery_weight > 0:
+        greenery, greenery_degraded = _get_edge_attr(data, "greenery_level")
+    else:
+        greenery, greenery_degraded = 1.0, False
 
-    is_degraded = slope_degraded or scenery_degraded
+    is_degraded = slope_degraded or scenery_degraded or greenery_degraded
 
     d_component = weights["distance"] * norm_length
     s_component = weights["slope"] * (slope / 5.0)
     v_component = weights["scenery"] * (1.0 - scenery / 5.0)
+    # Greenery is an exposure cost: NDVI-derived level 5 has no deficit and
+    # unknown coverage receives the conservative low-green level 1. Scaling
+    # by edge length keeps all-unknown data from rewarding extra short edges.
+    g_component = greenery_weight * (1.0 - greenery / 5.0) * norm_length
 
-    return d_component + s_component + v_component, is_degraded
+    return d_component + s_component + v_component + g_component, is_degraded
 
 
 def _filter_by_constraints(G: nx.MultiDiGraph, constraints: dict) -> tuple:
@@ -947,7 +973,7 @@ def _run_path(G: nx.MultiDiGraph, start_node: int, end_node: int, weight):
     return nodes, edges
 
 
-def _pareto_edge_objectives(data, mode, duration_penalty_map):
+def _pareto_edge_objectives(data, mode, duration_penalty_map, *, include_greenery=False):
     """Return evidence-aware additive costs for one exact directed edge.
 
     Missing slope/scenery labels are charged at their conservative bounds and
@@ -973,6 +999,7 @@ def _pareto_edge_objectives(data, mode, duration_penalty_map):
 
     slope, slope_known = annotation_level("slope_level", 5.0)
     scenery, scenery_known = annotation_level("scenery_level", 1.0)
+    greenery, greenery_known = annotation_level("greenery_level", 1.0)
     edge = (data.get("_u"), data.get("_v"), data.get("_key"))
     try:
         duration_s = _edge_duration_min(
@@ -986,17 +1013,31 @@ def _pareto_edge_objectives(data, mode, duration_penalty_map):
     has_steps = "steps" in _edge_highway_tags(data)
     slope_step_burden = length * (slope / 5.0 + (1.0 if has_steps else 0.0))
     scenery_deficit = length * ((5.0 - scenery) / 5.0)
-    unknown_length = length if not (slope_known and scenery_known) else 0.0
+    greenery_deficit = length * ((5.0 - greenery) / 5.0)
+    known = slope_known and scenery_known and (greenery_known or not include_greenery)
+    unknown_length = length if not known else 0.0
     outside_length = length if _is_outside_road(data.get("name")) else 0.0
-    return (length, duration_s, slope_step_burden, scenery_deficit,
-            unknown_length, outside_length)
+    objectives = (length, duration_s, slope_step_burden, scenery_deficit)
+    if include_greenery:
+        objectives += (greenery_deficit,)
+    return objectives + (unknown_length, outside_length)
 
 
 def _pareto_routes(G, start_node, end_node, mode, duration_penalty_map,
                    *, max_distance_m=None, max_duration_s=None,
-                   max_labels=_MAX_PARETO_LABELS):
+                   max_labels=_MAX_PARETO_LABELS, include_greenery=False,
+                   greenery_policy=False):
     """Run an exact multiobjective search on the already filtered graph."""
     edge_cache = {}
+    objective_names = (
+        _GREENERY_STRATEGY_BUDGET_OBJECTIVES if greenery_policy and max_duration_s is not None
+        else _GREENERY_STRATEGY_OBJECTIVES if greenery_policy
+        else _GREENERY_PARETO_OBJECTIVES if include_greenery
+        else _PARETO_OBJECTIVES
+    )
+    greenery_indices = (
+        (0, 1, 2, 3, 4) if max_duration_s is not None else (0, 2, 3, 4)
+    )
 
     def edge_objectives(u, v, key, data):
         edge = (u, v, key)
@@ -1005,18 +1046,31 @@ def _pareto_routes(G, start_node, end_node, mode, duration_penalty_map,
             annotated.update({"_u": u, "_v": v, "_key": key})
             edge_cache[edge] = _pareto_edge_objectives(
                 annotated, mode, duration_penalty_map,
+                include_greenery=include_greenery,
             )
-        return edge_cache[edge]
+        full_vector = edge_cache[edge]
+        if greenery_policy:
+            return tuple(full_vector[index] for index in greenery_indices)
+        return full_vector
 
-    max_costs = (
-        max_distance_m + 0.15 if max_distance_m is not None else float("inf"),
-        max_duration_s + 6.0 if max_duration_s is not None else float("inf"),
-        *(float("inf") for _ in range(len(_PARETO_OBJECTIVES) - 2)),
-    )
+    if greenery_policy:
+        max_costs = [
+            max_distance_m + 0.15 if max_distance_m is not None else float("inf"),
+        ]
+        if max_duration_s is not None:
+            max_costs.append(max_duration_s + 6.0)
+        max_costs.extend(float("inf") for _ in range(len(objective_names) - len(max_costs)))
+        max_costs = tuple(max_costs)
+    else:
+        max_costs = (
+            max_distance_m + 0.15 if max_distance_m is not None else float("inf"),
+            max_duration_s + 6.0 if max_duration_s is not None else float("inf"),
+            *(float("inf") for _ in range(len(objective_names) - 2)),
+        )
     try:
         result = pareto_shortest_paths(
             G, start_node, end_node, edge_objectives,
-            objective_count=len(_PARETO_OBJECTIVES), max_costs=max_costs,
+            objective_count=len(objective_names), max_costs=max_costs,
             max_labels=max_labels,
         )
     except ParetoSearchIncomplete as exc:
@@ -1026,23 +1080,37 @@ def _pareto_routes(G, start_node, end_node, mode, duration_penalty_map,
 
     routes = []
     for item in result["routes"]:
-        vector = tuple(item["costs"])
-        routes.append({
+        if greenery_policy:
+            vector = tuple(
+                sum(edge_cache[edge][index] for edge in item["edges"])
+                for index in range(7)
+            )
+        else:
+            vector = tuple(item["costs"])
+        route = {
             "nodes": item["nodes"],
             "edges": item["edges"],
             "costs": vector,
-            "distance_m": _path_length(G, item["nodes"], item["edges"]),
+            "distance_m": (vector[0] if greenery_policy else
+                           _path_length(G, item["nodes"], item["edges"])),
             "duration_min": estimate_duration_min(
                 None, mode, G=G, route_nodes=item["nodes"],
                 route_edges=item["edges"], penalty_map=duration_penalty_map,
             ),
             "slope_step_burden_m": vector[2],
             "scenery_deficit_m": vector[3],
-            "unknown_annotation_m": vector[4],
-            "outside_road_m": vector[5],
-        })
+        }
+        if include_greenery:
+            route["greenery_deficit_m"] = vector[4]
+            route["unknown_annotation_m"] = vector[5]
+            route["outside_road_m"] = vector[6]
+        else:
+            route["unknown_annotation_m"] = vector[4]
+            route["outside_road_m"] = vector[5]
+        routes.append(route)
     return {
         "complete": True,
+        "objective_names": list(objective_names),
         "labels_generated": result["labels_generated"],
         "candidate_count": len(routes),
         "routes": routes,
@@ -1073,14 +1141,45 @@ def _select_pareto_route(routes, strategy_name, weights):
         ))
         return selected, "min_scenery_deficit_within_route_limits"
 
+    if strategy_name == "greenery":
+        objective_keys = [
+            "distance_m", "slope_step_burden_m", "scenery_deficit_m",
+            "greenery_deficit_m",
+        ]
+        objective_weights = [
+            float(weights.get("distance", 0.0)),
+            float(weights.get("slope", 0.0)),
+            float(weights.get("scenery", 0.0)),
+            float(weights.get("greenery", 0.0)),
+        ]
+        minima = {key: min(route[key] for route in routes) for key in objective_keys}
+        maxima = {key: max(route[key] for route in routes) for key in objective_keys}
+        for route in routes:
+            route["_weighted_regret"] = max(
+                weight * _normalized_ideal_deviation(route[key], minima[key], maxima[key])
+                for key, weight in zip(objective_keys, objective_weights)
+            )
+        selected = min(routes, key=lambda item: (
+            item["_weighted_regret"], item["unknown_annotation_m"],
+            item["outside_road_m"], item["duration_min"], item["distance_m"],
+        ))
+        for route in routes:
+            route.pop("_weighted_regret", None)
+        return selected, "weighted_chebyshev_greenery_preference"
+
     # Weighted Chebyshev (minimax normalized deviation from the ideal point) can select
     # non-convex Pareto points that additive weighted sums cannot reach.
-    objective_keys = ("distance_m", "slope_step_burden_m", "scenery_deficit_m")
-    objective_weights = (
+    objective_keys = ["distance_m", "slope_step_burden_m", "scenery_deficit_m"]
+    objective_weights = [
         float(weights.get("distance", 0.0)),
         float(weights.get("slope", 0.0)),
         float(weights.get("scenery", 0.0)),
-    )
+    ]
+    if weights.get("greenery", 0.0) > 0 and any(
+        "greenery_deficit_m" in route for route in routes
+    ):
+        objective_keys.append("greenery_deficit_m")
+        objective_weights.append(float(weights["greenery"]))
     minima = {key: min(route[key] for route in routes) for key in objective_keys}
     maxima = {key: max(route[key] for route in routes) for key in objective_keys}
     for route in routes:
@@ -1101,10 +1200,12 @@ def _pareto_representatives(routes, limit=8):
     """Choose a small, diverse summary from a complete frontier."""
     if len(routes) <= limit:
         return list(routes)
-    dimensions = (
+    dimensions = [
         "distance_m", "duration_min", "slope_step_burden_m",
         "scenery_deficit_m", "unknown_annotation_m", "outside_road_m",
-    )
+    ]
+    if any("greenery_deficit_m" in route for route in routes):
+        dimensions.insert(4, "greenery_deficit_m")
     selected_indices = []
     for key in dimensions:
         index = min(range(len(routes)), key=lambda i: routes[i][key])
@@ -1656,11 +1757,14 @@ def compute_budgeted_multimodal_route(
 
 def _interpolate_to_distance(weights: dict, factor: float) -> dict:
     """Move a soft preference toward pure distance by a deterministic factor."""
-    return {
+    result = {
         "distance": factor * weights["distance"] + (1.0 - factor),
         "slope": factor * weights["slope"],
         "scenery": factor * weights["scenery"],
     }
+    if "greenery" in weights:
+        result["greenery"] = factor * weights["greenery"]
+    return result
 
 
 def _compute_overlap(route_a: list, route_b: list) -> float:
@@ -1732,6 +1836,57 @@ def _weighted_avg_attr(G: nx.MultiDiGraph, path: list, attr: str,
         total_weighted += float(attr_val) * length
         total_length += length
     return total_weighted / total_length if total_length > 0 else 0.0
+
+
+def path_environment_summary(G: nx.MultiDiGraph, path: list, route_edges=None) -> dict:
+    """Summarize only observed NDVI values and report their route-length coverage."""
+    total_length = 0.0
+    ndvi_weighted = 0.0
+    ndvi_known_length = 0.0
+    level_weighted = 0.0
+    level_known_length = 0.0
+    for index, (u, v) in enumerate(zip(path, path[1:])):
+        parallel = G.get_edge_data(u, v)
+        if not parallel:
+            continue
+        if route_edges is not None:
+            data = parallel.get(route_edges[index][2])
+        else:
+            data = min(parallel.values(), key=lambda row: row.get("length", float("inf")))
+        if not data:
+            continue
+        try:
+            length = float(data.get("length", 0) or 0)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(length) or length < 0:
+            continue
+        total_length += length
+        try:
+            ndvi = float(data.get("greenery_ndvi"))
+        except (TypeError, ValueError):
+            ndvi = None
+        if ndvi is not None and math.isfinite(ndvi) and -1.0 <= ndvi <= 1.0:
+            ndvi_weighted += ndvi * length
+            ndvi_known_length += length
+        try:
+            level = float(data.get("greenery_level"))
+        except (TypeError, ValueError):
+            level = None
+        if level is not None and math.isfinite(level) and 1.0 <= level <= 5.0:
+            level_weighted += level * length
+            level_known_length += length
+    return {
+        "greenery_ndvi_avg": (
+            ndvi_weighted / ndvi_known_length if ndvi_known_length else None
+        ),
+        "greenery_level_avg": (
+            level_weighted / level_known_length if level_known_length else None
+        ),
+        "greenery_coverage": (
+            ndvi_known_length / total_length if total_length else 0.0
+        ),
+    }
 
 
 def _raise_no_path(G, start_node, end_node, filter_status, G_filtered, mode="walk"):
@@ -1855,6 +2010,10 @@ def compute_route(
     if strategy_name == "shortest":
         resolved_weights = {"distance": 1.0, "slope": 0.0, "scenery": 0.0}
         detour_cap = 1.0
+    elif strategy_name == "greenery" and weights is None:
+        resolved_weights = {
+            "distance": 0.35, "slope": 0.05, "scenery": 0.1, "greenery": 0.5,
+        }
     elif weights is None:
         resolved_weights = dict(MODE_DEFAULT_WEIGHTS[mode])
     else:
@@ -2082,9 +2241,13 @@ def compute_route(
     pareto_frontier = None
     use_pareto = include_pareto_frontier or (
         use_pareto_decision is not False and strategy_name in {
-            "recommended", "scenery", "flat",
+            "recommended", "scenery", "flat", "greenery",
         }
     )
+    include_greenery_objective = (
+        strategy_name == "greenery" or resolved_weights.get("greenery", 0.0) > 0
+    )
+    greenery_policy = strategy_name == "greenery"
     if use_pareto:
         frontier_cap = (detour_cap if frontier_detour_cap is None
                         else frontier_detour_cap)
@@ -2104,6 +2267,8 @@ def compute_route(
                 max_distance_m=frontier_distance_limit,
                 max_duration_s=max_duration_s,
                 max_labels=max_pareto_labels,
+                include_greenery=include_greenery_objective,
+                greenery_policy=greenery_policy,
             )
             feasible_frontier = [route for route in frontier["routes"] if within_budget(
                 route["distance_m"], route["duration_min"],
@@ -2128,7 +2293,13 @@ def compute_route(
                 pareto_frontier = {
                     "status": "incomplete",
                     "reason": str(exc),
-                    "objective_names": list(_PARETO_OBJECTIVES),
+                    "objective_names": list(
+                        (_GREENERY_STRATEGY_BUDGET_OBJECTIVES
+                         if max_duration_s is not None else _GREENERY_STRATEGY_OBJECTIVES)
+                        if greenery_policy else _GREENERY_PARETO_OBJECTIVES
+                        if include_greenery_objective
+                        else _PARETO_OBJECTIVES
+                    ),
                     "labels_generated": getattr(exc, "labels_generated", 0),
                     "field_truth_verified": False,
                 }
@@ -2152,7 +2323,7 @@ def compute_route(
             pareto_decision = {
                 "algorithm": "exact_multiobjective_label_setting",
                 "status": "complete",
-                "objective_names": list(_PARETO_OBJECTIVES),
+                "objective_names": frontier["objective_names"],
                 "frontier_size": len(feasible_frontier),
                 "labels_generated": frontier["labels_generated"],
                 "selection_rule": selection_rule,
@@ -2162,12 +2333,22 @@ def compute_route(
                 "outside_road_m": round(selected["outside_road_m"], 1),
             }
             if include_pareto_frontier:
+                representatives = _pareto_representatives(feasible_frontier)
+                for alternative in representatives:
+                    summary = path_environment_summary(
+                        G, alternative["nodes"], alternative["edges"],
+                    )
+                    alternative.update({
+                        "greenery_level_avg": summary["greenery_level_avg"],
+                        "greenery_ndvi_avg": summary["greenery_ndvi_avg"],
+                        "greenery_coverage": summary["greenery_coverage"],
+                    })
                 pareto_frontier = {
                     "status": "complete",
-                    "objective_names": list(_PARETO_OBJECTIVES),
+                    "objective_names": frontier["objective_names"],
                     "frontier_size": len(feasible_frontier),
                     "labels_generated": frontier["labels_generated"],
-                    "alternatives": _pareto_representatives(feasible_frontier),
+                    "alternatives": representatives,
                 }
 
     path_search_ms = (time.perf_counter() - path_search_started) * 1000
@@ -2191,6 +2372,8 @@ def compute_route(
     scenery_avg_rec = _weighted_avg_attr(G, recommended, "scenery_level", recommended_edges)
     slope_avg_short = _weighted_avg_attr(G, shortest, "slope_level", shortest_edges)
     scenery_avg_short = _weighted_avg_attr(G, shortest, "scenery_level", shortest_edges)
+    greenery_rec = path_environment_summary(G, recommended, recommended_edges)
+    greenery_short = path_environment_summary(G, shortest, shortest_edges)
 
     result = {
         "recommended": recommended,
@@ -2222,6 +2405,24 @@ def compute_route(
         "scenery_avg_recommended": round(scenery_avg_rec, 3),
         "slope_avg_shortest": round(slope_avg_short, 3),
         "scenery_avg_shortest": round(scenery_avg_short, 3),
+        "greenery_level_avg_recommended": (
+            round(greenery_rec["greenery_level_avg"], 3)
+            if greenery_rec["greenery_level_avg"] is not None else None
+        ),
+        "greenery_ndvi_avg_recommended": (
+            round(greenery_rec["greenery_ndvi_avg"], 4)
+            if greenery_rec["greenery_ndvi_avg"] is not None else None
+        ),
+        "greenery_coverage_recommended": round(greenery_rec["greenery_coverage"], 4),
+        "greenery_level_avg_shortest": (
+            round(greenery_short["greenery_level_avg"], 3)
+            if greenery_short["greenery_level_avg"] is not None else None
+        ),
+        "greenery_ndvi_avg_shortest": (
+            round(greenery_short["greenery_ndvi_avg"], 4)
+            if greenery_short["greenery_ndvi_avg"] is not None else None
+        ),
+        "greenery_coverage_shortest": round(greenery_short["greenery_coverage"], 4),
     }
     if pareto_decision is not None:
         result["pareto_decision"] = pareto_decision

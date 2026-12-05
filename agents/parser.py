@@ -84,7 +84,7 @@ class TaskIntent(BaseModel):
     input_method: Literal["nl", "shortcut", "map_click"] = "nl"
     ambiguity: Optional[str] = None
     weight_source: Optional[Literal["explicit_nl", "shortcut", "default"]] = None
-    strategy_hint: Optional[Literal["shortest", "recommended", "scenery", "flat", "custom"]] = None
+    strategy_hint: Optional[Literal["shortest", "recommended", "scenery", "flat", "greenery", "custom"]] = None
 
 
 # 出行方式关键词（与 spatial.routing.TRAVEL_MODES 对应）：
@@ -935,7 +935,7 @@ def _t011_post_process(
     # 4. 优先级打标（T-011 验收 6）
     if shortcut_mode_hint or intent.input_method == "shortcut":
         intent = _apply_priority_logic(intent, weight_source_hint="shortcut")
-    elif intent.strategy_hint in ("recommended", "scenery", "flat", "custom"):
+    elif intent.strategy_hint in ("recommended", "scenery", "flat", "greenery", "custom"):
         intent = _apply_priority_logic(intent, weight_source_hint="explicit_nl")
     else:
         intent = _apply_priority_logic(intent, weight_source_hint="default")

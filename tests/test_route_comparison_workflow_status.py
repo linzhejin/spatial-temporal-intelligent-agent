@@ -26,7 +26,7 @@ def test_confirmed_graph_no_path_is_a_completed_route_answer():
 
 
 def _comparison(status, available, unavailable):
-    strategies = ["shortest", "scenery", "flat"]
+    strategies = ["shortest", "scenery", "flat", "greenery"]
     alternatives = [
         {"strategy": strategy, "distance_m": 100 + index * 10}
         for index, strategy in enumerate(strategies[:available])
@@ -50,30 +50,30 @@ def _comparison(status, available, unavailable):
 
 
 def test_complete_route_comparison_satisfies_a_route_request():
-    assert _agent_requirement_status(_comparison("complete", 3, 0), "route") == "satisfied"
+    assert _agent_requirement_status(_comparison("complete", 4, 0), "route") == "satisfied"
 
 
 def test_partial_route_comparison_with_two_usable_options_satisfies_the_comparison():
-    assert _agent_requirement_status(_comparison("partial", 2, 1), "route") == "satisfied"
+    assert _agent_requirement_status(_comparison("partial", 2, 2), "route") == "satisfied"
 
 
 def test_one_route_is_not_misreported_as_a_successful_comparison():
-    assert _agent_requirement_status(_comparison("partial", 1, 2), "route") == "failed"
+    assert _agent_requirement_status(_comparison("partial", 1, 3), "route") == "failed"
 
 
 def test_comparison_with_an_invalid_distance_does_not_satisfy_the_request():
-    response = _comparison("complete", 3, 0)
+    response = _comparison("complete", 4, 0)
     response["route_comparison"]["alternatives"][0]["distance_m"] = float("nan")
     assert _agent_requirement_status(response, "route") == "failed"
 
 
 def test_malformed_strategy_type_does_not_raise_during_status_validation():
-    response = _comparison("complete", 3, 0)
+    response = _comparison("complete", 4, 0)
     response["route_comparison"]["alternatives"][0]["strategy"] = []
     assert _agent_requirement_status(response, "route") == "failed"
 
 
 def test_unrepresentably_large_distance_does_not_raise_during_status_validation():
-    response = _comparison("complete", 3, 0)
+    response = _comparison("complete", 4, 0)
     response["route_comparison"]["alternatives"][0]["distance_m"] = 10 ** 1000
     assert _agent_requirement_status(response, "route") == "failed"

@@ -146,9 +146,6 @@ def issue_shortest_path_reuse_certificate(
         )
     except Exception:
         return state
-    if penalties:
-        return state
-
     try:
         from storage.route_proof_repository import create_verified_proof
         task_binding = {key: proof_identity.get(key) for key in ("task_id", "task_revision")}
@@ -233,27 +230,11 @@ def assess_shortest_path_reuse(
         from spatial.routing_index import get_routing_index
 
         base_graph = get_routing_index(graph).for_mode(state["travel_mode"]).graph
-        penalties, closed_edges, _count = resolve_condition_effects(
+        _penalties, closed_edges, _count = resolve_condition_effects(
             base_graph, conditions, state["travel_mode"], strict=True,
         )
     except Exception:
         return decline("effective_graph_unavailable")
-
-    if penalties:
-        closure_delta = can_reuse_exact_shortest_path_after_closure_delta(
-            old_edge_ids=edge_ids,
-            start_node=start_node,
-            end_node=end_node,
-            previously_closed_edge_ids=certificate["closed_edge_ids"],
-            current_closed_edge_ids=closed_edges,
-            strategy=state["strategy"]["name"],
-            old_exact_optimality_proven=True,
-            same_mode_constraints_and_endpoints=True,
-        )
-        return decline(
-            "road_slowdown_requires_full_search",
-            closure_delta.get("change_set"), event_changes,
-        )
 
     proof = can_reuse_exact_shortest_path_after_closure_delta(
         old_edge_ids=edge_ids,
@@ -267,9 +248,14 @@ def assess_shortest_path_reuse(
     )
     if not proof["reuse_path"]:
         return decline(proof["reason"], proof.get("change_set"), event_changes)
+    reason = proof["reason"]
+    if _penalties:
+        # ``shortest`` optimizes physical length. Slowdowns are applied again
+        # while rebuilding ETA and notices, but do not change that objective.
+        reason = "distance_objective_unchanged_eta_refreshed"
     return {
         "reuse_path": True,
-        "reason": proof["reason"],
+        "reason": reason,
         "change_set": proof.get("change_set"),
         "event_change_set": event_changes,
         "edge_ids": edge_ids,

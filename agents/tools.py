@@ -39,6 +39,7 @@ from spatial.routing import (
     compute_budgeted_ordered_route, compute_budgeted_multimodal_route,
     rank_via_candidates,
     estimate_duration_min, MODE_SPEEDS_KMH, build_turn_by_turn,
+    path_environment_summary,
 )
 from spatial.routing_index import get_routing_index
 from spatial.coord_transform import gcj02_to_wgs84, wgs84_to_gcj02
@@ -82,6 +83,7 @@ _COMPARISON_STRATEGIES = (
     ("shortest", "最短路径"),
     ("scenery", "风景优先"),
     ("flat", "平坦优先"),
+    ("greenery", "绿意优先"),
 )
 
 
@@ -113,7 +115,7 @@ def ordered_via_request(query: str) -> dict | None:
     if not match:
         return None
     parts = re.split(
-        r"[，,；;]\s*(?=步行|走路|骑行|骑车|开车|驾车|避开|不走|不要走|绕开|避坡|平坦优先|风景优先|最短)",
+        r"[，,；;]\s*(?=步行|走路|骑行|骑车|开车|驾车|避开|不走|不要走|绕开|避坡|平坦优先|风景优先|绿意优先|最短)",
         match.group("sequence"), maxsplit=1,
     )
     # Only consume suffixes whose meaning this existing route path preserves.
@@ -121,7 +123,7 @@ def ordered_via_request(query: str) -> dict | None:
     # or disappear after a recognized mode/constraint prefix.
     if len(parts) > 1 and not re.fullmatch(
         r"(?:(?:步行|走路|骑行|骑车|开车|驾车|避坡|避开陡坡|"
-        r"(?:避开|不走|不要走|绕开)(?:台阶|楼梯)|平坦优先|风景优先|最短(?:路径)?)"
+        r"(?:避开|不走|不要走|绕开)(?:台阶|楼梯)|平坦优先|风景优先|绿意优先|最短(?:路径)?)"
         r"\s*(?:(?:[，,；;]|并且|并|且)\s*)?)+", parts[1],
     ):
         return None
@@ -193,6 +195,7 @@ _PREFERENCE_SCHEMA = {
             "distance": {"type": "number"},
             "slope": {"type": "number"},
             "scenery": {"type": "number"},
+            "greenery": {"type": "number"},
         },
     },
     "mode": {"type": "string", "enum": ["walk", "bike", "drive"],
@@ -301,7 +304,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "compare_routes",
-            "description": "在相同起终点、出行方式、硬约束和路况快照下，对比最短、风景优先、平坦优先三种路线。仅在用户明确要求比较路线或选择策略时调用；返回可核对的距离、估算时间、坡度与景观指标，不替用户切换当前路线。",
+            "description": "在相同起终点、出行方式、硬约束和路况快照下，对比最短、风景优先、绿意优先、平坦优先四种路线。绿意依据路侧 Sentinel-2 NDVI 分级，与人工景观评分分开。仅在用户明确要求比较路线或选择策略时调用；返回可核对的距离、估算时间、坡度、景观和绿量指标，不替用户切换当前路线。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -318,7 +321,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "plan_route",
-            "description": "规划起点到终点的路径（多因素优化：距离/坡度/景观）。起点终点都明确时调用。若用户意图存在会改变路线的合理歧义，可用 decision_scenarios 对 2–4 种解释反事实规划；只有各情景得到相同路线才提交，否则询问用户。只适用于单段路线，用户明确约束不得放宽。",
+            "description": "规划起点到终点的路径（多因素优化：距离/坡度/人工景观/NDVI 路侧绿量）。绿意偏好与人工景观评分分开计算；绿量数据缺失时必须说明无法核验。起点终点都明确时调用。若用户意图存在会改变路线的合理歧义，可用 decision_scenarios 对 2–4 种解释反事实规划；只有各情景得到相同路线才提交，否则询问用户。只适用于单段路线，用户明确约束不得放宽。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -343,7 +346,7 @@ TOOL_SCHEMAS = [
                                         "start": _ENDPOINT_SCHEMA,
                                         "end": _ENDPOINT_SCHEMA,
                                         "mode": {"type": "string", "enum": ["walk", "bike", "drive"]},
-                                        "strategy": {"type": "string", "enum": ["shortest", "recommended", "scenery", "flat"]},
+                                        "strategy": {"type": "string", "enum": ["shortest", "recommended", "scenery", "flat", "greenery"]},
                                         "constraints": _PREFERENCE_SCHEMA["constraints"],
                                     },
                                     "additionalProperties": False,
@@ -1001,7 +1004,7 @@ def query_requests_route(query: str) -> bool:
     text = re.sub(r"[从由]近到远", "", str(query or ""))
     return bool(re.search(
         r"路线|导航|怎么走|帶我(?:去|到)|带我(?:去|到)|送我(?:去|到)|"
-        r"从.{1,30}(?:到|前往)|由.{1,30}(?:到|前往)|规划.{0,8}(?:路线|怎么走)", text
+        r"从.{1,30}(?:到|前往)|由.{1,30}(?:到|前往)|绿意优先|绿量路线|绿色路线|规划.{0,8}(?:路线|怎么走)", text
     ))
 
 
@@ -1396,6 +1399,9 @@ def _route_payload(G, route_result, start_name, end_name, mode):
     shortest_nodes = route_result["shortest"]
     recommended_edges = route_result["recommended_edges"]
     shortest_edges = route_result["shortest_edges"]
+    greenery_summary = path_environment_summary(
+        G, recommended_nodes, recommended_edges,
+    )
     payload = {
         "start_name": start_name,
         "end_name": end_name,
@@ -1418,6 +1424,17 @@ def _route_payload(G, route_result, start_name, end_name, mode):
         "applied_weights": route_result.get("applied_weights"),
         "slope_avg_recommended": route_result.get("slope_avg_recommended"),
         "scenery_avg_recommended": route_result.get("scenery_avg_recommended"),
+        "greenery_level_avg_recommended": (
+            round(greenery_summary["greenery_level_avg"], 3)
+            if greenery_summary["greenery_level_avg"] is not None else None
+        ),
+        "greenery_ndvi_avg_recommended": (
+            round(greenery_summary["greenery_ndvi_avg"], 4)
+            if greenery_summary["greenery_ndvi_avg"] is not None else None
+        ),
+        "greenery_coverage_recommended": round(
+            greenery_summary["greenery_coverage"], 4,
+        ),
         "degraded": route_result["degraded"],
         "length_capped": route_result["length_capped"],
         "hard_budget_fallback": route_result.get("hard_budget_fallback", False),
@@ -1477,6 +1494,7 @@ def _apply_multimodal_budget_fallback(graph, segments, fallback, *, detour_cap):
         edges = selected["edges"]
         shortest_edges = route.get("shortest_edge_ids") or []
         denominator = max(len(edges), len(shortest_edges))
+        greenery_summary = path_environment_summary(graph, nodes, edges)
         route.update({
             "recommended": _coords_wgs_to_gcj(_path_to_coords(graph, nodes, edges)),
             "recommended_edge_ids": edges,
@@ -1492,6 +1510,9 @@ def _apply_multimodal_budget_fallback(graph, segments, fallback, *, detour_cap):
                              if denominator else 1.0),
             "slope_avg_recommended": selected["slope_avg_recommended"],
             "scenery_avg_recommended": selected["scenery_avg_recommended"],
+            "greenery_level_avg_recommended": greenery_summary["greenery_level_avg"],
+            "greenery_ndvi_avg_recommended": greenery_summary["greenery_ndvi_avg"],
+            "greenery_coverage_recommended": greenery_summary["greenery_coverage"],
             "degraded": selected["degraded"],
             "hard_budget_fallback": True,
             "length_capped": (
@@ -1521,6 +1542,30 @@ def _refresh_multimodal_composites(legs_payload):
         composite["duration_min"] = round(sum(
             subleg["duration_min"] for subleg in sublegs
         ), 1)
+        total_length = sum(float(subleg.get("recommended_length_m") or 0) for subleg in sublegs)
+        for target, source in (
+            ("greenery_level_avg_recommended", "greenery_level_avg_recommended"),
+            ("greenery_ndvi_avg_recommended", "greenery_ndvi_avg_recommended"),
+        ):
+            known_length = sum(
+                float(subleg.get("recommended_length_m") or 0)
+                * float(subleg.get("greenery_coverage_recommended") or 0)
+                for subleg in sublegs if subleg.get(source) is not None
+            )
+            weighted_value = sum(
+                float(subleg[source])
+                * float(subleg.get("recommended_length_m") or 0)
+                * float(subleg.get("greenery_coverage_recommended") or 0)
+                for subleg in sublegs if subleg.get(source) is not None
+            )
+            composite[target] = weighted_value / known_length if known_length else None
+        composite["greenery_coverage_recommended"] = (
+            sum(
+                float(subleg.get("recommended_length_m") or 0)
+                * float(subleg.get("greenery_coverage_recommended") or 0)
+                for subleg in sublegs
+            ) / total_length if total_length else 0.0
+        )
         composite["pois"] = [poi for subleg in sublegs for poi in subleg.get("pois", [])]
         composite["budget_fallback"] = True
 
@@ -2116,7 +2161,7 @@ def _tool_compare_routes(args, ctx):
         route_args = dict(args)
         route_args["strategy"] = strategy
         route_args["_skip_pareto"] = True
-        if strategy == "flat":
+        if strategy in {"flat", "greenery"}:
             route_args["include_pareto_frontier"] = True
             route_args["frontier_detour_cap"] = 1.25
         route, _artifact = _tool_plan_route(route_args, context)
@@ -2124,14 +2169,14 @@ def _tool_compare_routes(args, ctx):
             reason = (route.get("message", "该策略暂时无法生成路线")
                       if isinstance(route, dict) else "路线结果格式无效")
             unavailable.append({"strategy": strategy, "label": label, "reason": reason})
-            if (strategy == "flat" and isinstance(route, dict)
+            if (strategy in {"flat", "greenery"} and isinstance(route, dict)
                     and route.get("error") == "route_search_incomplete"):
                 pareto_frontier = {
                     "status": "incomplete", "reason": reason,
                     "field_truth_verified": False,
                 }
             continue
-        if strategy == "flat" and isinstance(route.get("pareto_frontier"), dict):
+        if strategy in {"flat", "greenery"} and isinstance(route.get("pareto_frontier"), dict):
             pareto_frontier = route["pareto_frontier"]
         try:
             distance = float(route.get("recommended_length_m", route.get("distance_m")))
@@ -2156,6 +2201,9 @@ def _tool_compare_routes(args, ctx):
             "duration_min": round(duration, 1) if duration is not None else None,
             "slope_level_avg": route.get("slope_avg_recommended"),
             "scenery_level_avg": route.get("scenery_avg_recommended"),
+            "greenery_level_avg": route.get("greenery_level_avg_recommended"),
+            "greenery_ndvi_avg": route.get("greenery_ndvi_avg_recommended"),
+            "greenery_coverage": route.get("greenery_coverage_recommended"),
             "weights": route.get("applied_weights"),
         })
 
@@ -2198,7 +2246,7 @@ def _tool_compare_routes(args, ctx):
     if not alternatives:
         result.update({
             "error": "route_comparison_unavailable",
-            "message": "三种路线都无法生成，请检查起终点、出行方式和硬约束。",
+            "message": "四种路线都无法生成，请检查起终点、出行方式和硬约束。",
         })
     return result, {"route_comparison": result}
 
@@ -2493,6 +2541,13 @@ def _audit_tool_route(graph, payload: dict, context: dict, ordered_nodes: list, 
                 "duration_min": round(float(alternative["duration_min"]), 1),
                 "slope_step_burden_m": round(float(alternative["slope_step_burden_m"]), 1),
                 "scenery_deficit_m": round(float(alternative["scenery_deficit_m"]), 1),
+                "greenery_deficit_m": (
+                    round(float(alternative["greenery_deficit_m"]), 1)
+                    if alternative.get("greenery_deficit_m") is not None else None
+                ),
+                "greenery_level_avg": alternative.get("greenery_level_avg"),
+                "greenery_ndvi_avg": alternative.get("greenery_ndvi_avg"),
+                "greenery_coverage": alternative.get("greenery_coverage"),
                 "unknown_annotation_m": round(float(alternative["unknown_annotation_m"]), 1),
                 "outside_road_m": round(float(alternative["outside_road_m"]), 1),
                 "field_truth_verified": False,

@@ -112,6 +112,69 @@ class TestMergeAnnotations:
         assert edge["walk_penalty"] == 2.5
 
 
+class TestMergeEnvironmentAttributes:
+    def test_tracked_environment_dataset_matches_runtime_schema(self):
+        path = Path(__file__).resolve().parents[1] / "data" / "edge_environment_attributes_20261119.json"
+        payload = json.loads(path.read_text(encoding="utf-8"))
+
+        assert set(payload) == {"schema_version", "network_version", "method", "sources", "records"}
+        assert payload["schema_version"] == 1
+        assert set(payload["sources"]) == {"ndvi", "dem"}
+        assert len(payload["records"]) > 0
+        for record in payload["records"]:
+            assert set(record) == {
+                "edge_id", "length_m", "greenery_ndvi", "slope_grade_abs_pct",
+                "greenery_level", "slope_level",
+            }
+            assert len(record["edge_id"]) == 3
+
+    def test_environment_merge_requires_exact_directed_edge_id_and_graph_version(self, tmp_path):
+        G = nx.MultiDiGraph()
+        G.add_node("a", x=114.35, y=30.53)
+        G.add_node("b", x=114.36, y=30.53)
+        G.add_edge("a", "b", key=0, length=100.0)
+        G.add_edge("a", "b", key=1, length=105.0)
+        G.add_edge("b", "a", key=0, length=100.0)
+        attr_path = tmp_path / "environment.json"
+        attr_path.write_text(json.dumps({
+            "schema_version": 1,
+            "network_version": "network-v1",
+            "records": [{
+                "edge_id": ["a", "b", 1],
+                "greenery_ndvi": 0.62,
+                "greenery_level": 5,
+            }],
+        }), encoding="utf-8")
+
+        coverage = network._merge_environment_attributes(
+            G, str(attr_path), expected_network_version="network-v1",
+        )
+
+        assert coverage == pytest.approx(1 / 3)
+        assert "greenery_level" not in G["a"]["b"][0]
+        assert G["a"]["b"][1]["greenery_ndvi"] == 0.62
+        assert "greenery_level" not in G["b"]["a"][0]
+
+    def test_environment_merge_fails_closed_on_stale_network_version(self, tmp_path):
+        G = _make_graph(1)
+        attr_path = tmp_path / "stale-environment.json"
+        attr_path.write_text(json.dumps({
+            "schema_version": 1,
+            "network_version": "old-network",
+            "records": [{
+                "edge_id": ["0", "1", 0],
+                "greenery_ndvi": 0.4,
+                "greenery_level": 3,
+            }],
+        }), encoding="utf-8")
+
+        with pytest.raises(ValueError, match="network_version"):
+            network._merge_environment_attributes(
+                G, str(attr_path), expected_network_version="current-network",
+            )
+        assert "greenery_level" not in G["0"]["1"][0]
+
+
 def test_osm_provenance_merge_preserves_course_source_refs():
     G = _make_graph(1)
     course_ref = {"source": "WHU coursework", "id": "course:road:0001",

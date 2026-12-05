@@ -286,6 +286,7 @@ def test_distance_ordering_language_does_not_request_directions():
         "从信息学部出发，按路网距离由近到远推荐2个食堂。"
     )
     assert tools.query_requests_route("从信息学部到桂园食堂，怎么走？")
+    assert tools.query_requests_route("从信息学部到桂园食堂，走绿意优先路线")
 
 
 def test_explicit_text_origin_takes_precedence_over_passed_coordinates():

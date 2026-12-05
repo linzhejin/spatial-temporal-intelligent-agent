@@ -92,7 +92,7 @@ def tool_schemas():
              "search_radius_m": {"type": "integer", "minimum": 100, "maximum": 5000},
              "expand_search_radius": {"type": "boolean", "description": "用户只说扩大范围且未指定幅度时设为 true；服务器翻倍，最高 5 公里"},
              "mode": {"type": "string", "enum": ["walk", "bike", "drive"]},
-             "strategy": {"type": "string", "enum": ["shortest", "recommended", "flat", "scenery"]},
+             "strategy": {"type": "string", "enum": ["shortest", "recommended", "flat", "scenery", "greenery"]},
              "requirements": {"type": "array", "items": {"type": "string"}, "description": "完整保留否定、用途及其他条件"},
              "area": {"type": "string", "description": "检索区域文字，例如梅园、桂园或武汉大学"},
              "keywords": {"type": "array", "items": {"type": "string"}},

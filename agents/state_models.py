@@ -61,16 +61,20 @@ class RouteWeights(Contract):
     distance: float = Field(default=1.0, ge=0, le=1)
     slope: float = Field(default=0.0, ge=0, le=1)
     scenery: float = Field(default=0.0, ge=0, le=1)
+    greenery: float = Field(default=0.0, ge=0, le=1)
 
     @model_validator(mode="after")
     def unit_sum(self):
-        if not isclose(self.distance + self.slope + self.scenery, 1.0, abs_tol=1e-8):
+        if not isclose(
+            self.distance + self.slope + self.scenery + self.greenery,
+            1.0, abs_tol=1e-8,
+        ):
             raise ValueError("route weights must sum to one")
         return self
 
 
 class RouteStrategy(Contract):
-    name: Literal["shortest", "recommended", "scenery", "flat", "custom"] = "shortest"
+    name: Literal["shortest", "recommended", "scenery", "flat", "greenery", "custom"] = "shortest"
     source: Identifier = "commute_default"
     task_class: Literal["commute", "leisure", "accessibility", "custom", "explicit_preference"] = "commute"
     weights: RouteWeights = Field(default_factory=RouteWeights)
@@ -81,7 +85,7 @@ class RouteStrategy(Contract):
         if self.source == "commute_default" and self.name != "shortest":
             raise ValueError("default commuting strategy must be shortest")
         if self.name == "shortest" and self.weights != RouteWeights():
-            raise ValueError("shortest strategy requires weights (1, 0, 0)")
+            raise ValueError("shortest strategy requires weights (1, 0, 0, 0)")
         return self
 
 
@@ -156,8 +160,8 @@ class PlaceRequestState(Contract):
     # remain valid. Accepted coordinates and route proofs stay in their own fields.
     semantic_request: dict[str, Any] | None = None
     mode: TravelMode = "walk"
-    strategy: Literal["shortest", "recommended", "scenery", "flat"] | None = None
-    confirmed_strategy_override: Literal["shortest", "recommended", "scenery", "flat"] | None = None
+    strategy: Literal["shortest", "recommended", "scenery", "flat", "greenery"] | None = None
+    confirmed_strategy_override: Literal["shortest", "recommended", "scenery", "flat", "greenery"] | None = None
     constraints: HardConstraints = Field(default_factory=HardConstraints)
 
 

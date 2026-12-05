@@ -75,6 +75,13 @@ def test_fixed_button_strategies_have_exact_weights(strategy, expected):
     assert decision.detour_cap == (1.0 if strategy == "shortest" else 1.25)
 
 
+def test_greenery_language_selects_separate_ndvi_strategy():
+    decision = select_route_strategy(query="从珞珈门到樱顶，尽量走绿意更足的路线")
+
+    assert decision.name == "greenery"
+    assert decision.weights["greenery"] > decision.weights["scenery"]
+
+
 def test_explicit_detour_language_raises_but_caps_ratio():
     decision = select_route_strategy(query="远一点没关系，尽量走风景好的路")
 
@@ -122,4 +129,17 @@ def test_custom_numeric_weights_remain_custom_and_bounded():
     assert decision.name == "custom"
     assert decision.weights == pytest.approx(
         {"distance": 0.6, "slope": 0.3, "scenery": 0.1}
+    )
+
+
+def test_custom_numeric_weights_can_explicitly_include_ndvi_greenery():
+    decision = select_route_strategy(
+        query="按距离、坡度、风景、绿量比例规划",
+        explicit_strategy="custom",
+        custom_weights={"distance": 0.35, "slope": 0.05, "scenery": 0.1, "greenery": 0.5},
+    )
+
+    assert decision.name == "custom"
+    assert decision.weights == pytest.approx(
+        {"distance": 0.35, "slope": 0.05, "scenery": 0.1, "greenery": 0.5}
     )

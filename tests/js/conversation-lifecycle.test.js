@@ -1112,7 +1112,7 @@ test('route comparison responses render structured data without replacing the cu
     h.setApi(async () => ({ task_type: 'chat', response_kind: 'route_comparison',
         reply: '比较了可用路线。', route_comparison: comparison }));
 
-    await h.submit('比较三种走法');
+    await h.submit('比较路线策略');
 
     assert.equal(h.comparisonRenders.length, 1);
     assert.equal(h.comparisonRenders[0], comparison);

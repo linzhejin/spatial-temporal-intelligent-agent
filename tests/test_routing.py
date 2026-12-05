@@ -74,6 +74,35 @@ def test_shortest_strategy_runs_one_search_and_returns_identical_paths(mock_grap
     assert result["dijkstra_runs"] == 1
 
 
+def test_greenery_strategy_selects_greener_route_and_reports_known_coverage(monkeypatch):
+    graph = nx.MultiDiGraph()
+    for node in (1, 2, 3):
+        graph.add_node(node, x=114.360, y=30.535)
+    graph.add_edge(1, 3, key=0, length=100.0, slope_level=2,
+                   scenery_level=3, greenery_level=1, greenery_ndvi=0.05)
+    graph.add_edge(1, 2, key=0, length=60.0, slope_level=2,
+                   scenery_level=3, greenery_level=5, greenery_ndvi=0.62)
+    graph.add_edge(2, 3, key=0, length=60.0, slope_level=2,
+                   scenery_level=3, greenery_level=5, greenery_ndvi=0.62)
+    monkeypatch.setattr(routing_module, "_should_degrade_annotations", lambda: None)
+
+    result = compute_route(
+        graph, 1, 3, strategy_name="greenery",
+        weights={"distance": 0.35, "slope": 0.05, "scenery": 0.1, "greenery": 0.5},
+        detour_cap=1.25, road_conditions=[],
+    )
+
+    assert result["recommended_edges"] == [(1, 2, 0), (2, 3, 0)]
+    assert result["greenery_level_avg_recommended"] == pytest.approx(5.0)
+    assert result["greenery_ndvi_avg_recommended"] == pytest.approx(0.62)
+    assert result["greenery_coverage_recommended"] == pytest.approx(1.0)
+    assert result["pareto_decision"]["status"] == "complete"
+    assert result["pareto_decision"]["objective_names"] == [
+        "distance_m", "slope_step_burden_m", "scenery_deficit_m", "greenery_deficit_m",
+    ]
+    assert result["pareto_decision"]["selection_rule"] == "weighted_chebyshev_greenery_preference"
+
+
 def test_route_calculation_fails_closed_on_unmatched_active_road_event(mock_graph):
     from spatial.road_conditions import RoadConditionBindingError
 

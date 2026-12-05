@@ -60,10 +60,10 @@ TOOL_SKILLS = {
     },
     "compare_routes": {
         "category": "路线",
-        "capability": "在同一数据/天气/路况快照下对比最短、风景、平坦三种策略",
+        "capability": "在同一数据/天气/路况快照下对比最短、风景、绿意（NDVI）和平坦四种策略",
         "requires": "明确的起点与终点",
         "produces": "route_comparison",
-        "use_when": "用户明确要求比较不同走法或三种偏好",
+        "use_when": "用户明确要求比较不同走法或四种策略偏好",
         "do_not_use_when": "用户已在表达偏好并要一条路线（直接 plan_route）；"
                            "本工具只比较，不切换地图当前路线",
         "confusable_with": ["plan_route"],

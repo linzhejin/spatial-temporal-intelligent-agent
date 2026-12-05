@@ -103,6 +103,13 @@ def test_less_slope_phrase_keeps_flat_strategy_for_place_task():
     assert PlaceRequestState.model_validate(saved).strategy == "flat"
 
 
+def test_greenery_strategy_is_preserved_for_place_task():
+    assert planner._explicit_place_strategy("全程绿意优先") == "greenery"
+    saved = planner._place_request_state("从工学部出发，找食堂，全程绿意优先")
+    assert PlaceRequestState.model_validate(saved).strategy == "greenery"
+    assert planner._explicit_global_place_strategy("全程绿意优先") == "greenery"
+
+
 def test_constraint_only_followup_keeps_preference_and_explicit_change_wins():
     saved = planner._place_request_state("从工学部出发，找食堂，平坦优先")
     constrained = planner._apply_place_request_correction(saved, "就去桂园一食堂，不走台阶")

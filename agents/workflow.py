@@ -148,7 +148,7 @@ def _route_comparison_satisfies(response: dict[str, Any]) -> bool:
     comparison = response.get("route_comparison")
     if not isinstance(comparison, dict):
         return False
-    expected = {"shortest", "scenery", "flat"}
+    expected = {"shortest", "scenery", "flat", "greenery"}
     alternatives = comparison.get("alternatives")
     unavailable = comparison.get("unavailable")
     if not isinstance(alternatives, list) or not isinstance(unavailable, list):

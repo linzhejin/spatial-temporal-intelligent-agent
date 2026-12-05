@@ -116,6 +116,9 @@ def test_user_keeps_clarification_and_candidate_task_when_switching_mode(
             "name": "\u5de5\u5b66\u90e8\u7bee\u7403\u573a",
         },
         "strategy": {"name": "shortest", "weights": {"distance": 1, "slope": 0, "scenery": 0}},
+        "greenery_level_avg_recommended": 4.2,
+        "greenery_ndvi_avg_recommended": 0.41,
+        "greenery_coverage_recommended": 1.0,
         "route_verification": {"status": "pass", "field_truth_verified": False},
         "road_conditions_applied": 2,
         "route_events": [{"id": "local-notice", "action": "slowdown",
@@ -139,7 +142,7 @@ def test_user_keeps_clarification_and_candidate_task_when_switching_mode(
     route_comparison_result = {
         "task_type": "chat",
         "response_kind": "route_comparison",
-        "reply": "已比较两种可用方案，时间为估算值；比较不会改变当前地图路线。",
+        "reply": "已比较四种策略，时间为估算值；比较不会改变当前地图路线。",
         "route_comparison": {
             "status": "partial",
             "start_name": "信息学部",
@@ -152,6 +155,10 @@ def test_user_keeps_clarification_and_candidate_task_when_switching_mode(
                 {"strategy": "flat", "label": "平坦优先", "distance_m": 540,
                  "duration_min": 7.8, "distance_delta_from_shortest_m": 40,
                  "slope_level_avg": 1.7, "scenery_level_avg": 2.4},
+                {"strategy": "greenery", "label": "绿意优先", "distance_m": 560,
+                 "duration_min": 7.9, "distance_delta_from_shortest_m": 60,
+                 "greenery_level_avg": 4.4, "greenery_ndvi_avg": 0.42,
+                 "greenery_coverage": 0.92},
             ],
             "unavailable": [
                 {"strategy": "scenery", "label": "风景优先", "reason": "当前无可行路线"},
@@ -317,6 +324,8 @@ def test_user_keeps_clarification_and_candidate_task_when_switching_mode(
         assert messages[2]["base_revision"] == 2
         assert messages[2]["selected_poi_id"] == "whu-gongxue-basketball-court"
         assert page.locator("#estimated-duration").inner_text().strip()
+        expect(page.locator("#route-environment-summary")).to_contain_text("路侧绿量（遥感非实时）4.2/5")
+        expect(page.locator("#route-environment-summary")).to_contain_text("NDVI 路段覆盖 100%")
         expect(page.locator("#chat-content")).not_to_contain_text(
             "\u672a\u5b9e\u5730\u786e\u8ba4\u9053\u8def\u5f53\u524d\u53ef\u901a\u884c",
         )
@@ -352,7 +361,7 @@ def test_user_keeps_clarification_and_candidate_task_when_switching_mode(
         assert "continuation_task_id" not in messages[4]
         assert "base_revision" not in messages[4]
 
-        input_box.fill("比较三种走法")
+        input_box.fill("比较路线策略")
         with page.expect_response(lambda response: "/api/runs/local-run-6?" in response.url):
             page.locator("#submit-btn").click()
         comparison = page.locator(".route-comparison-card")
@@ -362,6 +371,9 @@ def test_user_keeps_clarification_and_candidate_task_when_switching_mode(
         expect(comparison).to_contain_text("500 m")
         expect(comparison).to_contain_text("比最短多 40 m")
         expect(comparison).to_contain_text("风景优先")
+        expect(comparison).to_contain_text("绿意优先")
+        expect(comparison).to_contain_text("NDVI 0.42")
+        expect(comparison).to_contain_text("绿量覆盖 92%")
         expect(comparison).to_contain_text("当前无可行路线")
         # Route comparison is read-only: retain the existing route and its metrics.
         expect(page.locator("#results-section")).to_be_visible()
@@ -377,6 +389,41 @@ def test_user_keeps_clarification_and_candidate_task_when_switching_mode(
         assert len(messages) == 7
 
         context.close()
+        browser.close()
+
+
+def test_greenery_strategy_button_stages_an_explicit_route_preference(static_site):
+    def handle_request(route):
+        parsed = urlsplit(route.request.url)
+        if parsed.hostname not in {"127.0.0.1", "localhost"}:
+            route.abort()
+            return
+        if parsed.path == "/api/conversations":
+            route.fulfill(
+                status=200, content_type="application/json; charset=utf-8",
+                body=json.dumps({"data": {"conversation_id": "greenery-button-test"}}),
+            )
+            return
+        if parsed.path.startswith("/api/"):
+            route.fulfill(
+                status=200, content_type="application/json; charset=utf-8",
+                body=json.dumps({"data": {}}, ensure_ascii=False),
+            )
+            return
+        route.continue_()
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        page.on("pageerror", lambda error: pytest.fail(f"browser page error: {error}"))
+        page.route("**/*", handle_request)
+        page.goto(static_site, wait_until="domcontentloaded")
+        greenery = page.locator('.route-strategy-btn[data-route-strategy="greenery"]')
+        expect(greenery).to_be_visible()
+        expect(greenery).to_have_text("绿意优先")
+        greenery.click()
+        expect(page.locator("#nl-input")).to_have_value("全程绿意优先，")
+        expect(greenery).to_have_attribute("aria-pressed", "true")
         browser.close()
 
 

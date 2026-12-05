@@ -233,6 +233,7 @@
         return {
             shortest: 'distance_first',
             scenery: 'scenery_first',
+            greenery: 'greenery_first',
             flat: 'slope_avoid',
         }[strategy] || null;
     }
@@ -246,8 +247,8 @@
         var canReplan = hasDisplayedRoute && !state.pendingServerTaskId;
         selector.hidden = false;
         var input = document.getElementById('nl-input');
-        var draft = input && String(input.value || '').match(/(?:^|[，,；;])\s*全程(风景优先|平坦优先|最短路径)(?=$|[，,；;])/);
-        var draftStrategy = draft && { '风景优先': 'scenery', '平坦优先': 'flat', '最短路径': 'shortest' }[draft[1]];
+        var draft = input && String(input.value || '').match(/(?:^|[，,；;])\s*全程(风景优先|绿意优先|平坦优先|最短路径)(?=$|[，,；;])/);
+        var draftStrategy = draft && { '风景优先': 'scenery', '绿意优先': 'greenery', '平坦优先': 'flat', '最短路径': 'shortest' }[draft[1]];
         var strategyName = canReplan && current.strategy ? current.strategy.name : draftStrategy;
         document.querySelectorAll('.route-strategy-btn').forEach(function (btn) {
             var active = btn.getAttribute('data-route-strategy') === strategyName;
@@ -264,11 +265,11 @@
     }
 
     function stageRouteStrategy(strategyName) {
-        var phrase = { shortest: '全程最短路径', scenery: '全程风景优先', flat: '全程平坦优先' }[strategyName];
+        var phrase = { shortest: '全程最短路径', scenery: '全程风景优先', greenery: '全程绿意优先', flat: '全程平坦优先' }[strategyName];
         var input = document.getElementById('nl-input');
         if (!phrase || !input) return;
         var previous = String(input.value || '').replace(
-            /(^|[，,；;])\s*全程(?:风景优先|平坦优先|最短路径)\s*(?=$|[，,；;])/g, '$1'
+            /(^|[，,；;])\s*全程(?:风景优先|绿意优先|平坦优先|最短路径)\s*(?=$|[，,；;])/g, '$1'
         ).replace(/^[，,；;\s]+|[，,；;\s]+$/g, '');
         var next = previous ? previous + '，' + phrase : phrase + '，';
         if (next.length > 200) {
@@ -3230,6 +3231,7 @@
         shortest: '最短路径',
         recommended: '综合推荐',
         scenery: '风景优先',
+        greenery: '绿意优先',
         flat: '平坦优先',
         custom: '个性化路线',
     };
@@ -3245,7 +3247,10 @@
         var d = Number(weights.distance || 0);
         var s = Number(weights.slope || 0);
         var c = Number(weights.scenery || 0);
-        return '距离 ' + Math.round(d * 100) + '% · 平坦 ' + Math.round(s * 100) + '% · 风景 ' + Math.round(c * 100) + '%';
+        var g = Number(weights.greenery || 0);
+        var parts = ['距离 ' + Math.round(d * 100) + '%', '平坦 ' + Math.round(s * 100) + '%', '风景 ' + Math.round(c * 100) + '%'];
+        if (g > 0) parts.push('绿量 ' + Math.round(g * 100) + '%');
+        return parts.join(' · ');
     }
 
     function formatStepDistance(value) {
@@ -3366,7 +3371,7 @@
         }
         if (!query) query = '查看刚才规划的校园路线';
         var strategyName = current && current.strategy ? current.strategy.name : null;
-        var strategyPrompt = { shortest: '最短路径', scenery: '风景优先', flat: '平坦优先' }[strategyName];
+        var strategyPrompt = { shortest: '最短路径', scenery: '风景优先', greenery: '绿意优先', flat: '平坦优先' }[strategyName];
         if (strategyPrompt && query.indexOf(strategyPrompt) < 0) query += '，' + strategyPrompt;
         var mode = (current && current.travel_mode) || state.travelMode;
         if (mode === 'bike' && !/骑|自行车/.test(query)) query += '，骑行';
@@ -3541,6 +3546,31 @@
         // 预计用时：优先用后端 duration_min，缺失时按模式兜底速度估算（fail-soft）
         var durationEl = document.getElementById('estimated-duration');
         if (durationEl) durationEl.textContent = estimateDurationText(data);
+
+        var environmentSummary = document.getElementById('route-environment-summary');
+        if (environmentSummary) {
+            var greenLevel = data.greenery_level_avg_recommended;
+            var greenNdvi = data.greenery_ndvi_avg_recommended;
+            var greenCoverage = data.greenery_coverage_recommended;
+            var hasGreenMetrics = typeof greenLevel === 'number' && Number.isFinite(greenLevel)
+                && typeof greenCoverage === 'number' && Number.isFinite(greenCoverage)
+                && greenCoverage > 0;
+            var selectedStrategy = data.strategy && data.strategy.name;
+            if (hasGreenMetrics) {
+                environmentSummary.textContent = '路侧绿量（遥感非实时）'
+                    + greenLevel.toFixed(1) + '/5 · NDVI 路段覆盖 '
+                    + (greenCoverage * 100).toFixed(0) + '%'
+                    + (typeof greenNdvi === 'number' && Number.isFinite(greenNdvi)
+                        ? ' · NDVI 均值 ' + greenNdvi.toFixed(2) : '');
+                environmentSummary.hidden = false;
+            } else if (selectedStrategy === 'greenery') {
+                environmentSummary.textContent = '当前路线缺少可用的 NDVI 绿量记录，绿意偏好无法核验。';
+                environmentSummary.hidden = false;
+            } else {
+                environmentSummary.textContent = '';
+                environmentSummary.hidden = true;
+            }
+        }
 
         var poiList = document.getElementById('poi-items');
         poiList.innerHTML = '';
@@ -4511,6 +4541,18 @@
             if (item.slope_level_avg != null && isFinite(slope)) details.push('坡度 ' + slope.toFixed(1));
             var scenery = Number(item.scenery_level_avg);
             if (item.scenery_level_avg != null && isFinite(scenery)) details.push('风景 ' + scenery.toFixed(1));
+            var greenery = Number(item.greenery_level_avg);
+            var greeneryNdvi = Number(item.greenery_ndvi_avg);
+            var greeneryCoverage = Number(item.greenery_coverage);
+            if (item.greenery_level_avg != null && isFinite(greenery)) {
+                details.push('绿量等级 ' + greenery.toFixed(1) + '/5');
+            }
+            if (item.greenery_ndvi_avg != null && isFinite(greeneryNdvi)) {
+                details.push('NDVI ' + greeneryNdvi.toFixed(2));
+            }
+            if (item.greenery_coverage != null && isFinite(greeneryCoverage)) {
+                details.push('绿量覆盖 ' + Math.round(greeneryCoverage * 100) + '%');
+            }
             if (details.length) {
                 var meta = document.createElement('p');
                 meta.className = 'route-comparison-meta';
@@ -4548,9 +4590,19 @@
         if (frontier.status === 'complete') {
             var frontierNote = document.createElement('p');
             frontierNote.className = 'route-comparison-note';
+            var objectiveLabels = {
+                distance_m: '路网距离', duration_s: '模型用时',
+                slope_step_burden_m: '坡度与台阶负担',
+                scenery_deficit_m: '人工景观', greenery_deficit_m: 'NDVI 绿量',
+                unknown_annotation_m: '未知标注暴露', outside_road_m: '非道路长度',
+            };
+            var objectiveNames = Array.isArray(frontier.objective_names)
+                ? frontier.objective_names.map(function (name) { return objectiveLabels[name] || name; })
+                : [];
             frontierNote.textContent = '多目标搜索完整前沿共 ' + Number(frontier.frontier_size || 0) +
                 ' 条，本卡展示 ' + Number(frontier.representative_count || 0) +
-                ' 条代表路线；同时考虑距离、模型用时、坡度与台阶负担、风景缺失、未知标注暴露和非道路长度。坡度/风景来自路网标注，不是现场实测。';
+                ' 条代表路线；优化指标：' + (objectiveNames.join('、') || '未提供') +
+                '。NDVI 为静态遥感指标，不代表实时或现场状态；人工景观和坡度依赖路网标注。';
             card.appendChild(frontierNote);
         } else if (frontier.status === 'incomplete') {
             var incompleteNote = document.createElement('p');
@@ -4561,7 +4613,7 @@
         }
         var note = document.createElement('p');
         note.className = 'route-comparison-note';
-        note.textContent = '用时按速度模型估算；坡度数值越低越平缓，风景数值越高沿线景观越好。';
+        note.textContent = '用时按速度模型估算；坡度数值越低越平缓，风景数值越高沿线景观越好；NDVI 绿量来自静态遥感数据，不代表实时或现场绿化状态，覆盖率表示有有效遥感记录的路线长度占比。';
         card.appendChild(note);
         row.appendChild(card);
         var followLatest = chatIsNearLatest(chatContent);
@@ -5140,10 +5192,11 @@
         var strategyName = {
             distance_first: 'shortest',
             scenery_first: 'scenery',
+            greenery_first: 'greenery',
             slope_avoid: 'flat',
         }[mode];
         if (!strategyName) return;
-        var labels = { shortest: '规划最短路径', scenery: '规划风景路线', flat: '规划平坦路线' };
+        var labels = { shortest: '规划最短路径', scenery: '规划风景路线', greenery: '规划绿意路线', flat: '规划平坦路线' };
         var current = state.routeStore ? state.routeStore.current() : null;
         var results = document.getElementById('results-section');
         if (current && state.latestRoute && results && !results.hidden && !state.pendingServerTaskId) {

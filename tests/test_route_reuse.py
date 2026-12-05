@@ -157,7 +157,7 @@ def test_certificate_is_not_issued_for_preference_budget_or_unverified_route(app
         assert not route_reuse.has_valid_reuse_certificate(result)
 
 
-def test_off_path_closure_reuses_path_but_used_closure_and_slowdown_fall_back(
+def test_off_path_closure_and_eta_only_slowdowns_reuse_but_used_closure_falls_back(
     app_context, monkeypatch,
 ):
     _require_reuse_api()
@@ -201,8 +201,20 @@ def test_off_path_closure_reuses_path_but_used_closure_and_slowdown_fall_back(
     assert off_path["edge_ids"] == [(1, 2, 0), (2, 4, 0)]
     assert off_path["change_set"]["removed_edge_ids"] == [[1, 3, 0]]
     assert used_edge["reuse_path"] is False
-    assert slowdown["reuse_path"] is False
+    assert slowdown["reuse_path"] is True, slowdown
+    assert slowdown["edge_ids"] == [(1, 2, 0), (2, 4, 0)]
     assert slowdown["event_change_set"]["added_event_ids"] == ["test-event"]
+
+    on_route_slowdown = route_reuse.assess_shortest_path_reuse(
+        certified, graph, [_condition("slowdown", (1, 2, 0))],
+        proof_identity=app_context, expected_state={
+            **certified,
+            "road_condition_version": current_road_condition_version(
+                [_condition("slowdown", (1, 2, 0))]
+            ),
+        },
+    )
+    assert on_route_slowdown["reuse_path"] is True, on_route_slowdown
 
 
 def test_opening_previously_closed_edge_requires_full_search(app_context, monkeypatch):

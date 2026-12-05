@@ -14,12 +14,16 @@ STRATEGY_WEIGHTS = {
     "recommended": {"distance": 0.5, "slope": 0.2, "scenery": 0.3},
     "scenery": {"distance": 0.5, "slope": 0.1, "scenery": 0.4},
     "flat": {"distance": 0.5, "slope": 0.4, "scenery": 0.1},
+    "greenery": {
+        "distance": 0.35, "slope": 0.05, "scenery": 0.1, "greenery": 0.5,
+    },
 }
 
 _LEISURE = re.compile(
     r"游览|逛|散步|赏樱|赏花|拍照|打卡|带朋友|推荐.{0,6}路线|游玩|参观"
 )
 _SCENERY = re.compile(r"风景|景观|临湖|林荫|赏樱|赏花|拍照|打卡")
+_GREENERY = re.compile(r"绿量|绿意|绿化|植被|绿色路线|绿荫|林荫路线")
 _FLAT = re.compile(r"平坦|平路|少爬坡|不爬坡|避开陡坡|省力|无障碍")
 _SHORTEST = re.compile(r"最短|赶时间|赶课|快点|尽快|不绕路|别绕路")
 _ALLOW_DETOUR = re.compile(
@@ -91,6 +95,11 @@ def _custom_weights(raw: Optional[Mapping]) -> Optional[dict]:
             key: min(0.90, max(0.05, float(raw.get(key, 0.0))))
             for key in _WEIGHT_KEYS
         }
+        greenery = float(raw.get("greenery", 0.0))
+        if greenery < 0:
+            return None
+        if greenery > 0:
+            values["greenery"] = min(0.90, max(0.05, greenery))
     except (TypeError, ValueError):
         return None
     total = sum(values.values())
@@ -152,6 +161,14 @@ def select_route_strategy(
             "explicit_nl",
             "explicit_preference",
             dict(STRATEGY_WEIGHTS["flat"]),
+            1.50 if _ALLOW_DETOUR.search(text) else 1.25,
+        )
+    if _GREENERY.search(text):
+        return StrategyDecision(
+            "greenery",
+            "explicit_nl",
+            "explicit_preference",
+            dict(STRATEGY_WEIGHTS["greenery"]),
             1.50 if _ALLOW_DETOUR.search(text) else 1.25,
         )
     if _SCENERY.search(text):

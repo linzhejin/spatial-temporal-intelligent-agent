@@ -5,6 +5,7 @@ import re
 
 _PREFERENCE = re.compile(
     r"风景|景观|看景|赏景|赏樱|赏花|看花|看樱花|观景|拍照|最美|漂亮|"
+    r"绿量|绿意|绿化|植被|绿荫|"
     r"游览|旅游|游客|逛|散步|走走|沿湖|沿着湖|树荫|阴凉|少晒|遮阳|"
     r"爬坡|陡坡|坡道|平坦|平路|台阶|楼梯|省力|轻松|费力|膝盖|轮椅|无障碍|"
     r"锻炼|跑步|爬山|多走|远一点|景色好|不想上坡|不要上坡"
@@ -14,6 +15,7 @@ _FOLLOWUP = re.compile(r"^(还是|换|改|那|继续|然后|从那里|从这|骑
 _NEGATED_SCENERY = re.compile(r"(?:不看|不要看|不用看|不考虑|无所谓)(?:风景|景观|景色|景)")
 _LEISURE = re.compile(r"游览|逛|散步|赏樱|赏花|拍照|打卡|带朋友|推荐.{0,6}路线|游玩|参观")
 _SCENERY = re.compile(r"风景|景观|临湖|林荫|赏樱|赏花|拍照|打卡")
+_GREENERY = re.compile(r"绿量|绿意|绿化|植被|绿色路线|绿荫|林荫路线")
 _FLAT = re.compile(r"平坦|平路|少爬坡|少走坡|不爬坡|避开陡坡|省力|无障碍")
 _CUSTOM_WEIGHTS = re.compile(
     r"(?:距离.{0,8}坡度.{0,8}风景|distance.{0,8}slope.{0,8}scenery)"
@@ -68,6 +70,8 @@ def detect_strategy_hint(query: str, context: dict = None) -> str:
         return "shortest"
     if _FLAT.search(text):
         return "flat"
+    if _GREENERY.search(text):
+        return "greenery"
     if _SCENERY.search(text):
         return "scenery"
     if _LEISURE.search(text):
@@ -78,7 +82,7 @@ def detect_strategy_hint(query: str, context: dict = None) -> str:
     if not isinstance(previous, dict):
         previous = {}
     previous_hint = previous.get("strategy_hint") or context.get("strategy_hint")
-    if previous_hint in {"shortest", "recommended", "scenery", "flat", "custom"}:
+    if previous_hint in {"shortest", "recommended", "scenery", "flat", "greenery", "custom"}:
         # 只有延续语才继承，避免一段新行程被旧偏好污染。
         is_new_trip = bool(re.search(r"从.{1,20}(?:到|去).{1,20}", text))
         if not is_new_trip and _FOLLOWUP.search(text):

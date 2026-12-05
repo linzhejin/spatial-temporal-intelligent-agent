@@ -292,3 +292,7 @@ OUTPUT_DIR = os.path.join(os.path.dirname(__file__), "output")
 ROAD_NETWORK_CACHE = os.path.join(DATA_DIR, "whu_road_network.graphml")
 ROAD_ANNOTATIONS_PATH = os.path.join(DATA_DIR, "road_annotations.json")
 EDGE_OVERRIDES_PATH = os.path.join(DATA_DIR, "edge_overrides.json")
+EDGE_ENVIRONMENT_ATTRIBUTES_PATH = os.getenv(
+    "EDGE_ENVIRONMENT_ATTRIBUTES_PATH",
+    os.path.join(DATA_DIR, "edge_environment_attributes_20261119.json"),
+)

@@ -11,7 +11,7 @@ from uuid import uuid4
 SCHEMA_VERSION = 1
 ROUTE_KINDS = {"direct", "via", "itinerary", "tour", "multimodal"}
 TRAVEL_MODES = {"walk", "bike", "drive"}
-STRATEGIES = {"shortest", "recommended", "scenery", "flat", "custom"}
+STRATEGIES = {"shortest", "recommended", "scenery", "flat", "greenery", "custom"}
 STATE_FIELDS = {
     "schema_version",
     "route_id",
@@ -192,6 +192,13 @@ def current_data_version(graph=None) -> str:
                 for chunk in iter(lambda: source.read(1024 * 1024), b""):
                     digest.update(chunk)
             digest.update(b"\n")
+    environment_path = Path(config.EDGE_ENVIRONMENT_ATTRIBUTES_PATH)
+    add(("file", str(environment_path), environment_path.is_file()))
+    if environment_path.is_file():
+        with environment_path.open("rb") as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(chunk)
+        digest.update(b"\n")
     return "data-" + digest.hexdigest()[:16]
 
 

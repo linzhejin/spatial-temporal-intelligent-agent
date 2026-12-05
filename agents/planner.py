@@ -125,6 +125,19 @@ def _build_route_message(route: dict) -> str:
             if shortest_dur is not None:
                 tail += f"、{shortest_dur:g} 分钟"
             tail += "，地图灰虚线可对比"
+    strategy = route.get("strategy") if isinstance(route.get("strategy"), dict) else {}
+    if strategy.get("name") == "greenery":
+        green_level = route.get("greenery_level_avg_recommended")
+        green_ndvi = route.get("greenery_ndvi_avg_recommended")
+        coverage = route.get("greenery_coverage_recommended")
+        if isinstance(green_level, (int, float)) and isinstance(coverage, (int, float)):
+            tail = (tail + "；" if tail else "") + (
+                f"路侧绿量等级约 {green_level:.1f}/5"
+                + (f"、NDVI 均值 {green_ndvi:.2f}" if isinstance(green_ndvi, (int, float)) else "")
+                + f"，有效 NDVI 路段覆盖 {coverage:.0%}（静态遥感指标，非实时现场状态）"
+            )
+        else:
+            tail = (tail + "；" if tail else "") + "当前路线缺少可用 NDVI 记录，绿意偏好无法核验"
     state = route.get("route_state") if isinstance(route.get("route_state"), dict) else {}
     return head + "。" + (tail + "。" if tail else "") + _detour_feedback(route, state.get("original_query", ""))
 
@@ -401,13 +414,13 @@ def _explicit_route_edit(query: str, prior_route: dict) -> dict | None:
     text = (query or "").strip().rstrip("。")
     prefix = r"(?:把|将)?(?:刚才(?:的)?|这条|原)路线"
     strategy = re.fullmatch(
-        prefix + r"(?:改为|改成|走)(平坦优先|风景优先|最短路径)"
+        prefix + r"(?:改为|改成|走)(平坦优先|风景优先|绿意优先|最短路径)"
         r"(?:[，,；;]\s*((?:别走|不走|避开)(?:已标记的)?(?:台阶|楼梯)(?:仍然|继续)保留))?",
         text,
     )
     if strategy:
         name = {"平坦优先": "flat", "风景优先": "scenery",
-                "最短路径": "shortest"}[strategy.group(1)]
+                "绿意优先": "greenery", "最短路径": "shortest"}[strategy.group(1)]
         changed = apply_change(prior_route, {"strategy": name})
         if strategy.group(2):
             changed["hard_constraints"]["avoid_steps"] = True
@@ -470,7 +483,7 @@ def _build_messages(query: str, context: dict = None, history: list = None,
     # 用户画像注入（动态个体偏好）
     active_task_request = (context or {}).get("active_task_request")
     preference_query = active_task_request if isinstance(active_task_request, str) and active_task_request.strip() else query
-    if active_task_request and re.search(r"风景优先|景观优先|平坦优先|少爬坡|少走坡|赏樱|赏花", query):
+    if active_task_request and re.search(r"风景优先|景观优先|绿意优先|绿量|绿荫|平坦优先|少爬坡|少走坡|赏樱|赏花", query):
         preference_query = query
     allow_preferences = route_preference_requested(preference_query, context, history)
     if active_task_request and re.search(r"最短|赶时间|赶课|快一点|快点|尽快|直接到|不绕路|别绕路", query):
@@ -994,7 +1007,7 @@ def _replan_changed_place_route(legs: list[dict], context: dict) -> tuple:
                 raise ValueError("各段路线策略不同，尚未确认整程策略")
             strategy = first["strategy"]
         else:
-            if (override not in {"shortest", "recommended", "scenery", "flat"}
+            if (override not in {"shortest", "recommended", "scenery", "flat", "greenery"}
                     or states[-1]["strategy"].get("name") != override
                     or _has_stage_scoped_place_goal(context.get("task_root_query") or "")
                     or any(_has_stage_scoped_place_goal(state.get("original_query") or "") for state in states)
@@ -1284,17 +1297,17 @@ def _explicit_place_strategy(query: str) -> str | None:
     """Keep only a supported, explicitly requested strategy in task memory."""
     if not re.search(
         r"最短|赶时间|赶课|不绕路|平坦|平路|少爬坡|少走坡|省力|"
-        r"风景优先|景观优先|看风景|风景好|游览|旅游|散步|赏樱|赏花|逛",
+        r"绿意优先|绿量|绿化|植被|绿荫|风景优先|景观优先|看风景|风景好|游览|旅游|散步|赏樱|赏花|逛",
         query or "",
     ):
         return None
     strategy = detect_strategy_hint(query)
-    return strategy if strategy in {"shortest", "recommended", "scenery", "flat"} else None
+    return strategy if strategy in {"shortest", "recommended", "scenery", "flat", "greenery"} else None
 
 
-_PLACE_GOAL_TERMS = re.compile(r"风景优先|景观优先|平坦优先|最短(?:路线|路径|路程)?")
+_PLACE_GOAL_TERMS = re.compile(r"风景优先|景观优先|绿意优先|平坦优先|最短(?:路线|路径|路程)?")
 _PLACE_STRATEGY_MENTION = re.compile(
-    r"风景优先|景观优先|平坦优先|最短|看风景|风景好|平坦|平路|少爬坡|少走坡|"
+    r"风景优先|景观优先|绿意优先|绿量|绿化|植被|绿荫|平坦优先|最短|看风景|风景好|平坦|平路|少爬坡|少走坡|"
     r"不想爬坡|避坡|省力|赶时间|赶课|不绕路"
 )
 _PLACE_UNSCOPED_SLOPE = re.compile(r"少爬坡|少走坡|不想爬坡|避坡|避开陡坡")
@@ -1336,7 +1349,7 @@ def _place_goal_clauses(query: str, saved: dict | None) -> list[str]:
 
 def _has_unhandled_place_goal_clause(clauses: list[str]) -> bool:
     unscoped = re.compile(
-        r"风景优先|景观优先|平坦优先|最短(?:路线|路径|路程)?|看风景|风景好|平坦|平路|"
+        r"风景优先|景观优先|绿意优先|绿量|绿化|植被|绿荫|平坦优先|最短(?:路线|路径|路程)?|看风景|风景好|平坦|平路|"
         r"少爬坡|少走坡|不想爬坡|避坡|省力|赶时间|赶课|不绕路"
     )
     constraint = re.compile(
@@ -1360,13 +1373,14 @@ def _explicit_global_place_strategy(query: str) -> str | None:
             continue
         match = re.fullmatch(
             r"(?:全程|整程|整个行程)(?:的)?(?:路线|路径|策略)?(?:改成|改为|换成|换为|"
-            r"采用|使用|选择|按|走)?(风景优先|景观优先|平坦优先|最短(?:路线|路径|路程)?)"
+            r"采用|使用|选择|按|走)?(风景优先|景观优先|绿意优先|平坦优先|最短(?:路线|路径|路程)?)"
             r"(?:路线|路径|策略)?(?:吧|就好|就行|即可)?", compact,
         )
         if not match:
             return None
         goal = match.group(1)
         goals.append("scenery" if goal in {"风景优先", "景观优先"}
+                     else "greenery" if goal == "绿意优先"
                      else "flat" if goal == "平坦优先" else "shortest")
     return goals[0] if len(goals) == 1 else None
 
@@ -1377,10 +1391,10 @@ def _has_stage_scoped_place_goal(text: str) -> bool:
         return False
     return bool(_PLACE_STAGE_SCOPE.search(text) or re.search(
         r"(?:先|然后|接着|随后|再|最后)[^，,。；;]{0,40}"
-        r"(?:风景优先|景观优先|平坦优先|最短|看风景|风景好|平坦|平路|少爬坡|少走坡|"
+        r"(?:风景优先|景观优先|绿意优先|绿量|绿化|植被|绿荫|平坦优先|最短|看风景|风景好|平坦|平路|少爬坡|少走坡|"
         r"不想爬坡|避坡|省力|赶时间|赶课|不绕路)", text,
     ) or re.search(
-        r"(?:风景优先|景观优先|平坦优先|最短|看风景|风景好|平坦|平路|少爬坡|少走坡|"
+        r"(?:风景优先|景观优先|绿意优先|绿量|绿化|植被|绿荫|平坦优先|最短|看风景|风景好|平坦|平路|少爬坡|少走坡|"
         r"不想爬坡|避坡|省力|赶时间|赶课|不绕路)[^，,。；;]{0,40}(?:然后|接着|随后|再|最后)", text,
     ))
 
@@ -1595,7 +1609,7 @@ def _verified_continuation_start(prefix: str, full_query: str, route: dict, coor
     if re.search(r"(?:不超过|不大于|最多|上限|以内).{0,12}\d|\d.{0,12}(?:以内|以下|上限)", full_query):
         raise ValueError("整程距离或时间上限需要重新确认")
     strategy = (state.get("strategy") or {}).get("name")
-    if strategy not in {"shortest", "recommended", "scenery", "flat"}:
+    if strategy not in {"shortest", "recommended", "scenery", "flat", "greenery"}:
         raise ValueError("首段路线策略无法可靠续接")
     return state, next_start, constraints, strategy
 
@@ -1776,7 +1790,7 @@ def _explicit_named_place_choice(query: str) -> str | None:
     text = text.rstrip("。！! ")
     clauses = [part.strip() for part in re.split(r"[，,；;]", text)]
     if len(clauses) > 1:
-        correction = r"(?:不走|避开|不要走|绕开)(?:楼梯|台阶|陡坡)|避坡|少爬坡|步行|走路|骑行|骑车|开车|驾车|(?:全程)?(?:风景优先|平坦优先|最短路线|最短路径)"
+        correction = r"(?:不走|避开|不要走|绕开)(?:楼梯|台阶|陡坡)|避坡|少爬坡|步行|走路|骑行|骑车|开车|驾车|(?:全程)?(?:风景优先|绿意优先|平坦优先|最短路线|最短路径)"
         if not all(re.fullmatch(correction, part) for part in clauses[1:]):
             return None
         text = clauses[0]
@@ -1791,7 +1805,7 @@ def _explicit_named_place_choice(query: str) -> str | None:
     generic = {"这个", "这个地点", "那个", "那个地点", "这里", "那里", "第一个", "第二个",
                "食堂", "餐厅", "快餐", "吃饭", "跑步", "运动", "操场", "运动场", "球场",
                "篮球场", "足球场", "羽毛球场", "图书馆", "自习室", "超市",
-               "风景优先", "平坦优先", "最短路线", "最短路径", "全程风景优先", "全程平坦优先",
+               "风景优先", "绿意优先", "平坦优先", "最短路线", "最短路径", "全程风景优先", "全程绿意优先", "全程平坦优先",
                "全程最短路线", "全程最短路径", "步行", "走路", "骑行", "骑车", "驾车", "开车",
                "不走台阶", "避开台阶", "不走楼梯", "避开陡坡"}
     return name if name and name not in generic else None
@@ -2299,11 +2313,14 @@ def run_agent(query: str, context: dict = None, history: list = None,
                 constraints.pop("slope", None)
             if constraints:
                 route_args["constraints"] = constraints
+            explicit_strategy = detect_strategy_hint(full_request)
+            if explicit_strategy == "greenery":
+                route_args["strategy"] = "greenery"
             if re.search(r"平坦优先|少爬坡|少走坡", full_request):
                 route_args["weights"] = {"distance": 0.2, "slope": 0.6, "scenery": 0.2}
             elif re.search(r"风景优先|景观优先|看风景|风景好", full_request):
                 route_args["weights"] = {"distance": 0.15, "slope": 0.15, "scenery": 0.7}
-            if re.search(r"最短|赶时间|赶课|不绕路", query):
+            if explicit_strategy == "greenery":
                 route_args.pop("weights", None)
             result, artifact = execute_tool("plan_route", route_args,
                                             {"query": active_request + " " + query, "uid": uid})
@@ -2914,7 +2931,7 @@ def run_agent(query: str, context: dict = None, history: list = None,
             final_strategy = first_strategy or (saved_request or {}).get("strategy") or detect_strategy_hint(
                 str((saved_request or {}).get("original_query") or ""),
             )
-            if final_strategy in {"shortest", "recommended", "scenery", "flat"}:
+            if final_strategy in {"shortest", "recommended", "scenery", "flat", "greenery"}:
                 final_args["strategy"] = final_strategy
             final_result, final_artifact = execute_tool(
                 "plan_route", final_args, {"query": next_query, "uid": uid},
@@ -3017,7 +3034,7 @@ def run_agent(query: str, context: dict = None, history: list = None,
         if pending.get("strategy") is None:
             route_strategy = ((route_response["route"].get("route_state") or {})
                               .get("strategy") or {}).get("name")
-            if route_strategy in {"shortest", "recommended", "scenery", "flat"}:
+            if route_strategy in {"shortest", "recommended", "scenery", "flat", "greenery"}:
                 pending["strategy"] = route_strategy
         pending["completed_legs"] = completed_legs
         from agents.result_maintenance import capture_dependencies
@@ -3614,6 +3631,9 @@ def run_agent(query: str, context: dict = None, history: list = None,
                     if request_constraints.get(key) is not None:
                         route_constraints[key] = request_constraints[key]
                 route_args["constraints"] = route_constraints
+            explicit_strategy = detect_strategy_hint(route_request)
+            if explicit_strategy == "greenery":
+                route_args["strategy"] = "greenery"
             if re.search(r"平坦优先|少爬坡|少走坡|避坡|不想爬坡", route_request):
                 route_args["weights"] = {"distance": 0.2, "slope": 0.6, "scenery": 0.2}
                 route_args.setdefault("constraints", {})["slope"] = "avoid"
@@ -3738,7 +3758,7 @@ def run_agent(query: str, context: dict = None, history: list = None,
         active_task_request = ""
     # A clarification answer is still part of the original route request.
     preference_query = active_task_request or query
-    if active_task_request and re.search(r"风景优先|景观优先|平坦优先|少爬坡|少走坡|赏樱|赏花", query):
+    if active_task_request and re.search(r"风景优先|景观优先|绿意优先|绿量|绿化|植被|绿荫|平坦优先|少爬坡|少走坡|赏樱|赏花", query):
         preference_query = query
     allow_preferences = route_preference_requested(preference_query, context, history)
     if active_task_request and re.search(r"最短|赶时间|赶课|快一点|快点|尽快|直接到|不绕路|别绕路", query):

@@ -7,6 +7,7 @@ OSMnx 路网加载与缓存模块
 
 import json
 import logging
+import math
 import os
 import ast
 from typing import Optional, Tuple
@@ -17,6 +18,7 @@ logger = logging.getLogger(__name__)
 
 _G: Optional[nx.MultiDiGraph] = None
 _annotation_coverage_rate: Optional[float] = None
+_environment_coverage_rate: Optional[float] = None
 
 
 def _cache_path() -> str:
@@ -65,7 +67,7 @@ def load_or_download_network(bbox: Optional[dict] = None) -> nx.MultiDiGraph:
     if _G is not None:
         return _G
 
-    global _annotation_coverage_rate
+    global _annotation_coverage_rate, _environment_coverage_rate
 
     cache = _cache_path()
     bbox = bbox or _bbox()
@@ -92,16 +94,13 @@ def load_or_download_network(bbox: Optional[dict] = None) -> nx.MultiDiGraph:
             logger.warning("路网缓存失败（不影响运行）: %s", e)
 
     ann_path = _annotations_path()
+    environment_path = _environment_attributes_path()
     expected_network_version = None
-    if os.path.exists(ann_path):
+    if os.path.exists(ann_path) or os.path.exists(environment_path):
         try:
-            with open(ann_path, "r", encoding="utf-8") as f:
-                snapshot_version = json.load(f).get("network_version")
-            if snapshot_version:
-                from scripts.network.build_edge_attribute_master import graph_fingerprint
-                expected_network_version = graph_fingerprint(_G)
+            from scripts.network.build_edge_attribute_master import graph_fingerprint
+            expected_network_version = graph_fingerprint(_G)
         except Exception:
-            # _merge_annotations reports malformed snapshots through the normal path below.
             expected_network_version = None
 
     _mark_osm_provenance(_G)
@@ -121,6 +120,23 @@ def load_or_download_network(bbox: Optional[dict] = None) -> nx.MultiDiGraph:
     else:
         _annotation_coverage_rate = 0.0
         logger.info("未找到路段标注文件: %s (覆盖率=0.0)", ann_path)
+
+    if os.path.exists(environment_path):
+        try:
+            _environment_coverage_rate = _merge_environment_attributes(
+                _G, environment_path,
+                expected_network_version=expected_network_version,
+            )
+            logger.info(
+                "路侧环境属性 merge 完成: greenery_coverage=%.3f (%s)",
+                _environment_coverage_rate, environment_path,
+            )
+        except Exception as e:
+            logger.warning("路侧环境属性 merge 失败（绿量偏好将降级）: %s", e)
+            _environment_coverage_rate = 0.0
+    else:
+        _environment_coverage_rate = 0.0
+        logger.info("未找到路侧环境属性文件: %s (绿量覆盖率=0.0)", environment_path)
 
     # 人工路网覆盖（穿楼边封禁/软惩罚等），在标注之后叠加
     ov_path = _overrides_path()
@@ -519,6 +535,82 @@ def get_annotation_coverage_rate() -> float:
     if _annotation_coverage_rate is None:
         return 0.0
     return float(_annotation_coverage_rate)
+
+
+def get_environment_coverage_rate() -> float:
+    """Return the share of directed edges with a valid Sentinel-2 NDVI level."""
+    if _environment_coverage_rate is None:
+        return 0.0
+    return float(_environment_coverage_rate)
+
+
+def _environment_attributes_path() -> str:
+    try:
+        from config import EDGE_ENVIRONMENT_ATTRIBUTES_PATH
+        return EDGE_ENVIRONMENT_ATTRIBUTES_PATH
+    except ImportError:
+        return os.path.join(
+            os.path.dirname(__file__), "..", "data",
+            "edge_environment_attributes_20261119.json",
+        )
+
+
+def _merge_environment_attributes(
+    G: nx.MultiDiGraph,
+    attributes_path: str,
+    expected_network_version: Optional[str] = None,
+) -> float:
+    """Merge NDVI-derived greenery by exact directed ``(u, v, key)`` only."""
+    with open(attributes_path, "r", encoding="utf-8") as f:
+        payload = json.load(f)
+    if payload.get("schema_version") != 1:
+        raise ValueError("unsupported environment attribute schema_version")
+    snapshot_version = payload.get("network_version")
+    if not isinstance(snapshot_version, str) or not snapshot_version:
+        raise ValueError("environment attributes require a network_version")
+    if expected_network_version is None:
+        from scripts.network.build_edge_attribute_master import graph_fingerprint
+        expected_network_version = graph_fingerprint(G)
+    if snapshot_version != expected_network_version:
+        raise ValueError("environment network_version does not match the current graph")
+
+    records = payload.get("records")
+    if not isinstance(records, list):
+        raise ValueError("environment records must be a list")
+    edge_lookup = {
+        (str(u), str(v), int(k)): (u, v, k)
+        for u, v, k in G.edges(keys=True)
+    }
+    prepared = []
+    seen = set()
+    for record in records:
+        if not isinstance(record, dict):
+            raise ValueError("environment record must be an object")
+        edge_id = _parse_edge_id(record.get("edge_id"))
+        if edge_id is None or edge_id not in edge_lookup:
+            raise ValueError("environment record has an unknown directed edge_id")
+        if edge_id in seen:
+            raise ValueError("environment records contain duplicate edge_id")
+        seen.add(edge_id)
+        ndvi = record.get("greenery_ndvi")
+        level = record.get("greenery_level")
+        if ndvi is not None:
+            try:
+                ndvi = float(ndvi)
+            except (TypeError, ValueError):
+                raise ValueError("greenery_ndvi must be numeric or null") from None
+            if not math.isfinite(ndvi) or not -1.0 <= ndvi <= 1.0:
+                raise ValueError("greenery_ndvi must be finite and within [-1, 1]")
+        if level is not None:
+            if isinstance(level, bool) or not isinstance(level, int) or not 1 <= level <= 5:
+                raise ValueError("greenery_level must be an integer from 1 to 5 or null")
+        prepared.append((edge_lookup[edge_id], ndvi, level))
+
+    for (u, v, key), ndvi, level in prepared:
+        G[u][v][key]["greenery_ndvi"] = ndvi
+        G[u][v][key]["greenery_level"] = level
+    covered = sum(level is not None for _edge, _ndvi, level in prepared)
+    return covered / G.number_of_edges() if G.number_of_edges() else 0.0
 
 
 def _overrides_path() -> str:
