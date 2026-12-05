@@ -44,6 +44,7 @@ from spatial.routing import (
 from spatial.routing_index import get_routing_index
 from spatial.coord_transform import gcj02_to_wgs84, wgs84_to_gcj02
 from spatial import amap_poi
+from spatial import temporal_routing
 from spatial.amap_poi import navigation_wgs
 from spatial.road_conditions import (
     list_conditions, CONDITION_LABELS, apply_conditions_to_graph,
@@ -321,13 +322,21 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "plan_route",
-            "description": "规划起点到终点的路径（多因素优化：距离/坡度/人工景观/NDVI 路侧绿量）。绿意偏好与人工景观评分分开计算；绿量数据缺失时必须说明无法核验。起点终点都明确时调用。若用户意图存在会改变路线的合理歧义，可用 decision_scenarios 对 2–4 种解释反事实规划；只有各情景得到相同路线才提交，否则询问用户。只适用于单段路线，用户明确约束不得放宽。",
+            "description": "规划起点到终点的单段路线。已核实的定时道路事件按计划经过每条路段的估算时刻核验；道路传闻可先用 scene_query_keyword 查线索，未核实信息不会直接封路。用户意图或候选出发时刻存在会改变路线的合理歧义时，可用 decision_scenarios 做 2–4 种反事实规划，只有各情景得到相同路线才提交，否则询问用户。明确的用户约束不得放宽。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "start": _ENDPOINT_SCHEMA,
                     "end": _ENDPOINT_SCHEMA,
                     **_PREFERENCE_SCHEMA,
+                    "departure_time": {
+                        "type": "string",
+                        "description": "可选当前或未来的计划出发时刻，必须是带时区的 ISO 8601 时间（如 2026-12-05T08:30:00+08:00）；用于逐路段匹配已核实的定时管制，不支持回溯规划。",
+                    },
+                    "scene_query_keyword": {
+                        "type": "string", "minLength": 1, "maxLength": 120,
+                        "description": "可选道路现场疑问的道路名或地点关键词。填写后服务端先查登记线索；无记录时提示 Agent 对近期问题查一次公开来源。pending/reviewing 只作未核实信息，不改变路线通行状态。",
+                    },
                     "decision_question": {
                         "type": "string", "maxLength": 240,
                         "description": "仅在用户表述存在会影响路线选择的真实歧义时填写；写出区分不同理解的简短问题。",
@@ -348,6 +357,10 @@ TOOL_SCHEMAS = [
                                         "mode": {"type": "string", "enum": ["walk", "bike", "drive"]},
                                         "strategy": {"type": "string", "enum": ["shortest", "recommended", "scenery", "flat", "greenery"]},
                                         "constraints": _PREFERENCE_SCHEMA["constraints"],
+                                        "departure_time": {
+                                            "type": "string",
+                                            "description": "用于反事实路线核验的候选出发时刻，必须包含时区。",
+                                        },
                                     },
                                     "additionalProperties": False,
                                 },
@@ -2326,7 +2339,8 @@ def _plan_common(args, ctx):
     return G, G_mode, mode, (snap["live"] if snap else None)
 
 
-def _prepare_route_context(ctx, *, route_modes=None):
+def _prepare_route_context(ctx, *, route_modes=None, include_event_history=False,
+                           load_current_weather=True):
     """Freeze graph, active events and weather once for a complete spatial run."""
     context = dict(ctx) if isinstance(ctx, dict) else {}
     graph = context.get("_route_graph_snapshot")
@@ -2335,12 +2349,42 @@ def _prepare_route_context(ctx, *, route_modes=None):
     if graph is None:
         return None, {"error": "network_unavailable", "message": "校园路网暂时不可用。"}
     context["_route_graph_snapshot"] = graph
+    context.setdefault("_route_plan_now_epoch", time.time())
     if "_route_conditions_snapshot" not in context:
         try:
             context["_route_conditions_snapshot"] = list_conditions(strict=True)
         except Exception:
             logger.exception("读取路况快照失败，拒绝使用可能过期或漏封路的路线数据")
             return None, {"error": "road_conditions_unavailable", "message": "当前路况暂时无法确认，无法可靠规划路线。"}
+    if include_event_history and "_route_event_history_snapshot" not in context:
+        try:
+            history = list_conditions(include_inactive=True, strict=True)
+            history = [
+                condition for condition in history
+                if not (isinstance(condition, dict) and condition.get("revoked_at"))
+            ]
+            by_id = {condition.get("id"): condition for condition in history
+                     if isinstance(condition, dict) and condition.get("id") is not None}
+            anonymous = [condition for condition in history
+                         if not isinstance(condition, dict) or condition.get("id") is None]
+            for condition in context.get("_route_conditions_snapshot") or []:
+                if not isinstance(condition, dict) or condition.get("revoked_at"):
+                    continue
+                source = condition.get("source") if isinstance(condition.get("source"), dict) else {}
+                if source.get("kind") == "amap_live_traffic":
+                    continue
+                identifier = condition.get("id")
+                if identifier is None:
+                    anonymous.append(condition)
+                else:
+                    by_id[identifier] = condition
+            context["_route_event_history_snapshot"] = [*by_id.values(), *anonymous]
+        except Exception:
+            logger.exception("读取定时路况事件快照失败，拒绝忽略可能影响出发时刻的管制")
+            return None, {
+                "error": "road_conditions_unavailable",
+                "message": "定时路况事件暂时无法确认，本次不能安全核对计划出发时刻。",
+            }
     modes = set()
     if isinstance(route_modes, str):
         modes.add(route_modes)
@@ -2407,7 +2451,11 @@ def _prepare_route_context(ctx, *, route_modes=None):
                 ctx["_route_live_traffic_summary"] = context["_route_live_traffic_summary"]
                 ctx["_route_live_traffic_loaded"] = True
                 ctx["_route_live_traffic_checked_at"] = context["_route_live_traffic_checked_at"]
-    if "_route_weather_snapshot" not in context:
+    if not load_current_weather:
+        context["_route_weather_snapshot"] = {"live": None}
+        if isinstance(ctx, dict):
+            ctx["_route_weather_snapshot"] = context["_route_weather_snapshot"]
+    elif "_route_weather_snapshot" not in context:
         try:
             context["_route_weather_snapshot"] = _weather_snapshot()
         except Exception:
@@ -2415,6 +2463,19 @@ def _prepare_route_context(ctx, *, route_modes=None):
             context["_route_weather_snapshot"] = None
         if isinstance(ctx, dict):
             ctx["_route_weather_snapshot"] = context["_route_weather_snapshot"]
+    if include_event_history:
+        historical = context.get("_route_event_history_snapshot") or []
+        provider_snapshot = [
+            condition for condition in context.get("_route_conditions_snapshot") or []
+            if isinstance(condition, dict)
+            and isinstance(condition.get("source"), dict)
+            and condition["source"].get("kind") == "amap_live_traffic"
+        ]
+        context["_route_condition_version_snapshot"] = [*historical, *provider_snapshot]
+        if isinstance(ctx, dict):
+            ctx["_route_event_history_snapshot"] = context["_route_event_history_snapshot"]
+            ctx["_route_condition_version_snapshot"] = context["_route_condition_version_snapshot"]
+            ctx["_route_plan_now_epoch"] = context["_route_plan_now_epoch"]
     return context, None
 
 
@@ -2784,6 +2845,108 @@ def _unverified_transfer_gap_m(graph, first_end_node, second_start_node):
         return float("inf")
 
 
+def _query_scene_evidence(args: dict, ctx: dict | None):
+    keyword = args.get("scene_query_keyword") if isinstance(args, dict) else None
+    if keyword is None:
+        return None, None
+    if not isinstance(keyword, str) or not keyword.strip() or len(keyword.strip()) > 120:
+        return {"error": "invalid_scene_query_keyword",
+                "message": "道路线索查询需要 1 到 120 个字的明确道路或地点关键词。"}, None
+    keyword = keyword.strip()
+    context = ctx if isinstance(ctx, dict) else {}
+    cached = context.get("_route_scene_evidence_query")
+    if isinstance(cached, dict) and cached.get("keyword") == keyword:
+        return None, cached
+    result, _ = _tool_query_road_clues({"keyword": keyword, "limit": 20}, ctx)
+    if not isinstance(result, dict) or result.get("error"):
+        return (result if isinstance(result, dict) else {
+            "error": "road_clues_unavailable",
+            "message": "道路线索暂时无法确认。",
+        }), None
+    clues = result.get("clues") or []
+    adopted = [clue for clue in clues if clue.get("status") == "adopted"]
+    pending = [clue for clue in clues if clue.get("status") in {"pending", "reviewing"}]
+    evidence = {
+        "keyword": keyword,
+        "status": ("adopted_evidence_found" if adopted else
+                   "unverified_clues_found" if pending else "no_matching_clues"),
+        "clues": clues,
+        "adopted_clue_count": len(adopted),
+        "unverified_clue_count": len(pending),
+        "query_message": result.get("message", ""),
+        "route_effect": "仅已采纳且在计划经过时刻有效的事件会影响路线；待复核线索不改变通行状态。",
+    }
+    if isinstance(ctx, dict):
+        ctx["_route_scene_evidence_query"] = evidence
+    return None, evidence
+
+
+def _scene_evidence_clarification(evidence: dict):
+    if evidence.get("unverified_clue_count"):
+        question = (
+            f"“{evidence['keyword']}”目前只有待核实线索，不能按已封路处理。"
+            "要先按已核实路况规划，还是等道路情况核实后再规划？"
+        )
+        options = ["先按已核实路况规划", "等核实后再规划"]
+        basis = "unverified_scene_evidence"
+    elif evidence.get("status") == "no_matching_clues":
+        keyword = evidence["keyword"]
+        if evidence.get("public_collection_attempted"):
+            question = (
+                f"本地线索和一次公开来源检索都没有找到“{keyword}”的已核实记录。"
+                "要先按当前已核实路况规划，还是等补充可靠信息后再规划？"
+            )
+            options = ["先按已核实路况规划", "等补充可靠信息后再规划"]
+            basis = "public_scene_evidence_unavailable"
+        else:
+            return ({
+                "decision_status": "evidence_query_needed",
+                "message": (
+                    f"本地线索库没有找到“{keyword}”的记录。"
+                    "如果这是近期道路变化，可先查一次公开来源；仍无可靠结果再向用户澄清。"
+                ),
+                "scene_evidence_query": evidence,
+                "next_action": {
+                    "tool": "collect_road_clues",
+                    "arguments": {"source": "web", "query": keyword, "place": keyword},
+                },
+                "decision_policy": {
+                    "method": "query_before_clarification",
+                    "decision_basis": "no_local_scene_evidence",
+                },
+            }, None)
+    else:
+        question = (
+            f"目前没有查到“{evidence['keyword']}”的已采纳或待核实线索。"
+            "要先按当前已核实路况规划，还是先补充道路信息？"
+        )
+        options = ["按当前已核实路况规划", "补充道路信息后再规划"]
+        basis = "scene_evidence_unavailable"
+    return ({
+        "decision_status": "clarification_needed",
+        "message": question,
+        "scene_evidence_query": evidence,
+        "decision_policy": {"method": "query_before_clarification", "decision_basis": basis},
+    }, {"clarify": {
+        "question": question, "options": options,
+        "slot": "road_scene_evidence", "decision_basis": basis,
+    }})
+
+
+def _scene_collection_attempted(ctx: dict | None, keyword: str) -> bool:
+    if not isinstance(ctx, dict):
+        return False
+    key = _normalize_clue_place(keyword)
+    attempts = ctx.get("_route_scene_collection_attempts") or []
+    return bool(key and key in attempts)
+
+
+def _compute_route_with_condition_snapshot(compute_fn, context: dict, kwargs: dict):
+    """Keep the last attempted temporal snapshot available on fail-closed paths."""
+    context["_route_conditions_snapshot"] = kwargs.get("road_conditions") or []
+    return compute_fn(**kwargs)
+
+
 def _tool_plan_route_scenarios(args: dict, ctx: dict | None):
     """Counterfactually plan plausible readings, then commit only an invariant route."""
     try:
@@ -2791,10 +2954,61 @@ def _tool_plan_route_scenarios(args: dict, ctx: dict | None):
     except counterfactual_planner.ScenarioInputError as exc:
         return {"error": exc.code, "message": str(exc)}, None
 
+    scene_error, scene_evidence = _query_scene_evidence(args, ctx)
+    if scene_error:
+        return scene_error, None
+    if scene_evidence and (scene_evidence.get("status") != "adopted_evidence_found"
+                          or scene_evidence.get("unverified_clue_count")):
+        scene_evidence["public_collection_attempted"] = _scene_collection_attempted(
+            ctx, scene_evidence["keyword"],
+        )
+        return _scene_evidence_clarification(scene_evidence)
+
     scenario_modes = {scenario.get("mode", "walk") for _label, scenario in prepared}
-    context, snapshot_error = _prepare_route_context(ctx, route_modes=scenario_modes)
+    planning_now = ((ctx or {}).get("_route_plan_now_epoch")
+                    if isinstance(ctx, dict) else None) or time.time()
+    try:
+        scenario_departures = [temporal_routing.parse_departure_time(
+            scenario.get("departure_time"), now=planning_now,
+        ) for _label, scenario in prepared]
+    except ValueError as exc:
+        return {"error": "invalid_departure_time", "message": str(exc)}, None
+    if any(epoch < planning_now - 60 for epoch in scenario_departures):
+        return {
+            "error": "past_departure_not_supported",
+            "message": "当前路网和天气/交通快照不支持回溯规划过去时刻的路线。",
+        }, None
+    future_departure = any(epoch > planning_now + 60 for epoch in scenario_departures)
+    if isinstance(ctx, dict):
+        ctx["_route_plan_now_epoch"] = planning_now
+    context, snapshot_error = _prepare_route_context(
+        ctx, route_modes=None if future_departure else scenario_modes,
+        include_event_history=True,
+        load_current_weather=not future_departure,
+    )
     if snapshot_error:
         return snapshot_error, None
+    if future_departure:
+        context["_route_conditions_snapshot"] = [
+            condition for condition in context["_route_conditions_snapshot"]
+            if not (isinstance(condition, dict)
+                    and isinstance(condition.get("source"), dict)
+                    and condition["source"].get("kind") == "amap_live_traffic")
+        ]
+        context["_route_weather_snapshot"] = {"live": None}
+        context["_route_live_traffic_loaded"] = True
+        context.pop("_route_live_traffic_summary", None)
+        context["_route_condition_version_snapshot"] = list(
+            context.get("_route_event_history_snapshot") or []
+        )
+        if "drive" in scenario_modes:
+            context["_route_live_traffic_summary"] = {
+                "status": "not_applied_future_departure",
+                "source_label": "高德实时交通态势",
+                "coverage_note": "当前交通态势不是未来预测，未用于未来出发路线。",
+            }
+    if scene_evidence:
+        context["_route_scene_evidence_query"] = scene_evidence
 
     evaluated = []
     for label, scenario_args in prepared:
@@ -2809,18 +3023,77 @@ def _tool_plan_route_scenarios(args: dict, ctx: dict | None):
                     "message": "有一种路线解释未能完成核验，本轮没有提交路线。"}, None
         evaluated.append({"label": label, "result": result,
                           "route": route if isinstance(route, dict) else None})
-    return counterfactual_planner.decide_route(question, evaluated)
+    result, artifact = counterfactual_planner.decide_route(question, evaluated)
+    if scene_evidence and isinstance(result, dict):
+        result["scene_evidence_query"] = scene_evidence
+    return result, artifact
 
 
 def _tool_plan_route(args, ctx):
     if isinstance(args, dict) and args.get("decision_scenarios") is not None:
         return _tool_plan_route_scenarios(args, ctx)
+    scene_error, scene_evidence = _query_scene_evidence(args, ctx)
+    if scene_error:
+        return scene_error, None
+    if scene_evidence and (scene_evidence.get("status") != "adopted_evidence_found"
+                          or scene_evidence.get("unverified_clue_count")):
+        scene_evidence["public_collection_attempted"] = _scene_collection_attempted(
+            ctx, scene_evidence["keyword"],
+        )
+        return _scene_evidence_clarification(scene_evidence)
+    planning_now = ((ctx or {}).get("_route_plan_now_epoch")
+                    if isinstance(ctx, dict) else None) or time.time()
+    try:
+        departure_epoch = temporal_routing.parse_departure_time(
+            args.get("departure_time"), now=planning_now,
+        )
+    except ValueError as exc:
+        return {"error": "invalid_departure_time", "message": str(exc)}, None
+    if departure_epoch < planning_now - 60:
+        return {
+            "error": "past_departure_not_supported",
+            "message": "当前路网和天气/交通快照不支持回溯规划过去时刻的路线。",
+        }, None
+    future_departure = departure_epoch > planning_now + 60
+    if isinstance(ctx, dict):
+        ctx["_route_plan_now_epoch"] = planning_now
     graph_started = time.perf_counter()
     context, snapshot_error = _prepare_route_context(
-        ctx, route_modes=args.get("mode") or "walk",
+        ctx,
+        route_modes=None if future_departure else args.get("mode") or "walk",
+        include_event_history=True,
+        load_current_weather=not future_departure,
     )
     if snapshot_error:
         return snapshot_error, None
+    if future_departure:
+        context["_route_conditions_snapshot"] = [
+            condition for condition in context["_route_conditions_snapshot"]
+            if not (isinstance(condition, dict)
+                    and isinstance(condition.get("source"), dict)
+                    and condition["source"].get("kind") == "amap_live_traffic")
+        ]
+        context["_route_weather_snapshot"] = {"live": None}
+        context["_route_live_traffic_loaded"] = True
+        context.pop("_route_live_traffic_summary", None)
+        context["_route_condition_version_snapshot"] = list(
+            context.get("_route_event_history_snapshot") or []
+        )
+        if args.get("mode", "walk") == "drive":
+            context["_route_live_traffic_summary"] = {
+                "status": "not_applied_future_departure",
+                "source_label": "高德实时交通态势",
+                "coverage_note": "当前交通态势不是未来预测，未用于未来出发路线。",
+            }
+        if isinstance(ctx, dict):
+            ctx["_route_conditions_snapshot"] = context["_route_conditions_snapshot"]
+            ctx["_route_weather_snapshot"] = context["_route_weather_snapshot"]
+            ctx["_route_live_traffic_loaded"] = True
+            ctx["_route_condition_version_snapshot"] = context["_route_condition_version_snapshot"]
+            if context.get("_route_live_traffic_summary"):
+                ctx["_route_live_traffic_summary"] = context["_route_live_traffic_summary"]
+            else:
+                ctx.pop("_route_live_traffic_summary", None)
     G, G_mode, mode, weather_info = _plan_common(args, context)
     common_graph_ms = (time.perf_counter() - graph_started) * 1000
     poi_started = time.perf_counter()
@@ -2837,10 +3110,17 @@ def _tool_plan_route(args, ctx):
     poi_resolution_ms = (time.perf_counter() - poi_started) * 1000
     decision = _strategy_for_args(args, ctx, end_poi=end_poi)
 
+    temporal_events = [
+        event for event in context.get("_route_event_history_snapshot") or []
+        if temporal_routing.is_time_window_event(event)
+        and not event.get("revoked_at")
+        and (not event.get("end_time")
+             or float(event.get("end_time") or 0) > departure_epoch)
+    ]
     reuse_assessment = None
     reuse_state = context.get("_reuse_route_state")
     expected_reuse_state = context.get("_reuse_expected_state")
-    if isinstance(reuse_state, dict):
+    if isinstance(reuse_state, dict) and not temporal_events:
         call_matches_state = (
             reuse_state.get("route_kind") == "direct"
             and reuse_state.get("start") == args.get("start")
@@ -2863,21 +3143,45 @@ def _tool_plan_route(args, ctx):
             }
         )
 
+    base_conditions = [
+        condition for condition in context["_route_conditions_snapshot"]
+        if not temporal_routing.is_time_window_event(condition)
+    ]
+    route_kwargs = {
+        "G": G, "start_node": start_node, "end_node": end_node,
+        "constraints": args.get("constraints") or {},
+        "weights": decision.weights, "mode": mode, "weather_info": weather_info,
+        "strategy_name": decision.name, "detour_cap": decision.detour_cap,
+        "include_pareto_frontier": args.get("include_pareto_frontier") is True,
+        "frontier_detour_cap": args.get("frontier_detour_cap"),
+        "use_pareto_decision": args.get("_skip_pareto") is not True,
+        "reuse_exact_shortest_edges": (
+            reuse_assessment.get("edge_ids")
+            if reuse_assessment and reuse_assessment.get("reuse_path") else None
+        ),
+    }
     try:
-        result = compute_route(
-            G=G, start_node=start_node, end_node=end_node,
-            constraints=args.get("constraints") or {},
-            weights=decision.weights, mode=mode, weather_info=weather_info,
-            strategy_name=decision.name, detour_cap=decision.detour_cap,
-            include_pareto_frontier=(args.get("include_pareto_frontier") is True),
-            frontier_detour_cap=args.get("frontier_detour_cap"),
-            use_pareto_decision=(args.get("_skip_pareto") is not True),
-            road_conditions=context["_route_conditions_snapshot"],
-            reuse_exact_shortest_edges=(
-                reuse_assessment.get("edge_ids")
-                if reuse_assessment and reuse_assessment.get("reuse_path") else None
-            ),
+        result, effective_conditions, temporal_policy = (
+            temporal_routing.compute_route_with_temporal_conditions(
+                lambda **kwargs: _compute_route_with_condition_snapshot(
+                    compute_route, context, kwargs,
+                ),
+                graph=G, mode=mode, departure_epoch=departure_epoch,
+                base_conditions=base_conditions,
+                scheduled_conditions=context.get("_route_event_history_snapshot") or [],
+                weather_info=weather_info, route_kwargs=route_kwargs,
+            )
         )
+        context["_route_conditions_snapshot"] = effective_conditions
+        temporal_policy["road_event_snapshot_version"] = current_road_condition_version(
+            context.get("_route_condition_version_snapshot") or effective_conditions
+        )
+        context["_route_temporal_policy"] = temporal_policy
+        context["_route_temporal_active"] = bool(
+            temporal_policy.get("applied_edge_event_count")
+        )
+    except temporal_routing.TemporalRouteError as e:
+        return {"error": "temporal_route_unresolved", "message": str(e)}, None
     except BudgetSearchIncomplete as e:
         return {"error": "route_search_incomplete", "message": str(e)}, None
     except RouteNoPathError as e:
@@ -2924,6 +3228,8 @@ def _tool_plan_route(args, ctx):
     payload["timings_ms"]["poi_resolution"] = round(poi_resolution_ms, 3)
     payload["timings_ms"] = normalize_timings(payload["timings_ms"])
     payload["strategy"] = decision.as_dict()
+    if scene_evidence:
+        payload["scene_evidence_query"] = scene_evidence
     payload["endpoint_access"] = {
         "start": _endpoint_access_evidence(args.get("start"), start_node, G_mode, mode),
         "end": _endpoint_access_evidence(args.get("end"), end_node, G_mode, mode),
@@ -2942,6 +3248,25 @@ def _tool_plan_route(args, ctx):
         G_mode, context["_route_conditions_snapshot"], mode, payload["recommended_edge_ids"],
         include_overview=True,
     )
+    departure_conditions = temporal_routing.conditions_active_at(
+        context.get("_route_event_history_snapshot") or [], departure_epoch,
+    )
+    departure_conditions.extend(
+        condition for condition in base_conditions
+        if isinstance(condition, dict)
+        and isinstance(condition.get("source"), dict)
+        and condition["source"].get("kind") == "amap_live_traffic"
+    )
+    departure_overview, _ = active_condition_overview(
+        G_mode, departure_conditions, mode,
+    )
+    overview_by_id = {
+        str(item.get("id")): item
+        for item in [*departure_overview, *payload["road_condition_overview"]]
+        if item.get("id") is not None
+    }
+    payload["road_condition_overview"] = list(overview_by_id.values())
+    temporal_policy["event_overview_scope"] = "计划出发时有效事件与实际路线时间窗约束的并集"
     _annotate_live_traffic_route_effects(payload)
     if reuse_assessment is not None:
         payload["execution_optimization"] = {
@@ -2955,17 +3280,19 @@ def _tool_plan_route(args, ctx):
             "reverified": True,
         }
     if isinstance(payload.get("route_state"), dict):
-        proof_identity = context.get("_route_proof_identity")
-        if reuse_assessment and reuse_assessment.get("reuse_path"):
-            proof_identity = reuse_assessment["proof_identity"]
-        elif isinstance(reuse_state, dict) and (reuse_state.get("reuse_certificate") or {}).get("task_id"):
-            # A rejected task handle must not silently become an unbound proof.
-            proof_identity = None
-        payload["route_state"] = route_reuse_module.issue_shortest_path_reuse_certificate(
-            payload["route_state"], payload, G,
-            context["_route_conditions_snapshot"], verified=True,
-            proof_identity=proof_identity,
-        )
+        if not context.get("_route_temporal_active"):
+            proof_identity = context.get("_route_proof_identity")
+            if reuse_assessment and reuse_assessment.get("reuse_path"):
+                proof_identity = reuse_assessment["proof_identity"]
+            elif isinstance(reuse_state, dict) and (reuse_state.get("reuse_certificate") or {}).get("task_id"):
+                # A rejected task handle must not silently become an unbound proof.
+                proof_identity = None
+            payload["route_state"] = route_reuse_module.issue_shortest_path_reuse_certificate(
+                payload["route_state"], payload, G,
+                context["_route_conditions_snapshot"], verified=True,
+                proof_identity=proof_identity,
+            )
+    payload["temporal_routing"] = temporal_policy
     return payload, {"route": payload}
 
 
@@ -4632,6 +4959,21 @@ def execute_tool(name: str, args: dict, ctx: dict = None) -> tuple:
         return {"error": "unknown_tool", "message": f"工具 {name} 不存在"}, None
     if not isinstance(args, dict):
         args = {}
+    if isinstance(ctx, dict):
+        if name == "collect_road_clues":
+            if str(args.get("source") or "web").strip() == "web":
+                query = args.get("query") or args.get("place") or args.get("url")
+                key = _normalize_clue_place(query)
+                attempts = ctx.get("_route_scene_collection_attempts")
+                if not isinstance(attempts, list):
+                    attempts = []
+                    ctx["_route_scene_collection_attempts"] = attempts
+                if key and key not in attempts:
+                    attempts.append(key)
+                    del attempts[:-20]
+            ctx.pop("_route_scene_evidence_query", None)
+        elif name == "report_field_clue":
+            ctx.pop("_route_scene_evidence_query", None)
     started = time.perf_counter()
     try:
         result, artifact = executor(args, ctx)

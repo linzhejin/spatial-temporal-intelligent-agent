@@ -219,7 +219,8 @@ def _validate_condition_record(condition: dict) -> None:
     if condition.get("type") not in CONDITION_EFFECTS:
         raise ValueError("路况事件类型无效")
     direction = condition.get("direction", "both")
-    if not isinstance(direction, str) or direction not in CONDITION_DIRECTIONS:
+    if (not isinstance(direction, str)
+            or (direction not in CONDITION_DIRECTIONS and direction != "route_exact")):
         raise ValueError("路况影响方向无效")
     if direction == "provider":
         source = condition.get("source") if isinstance(condition.get("source"), dict) else {}
@@ -239,12 +240,29 @@ def _validate_condition_record(condition: dict) -> None:
                 int(edge[2])
             except (TypeError, ValueError):
                 raise ValueError("实时交通快照的有向路段无效") from None
+    if direction == "route_exact":
+        source = condition.get("source") if isinstance(condition.get("source"), dict) else {}
+        edge_info = condition.get("edge") if isinstance(condition.get("edge"), dict) else {}
+        exact_edges = edge_info.get("exact_edges")
+        if source.get("kind") != "route_temporal_solver" or condition.get("_temporal_solver") is not True:
+            raise ValueError("精确时间窗路段只能由路线求解器临时生成")
+        if (not isinstance(exact_edges, list) or not exact_edges
+                or any(not isinstance(edge, (list, tuple)) or len(edge) != 3
+                       or any(isinstance(value, bool) for value in edge)
+                       for edge in exact_edges)):
+            raise ValueError("时间窗路段缺少精确有向边")
+        for edge in exact_edges:
+            try:
+                tuple(int(value) for value in edge)
+            except (TypeError, ValueError):
+                raise ValueError("时间窗精确有向边无效") from None
     if direction != "both":
         edge = condition.get("edge") or {}
         geometry = edge.get("geometry_gcj") if isinstance(edge, dict) else None
-        if (not isinstance(geometry, list) or len(geometry) < 2
-                or not all(isinstance(point, (list, tuple)) and len(point) >= 2
-                           and _valid_lon_lat(point[0], point[1]) for point in geometry)):
+        if (direction != "route_exact"
+                and (not isinstance(geometry, list) or len(geometry) < 2
+                     or not all(isinstance(point, (list, tuple)) and len(point) >= 2
+                                and _valid_lon_lat(point[0], point[1]) for point in geometry))):
             raise ValueError("单方向事件必须包含可核验的道路方向几何")
     if "blocked_modes" in condition:
         blocked_modes = condition.get("blocked_modes")
@@ -1444,6 +1462,26 @@ def _provider_directed_edges(G: nx.MultiDiGraph, condition: dict, *, strict: boo
     return resolved
 
 
+def _route_exact_edges(G: nx.MultiDiGraph, condition: dict, *, strict: bool) -> set:
+    """Resolve solver-generated, one-way exact edges without corridor expansion."""
+    edge_info = condition.get("edge") if isinstance(condition.get("edge"), dict) else {}
+    resolved = set()
+    for triple in edge_info.get("exact_edges") or []:
+        try:
+            edge = (int(triple[0]), int(triple[1]), int(triple[2]))
+        except (TypeError, ValueError, IndexError):
+            if strict:
+                raise RoadConditionBindingError("时间窗精确有向边无效") from None
+            continue
+        if G.has_edge(*edge):
+            resolved.add(edge)
+        elif strict:
+            raise RoadConditionBindingError("时间窗精确有向边已不在当前路网中")
+    if strict and not resolved:
+        raise RoadConditionBindingError("时间窗事件没有可用的精确有向边")
+    return resolved
+
+
 def resolve_condition_effects(
     G: nx.MultiDiGraph,
     conditions: Optional[list] = None,
@@ -1505,6 +1543,8 @@ def resolve_condition_effects(
             if directional:
                 if cond.get("direction") == "provider":
                     keys = _provider_directed_edges(G, cond, strict=strict)
+                elif cond.get("direction") == "route_exact":
+                    keys = _route_exact_edges(G, cond, strict=strict)
                 else:
                     keys = _directional_corridor_edges(G, edge_info or {}, cond.get("direction"))
             else:
@@ -1550,7 +1590,10 @@ def _condition_overview(details: list) -> list:
             "action": condition.get("action") or "closure",
             **({"direction": (
                 condition.get("traffic_direction") or "高德机动车方向"
-                if condition.get("direction") == "provider" else condition["direction"]
+                if condition.get("direction") == "provider"
+                else condition.get("original_direction", "both")
+                if condition.get("direction") == "route_exact"
+                else condition["direction"]
             )} if "direction" in condition else {}),
         })
     return overview
@@ -1590,6 +1633,8 @@ def route_condition_notices(G, conditions: list, mode: str, route_edges: list, *
             continue
         edge = condition.get("edge") if isinstance(condition.get("edge"), dict) else {}
         source = condition.get("source") if isinstance(condition.get("source"), dict) else {}
+        if source.get("kind") == "route_temporal_solver":
+            source = source.get("evidence_source") if isinstance(source.get("evidence_source"), dict) else {}
         description = condition.get("description")
         public = {
             "id": condition.get("id"),
@@ -1601,7 +1646,10 @@ def route_condition_notices(G, conditions: list, mode: str, route_edges: list, *
             "end_time": condition.get("end_time"),
             "observation_time": source.get("captured_at") or condition.get("created_at"),
             "cost_multiplier": condition.get("cost_multiplier") if condition["action"] == "slowdown" else None,
-            **({"direction": condition["direction"]} if "direction" in condition else {}),
+            **({"direction": (
+                condition.get("original_direction", "both")
+                if condition.get("direction") == "route_exact" else condition["direction"]
+            )} if "direction" in condition else {}),
         }
         if condition.get("direction") == "provider":
             public["direction"] = condition.get("traffic_direction") or "高德机动车方向"

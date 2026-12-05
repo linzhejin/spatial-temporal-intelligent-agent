@@ -10,7 +10,7 @@ from copy import deepcopy
 import json
 
 
-_SCENARIO_FIELDS = {"start", "end", "mode", "strategy", "constraints"}
+_SCENARIO_FIELDS = {"start", "end", "mode", "strategy", "constraints", "departure_time"}
 
 
 class ScenarioInputError(ValueError):
@@ -90,7 +90,7 @@ def prepare_scenarios(args: dict) -> tuple[str, list[tuple[str, dict]]]:
                 or not overrides or set(overrides) - _SCENARIO_FIELDS):
             raise ScenarioInputError(
                 "invalid_decision_scenarios",
-                "每种解释必须有不同名称，并且只修改起点、终点、方式、策略或约束。",
+                "每种解释必须有不同名称，并且只修改起点、终点、方式、策略、约束或出发时间。",
             )
         labels.add(label.strip())
         candidate = deepcopy(base_args)
@@ -113,7 +113,8 @@ def prepare_scenarios(args: dict) -> tuple[str, list[tuple[str, dict]]]:
                     raise ScenarioInputError(
                         "scenario_relaxes_confirmed_constraint", str(exc),
                     ) from None
-            elif field in {"mode", "strategy"} and field in base_args and base_args[field] != value:
+            elif (field in {"mode", "strategy", "departure_time"}
+                  and field in base_args and base_args[field] != value):
                 raise ScenarioInputError(
                     "scenario_changes_explicit_choice",
                     f"反事实方案不能替换已明确的 {field}。",

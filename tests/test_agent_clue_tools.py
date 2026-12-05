@@ -77,8 +77,8 @@ def _edge_payload():
             "edges": [[0, 1, 0]], "chain_length_m": 40.0}
 
 
-def test_registry_contains_seventeen_tools_and_skill_cards():
-    assert len(tools.TOOL_NAMES) == 17
+def test_registry_contains_eighteen_tools_and_skill_cards():
+    assert len(tools.TOOL_NAMES) == 18
     assert {"query_road_clues", "collect_road_clues", "report_field_clue"} <= tools.TOOL_NAMES
     assert {"query_road_clues", "collect_road_clues", "report_field_clue"} <= set(tools._EXECUTORS)
     assert tool_skills.validate_skill_coverage() == []
@@ -88,7 +88,7 @@ def test_registry_contains_seventeen_tools_and_skill_cards():
 
 def test_query_defaults_to_adopted_and_reviewing_without_raw_text():
     pending = road_clues.create_clue(_sample())
-    reviewing = _reviewing()
+    _reviewing()
     rejected = road_clues.create_clue(_sample(summary="已排除"))
     road_clues.update_clue(rejected["clue_id"], {
         "status": "rejected", "review_note": "现场不存在该情况。",

@@ -32,7 +32,7 @@ def _args(**scenario_overrides):
 def test_same_verified_route_across_hypotheses_is_committed(monkeypatch):
     snapshot = {"closed": []}
     graph = object()
-    monkeypatch.setattr(tools, "_prepare_route_context", lambda _ctx: ({
+    monkeypatch.setattr(tools, "_prepare_route_context", lambda _ctx, **_kwargs: ({
         "_route_graph_snapshot": graph,
         "_route_conditions_snapshot": snapshot,
         "_route_weather_snapshot": {"live": None},
@@ -58,7 +58,7 @@ def test_same_verified_route_across_hypotheses_is_committed(monkeypatch):
 
 
 def test_different_routes_request_clarification_without_committing(monkeypatch):
-    monkeypatch.setattr(tools, "_prepare_route_context", lambda _ctx: ({
+    monkeypatch.setattr(tools, "_prepare_route_context", lambda _ctx, **_kwargs: ({
         "_route_conditions_snapshot": [],
     }, None))
 
@@ -80,7 +80,7 @@ def test_different_routes_request_clarification_without_committing(monkeypatch):
 
 
 def test_feasibility_divergence_requests_clarification(monkeypatch):
-    monkeypatch.setattr(tools, "_prepare_route_context", lambda _ctx: ({}, None))
+    monkeypatch.setattr(tools, "_prepare_route_context", lambda _ctx, **_kwargs: ({}, None))
 
     def plan(args, _context):
         if args.get("strategy") == "flat":
@@ -100,7 +100,7 @@ def test_feasibility_divergence_requests_clarification(monkeypatch):
 
 
 def test_unverified_scenario_fails_closed_instead_of_committing_other_route(monkeypatch):
-    monkeypatch.setattr(tools, "_prepare_route_context", lambda _ctx: ({}, None))
+    monkeypatch.setattr(tools, "_prepare_route_context", lambda _ctx, **_kwargs: ({}, None))
 
     def plan(args, _context):
         if args.get("strategy") == "flat":
@@ -150,7 +150,7 @@ def test_scenario_cannot_replace_a_user_named_endpoint():
 
 
 def test_same_name_endpoint_scenarios_can_disambiguate_candidate_ids(monkeypatch):
-    monkeypatch.setattr(tools, "_prepare_route_context", lambda _ctx: ({}, None))
+    monkeypatch.setattr(tools, "_prepare_route_context", lambda _ctx, **_kwargs: ({}, None))
     seen_ids = []
 
     def plan(args, _context):

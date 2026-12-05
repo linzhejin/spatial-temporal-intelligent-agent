@@ -129,6 +129,15 @@ TOOL_SKILLS = {
         "do_not_use_when": "不得凭记忆回答天气；天气失败时静默跳过，不阻断路线规划",
         "confusable_with": ["list_road_conditions"],
     },
+    "get_live_traffic": {
+        "category": "环境",
+        "capability": "查询武汉大学校园及周边供应商实际返回的实时机动车交通态势",
+        "requires": "无必填参数；可选精确道路名与返回条数",
+        "produces": None,
+        "use_when": "用户询问当前机动车拥堵、路段速度或交通状态",
+        "do_not_use_when": "供应商未返回的路段状态未知；不把交通态势当成封路确认、未来预测或步行/骑行路况",
+        "confusable_with": ["list_road_conditions", "get_weather"],
+    },
     "list_road_conditions": {
         "category": "环境",
         "capability": "返回当前生效的封路/施工/积水/事故/活动管制（绑定具体路段）",

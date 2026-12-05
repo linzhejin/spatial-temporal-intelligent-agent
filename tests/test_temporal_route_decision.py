@@ -1,0 +1,373 @@
+from datetime import datetime, timedelta, timezone
+
+import networkx as nx
+import pytest
+
+from agents import tools
+from spatial import temporal_routing
+from spatial.road_conditions import add_condition, resolve_condition_effects
+
+
+def _condition(*, start, end, action=None, modes=None, factor=None):
+    event = {
+        "id": "scheduled-closure",
+        "type": "event",
+        "name": "scheduled road work",
+        "start_time": start,
+        "end_time": end,
+        "edge": {
+            "u": 1, "v": 2, "key": 0, "edges": [[1, 2, 0]],
+            "road_name": "East Road",
+        },
+        "direction": "both",
+    }
+    if action:
+        event.update({"action": action, "affected_modes": modes or ["walk"]})
+        if action == "slowdown":
+            event["cost_multiplier"] = factor
+    else:
+        event["blocked_modes"] = ["walk"]
+    return event
+
+
+def _graph():
+    graph = nx.MultiDiGraph()
+    graph.add_edge(1, 2, key=0, length=500, highway="footway", name="East Road")
+    graph.add_edge(1, 3, key=0, length=700, highway="footway", name="West Road")
+    graph.add_edge(3, 2, key=0, length=700, highway="footway", name="West Road")
+    return graph
+
+
+def test_departure_time_requires_timezone_and_accepts_rfc3339_offset():
+    departure = temporal_routing.parse_departure_time("2026-12-05T08:00:00+08:00")
+
+    assert departure == datetime(2026, 12, 5, 0, tzinfo=timezone.utc).timestamp()
+    with pytest.raises(ValueError, match="时区"):
+        temporal_routing.parse_departure_time("2026-12-05T08:00:00")
+
+
+def test_future_closure_is_applied_when_edge_arrival_overlaps_its_window():
+    graph = _graph()
+    graph.add_edge(2, 1, key=0, length=500, highway="footway", name="East Road")
+    departure = 1_000_000
+    # 500 m takes 6m40s at walking speed; the closure begins before edge exit.
+    event = _condition(start=departure + 300, end=departure + 900)
+
+    conditions = temporal_routing.conditions_for_route_paths(
+        graph, [event], mode="walk", departure_epoch=departure,
+        edge_paths=[[(1, 2, 0)]],
+    )
+
+    assert len(conditions) == 1
+    assert conditions[0]["direction"] == "route_exact"
+    assert conditions[0]["edge"]["exact_edges"] == [[1, 2, 0]]
+    assert conditions[0]["id"] == event["id"]
+    _, closed, _ = resolve_condition_effects(graph, conditions, "walk", strict=True)
+    assert closed == {(1, 2, 0)}
+
+
+def test_solver_exact_edge_condition_cannot_be_persisted_as_an_admin_event():
+    with pytest.raises(ValueError, match="路况影响方向无效"):
+        add_condition("event", "temporary route guard", {}, direction="route_exact")
+
+
+def test_expired_event_is_ignored_when_route_reaches_edge_after_end_time():
+    graph = _graph()
+    departure = 1_000_000
+    # First edge takes about 13m20s; this event is over before the second edge.
+    graph[1][3][0]["length"] = 1000
+    event = _condition(start=departure + 60, end=departure + 600)
+    event["edge"] = {"u": 3, "v": 2, "key": 0, "edges": [[3, 2, 0]],
+                     "road_name": "West Road"}
+
+    conditions = temporal_routing.conditions_for_route_paths(
+        graph, [event], mode="walk", departure_epoch=departure,
+        edge_paths=[[(1, 3, 0), (3, 2, 0)]],
+    )
+
+    assert conditions == []
+
+
+def test_far_future_event_is_not_bound_when_route_arrives_before_it():
+    graph = _graph()
+    departure = 1_000_000
+    event = _condition(start=departure + 24 * 3600, end=departure + 25 * 3600)
+    event["edge"] = {"u": 999, "v": 1000, "key": 0,
+                     "edges": [[999, 1000, 0]], "road_name": "Future Road"}
+
+    conditions = temporal_routing.conditions_for_route_paths(
+        graph, [event], mode="walk", departure_epoch=departure,
+        edge_paths=[[(1, 2, 0)]],
+    )
+
+    assert conditions == []
+
+
+def test_invalid_schedule_time_fails_closed():
+    graph = _graph()
+    event = _condition(start="not-a-time", end=1_000_900)
+
+    with pytest.raises(temporal_routing.TemporalRouteError, match="无效时间"):
+        temporal_routing.conditions_for_route_paths(
+            graph, [event], mode="walk", departure_epoch=1_000_000,
+            edge_paths=[[(1, 2, 0)]],
+        )
+
+
+def test_temporal_planner_replans_after_a_route_edge_conflict():
+    graph = _graph()
+    departure = 1_000_000
+    event = _condition(start=departure + 300, end=departure + 900)
+    calls = []
+
+    def plan(*, road_conditions, **_kwargs):
+        calls.append(road_conditions)
+        closed = any(c.get("direction") == "route_exact" for c in road_conditions)
+        if closed:
+            edges = [(1, 3, 0), (3, 2, 0)]
+        else:
+            edges = [(1, 2, 0)]
+        return {"recommended_edges": edges, "shortest_edges": edges}
+
+    result, conditions, policy = temporal_routing.compute_route_with_temporal_conditions(
+        plan, graph=graph, mode="walk", departure_epoch=departure,
+        base_conditions=[], scheduled_conditions=[event], route_kwargs={},
+    )
+
+    assert result["recommended_edges"] == [(1, 3, 0), (3, 2, 0)]
+    assert len(calls) == 2
+    assert conditions[0]["edge"]["exact_edges"] == [[1, 2, 0]]
+    assert policy["method"] == "edge_arrival_time_fixed_point"
+    assert policy["iterations"] == 2
+
+
+def test_plan_route_schema_exposes_departure_time_and_scenario_override():
+    from agents.dialogue import tool_schemas
+
+    route = next(item["function"] for item in tool_schemas()
+                 if item["function"]["name"] == "plan_route")
+    properties = route["parameters"]["properties"]
+
+    assert "departure_time" in properties
+    assert "scene_query_keyword" in properties
+    overrides = properties["decision_scenarios"]["items"]["properties"]["overrides"]["properties"]
+    assert "departure_time" in overrides
+
+
+def test_counterfactual_time_cannot_replace_explicit_departure_time():
+    args = {
+        "start": {"name": "A"}, "end": {"name": "B"},
+        "departure_time": "2026-12-05T08:00:00+08:00",
+        "decision_question": "何时出发？",
+        "decision_scenarios": [
+            {"label": "早些", "overrides": {"departure_time": "2026-12-05T07:30:00+08:00"}},
+            {"label": "按原时间", "overrides": {"strategy": "shortest"}},
+        ],
+    }
+
+    result, artifact = tools._tool_plan_route_scenarios(args, {})
+
+    assert result["error"] == "scenario_changes_explicit_choice"
+    assert artifact is None
+
+
+def test_past_departure_time_is_rejected_without_loading_snapshots(monkeypatch):
+    monkeypatch.setattr(
+        tools, "_prepare_route_context",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("historical route cannot use current snapshots")
+        ),
+    )
+    past = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+
+    result, artifact = tools._tool_plan_route({
+        "start": {"name": "A"}, "end": {"name": "B"},
+        "departure_time": past,
+    }, {})
+
+    assert result["error"] == "past_departure_not_supported"
+    assert artifact is None
+
+
+def test_past_counterfactual_departure_is_rejected_before_snapshot_load(monkeypatch):
+    monkeypatch.setattr(
+        tools, "_prepare_route_context",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("historical scenario cannot use current snapshots")
+        ),
+    )
+    past = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+
+    result, artifact = tools._tool_plan_route_scenarios({
+        "start": {"name": "A"}, "end": {"name": "B"},
+        "decision_question": "采用哪个时刻？",
+        "decision_scenarios": [
+            {"label": "过去", "overrides": {"departure_time": past}},
+            {"label": "现在", "overrides": {"strategy": "shortest"}},
+        ],
+    }, {})
+
+    assert result["error"] == "past_departure_not_supported"
+    assert artifact is None
+
+
+def test_different_candidate_departure_times_request_clarification(monkeypatch):
+    now = datetime.now(timezone.utc)
+    early = (now + timedelta(hours=1)).isoformat()
+    late = (now + timedelta(hours=2)).isoformat()
+    monkeypatch.setattr(tools, "_prepare_route_context", lambda _ctx, **_kwargs: ({
+        "_route_conditions_snapshot": [],
+        "_route_event_history_snapshot": [],
+        "_route_weather_snapshot": {"live": None},
+        "_route_condition_version_snapshot": [],
+    }, None))
+
+    def plan(args, _context):
+        edges = ([(1, 2, 0)] if args["departure_time"] == early
+                 else [(1, 3, 0), (3, 2, 0)])
+        route = {"mode": "walk", "recommended_edge_ids": edges,
+                 "route_state": {"start": {"name": "A"}, "end": {"name": "B"}}}
+        return route, {"route": route}
+
+    monkeypatch.setattr(tools, "_tool_plan_route", plan)
+    result, artifact = tools._tool_plan_route_scenarios({
+        "start": {"name": "A"}, "end": {"name": "B"},
+        "decision_question": "何时出发？",
+        "decision_scenarios": [
+            {"label": "稍早", "overrides": {"departure_time": early}},
+            {"label": "稍晚", "overrides": {"departure_time": late}},
+        ],
+    }, {})
+
+    assert result["decision_status"] == "clarification_needed"
+    assert artifact["clarify"]["decision_basis"] == "counterfactual_route_divergence"
+
+
+def test_unverified_scene_query_clarifies_before_planning(monkeypatch):
+    monkeypatch.setattr(tools, "_tool_query_road_clues", lambda *_args, **_kwargs: ({
+        "clues": [{"clue_id": "clue-1", "status": "pending", "verified": False}],
+        "count": 1,
+        "message": "found one clue",
+    }, None))
+    monkeypatch.setattr(
+        tools, "_prepare_route_context",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("route must wait")),
+    )
+
+    result, artifact = tools._tool_plan_route({
+        "start": {"name": "A"}, "end": {"name": "B"},
+        "scene_query_keyword": "East Road",
+    }, {})
+
+    assert result["decision_status"] == "clarification_needed"
+    assert result["scene_evidence_query"]["status"] == "unverified_clues_found"
+    assert artifact["clarify"]["slot"] == "road_scene_evidence"
+
+
+def test_no_matching_scene_evidence_queries_public_source_before_asking(monkeypatch):
+    monkeypatch.setattr(tools, "_tool_query_road_clues", lambda *_args, **_kwargs: ({
+        "clues": [], "count": 0, "message": "no matching clues",
+    }, None))
+
+    result, artifact = tools._tool_plan_route({
+        "start": {"name": "A"}, "end": {"name": "B"},
+        "scene_query_keyword": "East Road",
+    }, {})
+
+    assert result["decision_status"] == "evidence_query_needed"
+    assert result["scene_evidence_query"]["status"] == "no_matching_clues"
+    assert result["next_action"] == {
+        "tool": "collect_road_clues",
+        "arguments": {"source": "web", "query": "East Road", "place": "East Road"},
+    }
+    assert artifact is None
+
+
+def test_route_rechecks_scene_evidence_after_public_collection(monkeypatch):
+    context = {"_route_scene_evidence_query": {
+        "keyword": "East Road", "status": "no_matching_clues",
+        "clues": [], "adopted_clue_count": 0, "unverified_clue_count": 0,
+    }}
+    monkeypatch.setitem(tools._EXECUTORS, "collect_road_clues", lambda *_args: ({
+        "status": "ok", "count": 1,
+    }, None))
+    collection_result, _ = tools.execute_tool("collect_road_clues", {
+        "source": "web", "query": "East Road", "place": "East Road",
+    }, context)
+    assert collection_result["status"] == "ok"
+    assert "_route_scene_evidence_query" not in context
+
+    monkeypatch.setattr(tools, "_tool_query_road_clues", lambda *_args, **_kwargs: ({
+        "clues": [{"clue_id": "new-clue", "status": "pending", "verified": False}],
+        "count": 1, "message": "new pending clue",
+    }, None))
+    monkeypatch.setattr(
+        tools, "_prepare_route_context",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("route must wait")),
+    )
+
+    result, artifact = tools._tool_plan_route({
+        "start": {"name": "A"}, "end": {"name": "B"},
+        "scene_query_keyword": "East Road",
+    }, context)
+
+    assert result["decision_status"] == "clarification_needed"
+    assert result["scene_evidence_query"]["status"] == "unverified_clues_found"
+    assert artifact["clarify"]["slot"] == "road_scene_evidence"
+
+
+def test_empty_public_collection_is_asked_once_without_retry_action(monkeypatch):
+    context = {}
+    monkeypatch.setitem(tools._EXECUTORS, "collect_road_clues", lambda *_args: ({
+        "status": "ok", "count": 0,
+    }, None))
+    tools.execute_tool("collect_road_clues", {
+        "source": "web", "query": "East Road", "place": "East Road",
+    }, context)
+    monkeypatch.setattr(tools, "_tool_query_road_clues", lambda *_args, **_kwargs: ({
+        "clues": [], "count": 0, "message": "no matching clues",
+    }, None))
+
+    result, artifact = tools._tool_plan_route({
+        "start": {"name": "A"}, "end": {"name": "B"},
+        "scene_query_keyword": "East Road",
+    }, context)
+
+    assert result["decision_status"] == "clarification_needed"
+    assert result["scene_evidence_query"]["public_collection_attempted"] is True
+    assert "next_action" not in result
+    assert artifact["clarify"]["decision_basis"] == "public_scene_evidence_unavailable"
+
+
+def test_future_departure_does_not_request_current_traffic_or_weather(monkeypatch):
+    import time
+
+    captured = {}
+    graph = nx.MultiDiGraph()
+
+    def prepare(_ctx, **kwargs):
+        captured.update(kwargs)
+        return ({
+            "_route_graph_snapshot": graph,
+            "_route_conditions_snapshot": [],
+            "_route_event_history_snapshot": [],
+            "_route_weather_snapshot": {"live": {"weather": "雨"}},
+            "_route_plan_now_epoch": time.time(),
+        }, None)
+
+    monkeypatch.setattr(tools, "_prepare_route_context", prepare)
+    monkeypatch.setattr(tools, "_plan_common", lambda *_args: (graph, graph, "drive", None))
+    monkeypatch.setattr(tools, "_resolve_endpoint", lambda *_args: (None, None, {
+        "error": "endpoint_unresolved", "message": "missing endpoint",
+    }))
+    future = datetime.fromtimestamp(time.time() + 3600, tz=timezone.utc).isoformat()
+
+    result, artifact = tools._tool_plan_route({
+        "start": {"name": "A"}, "end": {"name": "B"},
+        "mode": "drive", "departure_time": future,
+    }, {})
+
+    assert captured["route_modes"] is None
+    assert captured["load_current_weather"] is False
+    assert result["error"] == "endpoint_unresolved"
+    assert artifact is None
