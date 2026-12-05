@@ -502,6 +502,25 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "get_live_traffic",
+            "description": "查询武汉大学校园及周边的高德实时机动车路况。用户询问当前拥堵/交通状态时必须调用；只返回供应商实际覆盖的路段，未返回不表示畅通。该数据不等于封路/施工确认，不用于步行或骑行路线。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "road_name": {
+                        "type": "string",
+                        "description": "可选道路名，按规范化后的精确道路名筛选，不做模糊猜测",
+                    },
+                    "limit": {
+                        "type": "integer", "minimum": 1, "maximum": 30, "default": 20,
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "list_road_conditions",
             "description": "查询当前生效的封路/施工/积水/事故/活动管制等路况事件（绑定具体路段，步行也会绕封路）。用户问'哪里在修路''哪段封了''能不能走'时必须调用。",
             "parameters": {"type": "object", "properties": {}},
@@ -2149,7 +2168,9 @@ def _tool_find_reachable_places(args, ctx):
 
 def _tool_compare_routes(args, ctx):
     """Compare fixed strategy routes and a verified exact Pareto frontier."""
-    context, snapshot_error = _prepare_route_context(ctx)
+    context, snapshot_error = _prepare_route_context(
+        ctx, route_modes=args.get("mode") or "walk",
+    )
     if snapshot_error:
         return snapshot_error, None
 
@@ -2305,7 +2326,7 @@ def _plan_common(args, ctx):
     return G, G_mode, mode, (snap["live"] if snap else None)
 
 
-def _prepare_route_context(ctx):
+def _prepare_route_context(ctx, *, route_modes=None):
     """Freeze graph, active events and weather once for a complete spatial run."""
     context = dict(ctx) if isinstance(ctx, dict) else {}
     graph = context.get("_route_graph_snapshot")
@@ -2320,6 +2341,72 @@ def _prepare_route_context(ctx):
         except Exception:
             logger.exception("读取路况快照失败，拒绝使用可能过期或漏封路的路线数据")
             return None, {"error": "road_conditions_unavailable", "message": "当前路况暂时无法确认，无法可靠规划路线。"}
+    modes = set()
+    if isinstance(route_modes, str):
+        modes.add(route_modes)
+    elif isinstance(route_modes, (list, tuple, set)):
+        modes.update(mode for mode in route_modes if isinstance(mode, str))
+    if "drive" in modes:
+        from spatial import live_traffic
+        import config
+
+        checked_at = context.get("_route_live_traffic_checked_at", 0)
+        try:
+            cache_ttl = max(15, int(config.AMAP_TRAFFIC_CACHE_TTL_SECONDS))
+        except (AttributeError, TypeError, ValueError):
+            cache_ttl = 60
+        if (context.get("_route_live_traffic_loaded")
+                and time.time() - float(checked_at or 0) < cache_ttl):
+            pass
+        else:
+            base_conditions = [
+                condition for condition in context["_route_conditions_snapshot"]
+                if not (isinstance(condition, dict)
+                        and isinstance(condition.get("source"), dict)
+                        and condition["source"].get("kind") == "amap_live_traffic")
+            ]
+            snapshot = live_traffic.fetch_live_traffic()
+            matched = {}
+            if snapshot.get("status") == "ok" and snapshot.get("freshness") == "fresh":
+                try:
+                    drive_graph = get_routing_index(graph).for_mode("drive").graph
+                    matched = live_traffic.match_traffic_roads(
+                        drive_graph, snapshot.get("roads") or [],
+                        fetched_at_epoch=snapshot.get("fetched_at_epoch"),
+                        freshness=snapshot.get("freshness"),
+                    )
+                    context["_route_conditions_snapshot"] = base_conditions + matched["conditions"]
+                    status = "ok"
+                except Exception as error:
+                    logger.warning("实时交通道路匹配失败 (%s)", type(error).__name__)
+                    context["_route_conditions_snapshot"] = base_conditions
+                    status = "mapping_unavailable"
+            else:
+                context["_route_conditions_snapshot"] = base_conditions
+                status = snapshot.get("status", "unavailable")
+            context["_route_live_traffic_summary"] = {
+                "status": status,
+                "source_label": live_traffic.SOURCE_LABEL,
+                "fetched_at": snapshot.get("fetched_at"),
+                "freshness": snapshot.get("freshness"),
+                "age_seconds": snapshot.get("age_seconds"),
+                "roads_count": int(snapshot.get("roads_count", 0) or 0),
+                "matched_road_count": int(matched.get("matched_road_count", 0) or 0),
+                "matched_edge_count": int(matched.get("matched_edge_count", 0) or 0),
+                "unmatched_road_count": int(matched.get("unmatched_road_count", 0) or 0),
+                "slowdown_segments_available": int(matched.get("conditions_count", 0) or 0),
+                "coverage_note": snapshot.get("coverage_note") or (
+                    "实时交通暂不可用，本次路线仅使用已核实道路事件。"
+                ),
+                **({"error_code": snapshot.get("error_code")} if snapshot.get("error_code") else {}),
+            }
+            context["_route_live_traffic_loaded"] = True
+            context["_route_live_traffic_checked_at"] = time.time()
+            if isinstance(ctx, dict):
+                ctx["_route_conditions_snapshot"] = context["_route_conditions_snapshot"]
+                ctx["_route_live_traffic_summary"] = context["_route_live_traffic_summary"]
+                ctx["_route_live_traffic_loaded"] = True
+                ctx["_route_live_traffic_checked_at"] = context["_route_live_traffic_checked_at"]
     if "_route_weather_snapshot" not in context:
         try:
             context["_route_weather_snapshot"] = _weather_snapshot()
@@ -2381,7 +2468,22 @@ def _attach_route_state(
         "duration_basis": "路网长度与出行方式速度模型估算；不是实时导航 ETA",
         "attribute_caveat": "坡度、景观和无障碍字段可能缺测或为派生值；degraded 与通行约束状态须一并查看。",
     }
+    traffic = ctx.get("_route_live_traffic_summary") if isinstance(ctx, dict) else None
+    if isinstance(traffic, dict):
+        payload["live_traffic"] = dict(traffic)
     return payload
+
+
+def _annotate_live_traffic_route_effects(payload):
+    """Report how many returned traffic notices overlap the selected route."""
+    summary = payload.get("live_traffic") if isinstance(payload, dict) else None
+    if not isinstance(summary, dict):
+        return
+    notices = payload.get("route_events")
+    summary["matched_segments_on_recommended_route"] = sum(
+        1 for notice in notices or []
+        if isinstance(notice, dict) and notice.get("source_label") == "高德实时交通态势"
+    )
 
 
 def _route_variant(payload: dict, path_name: str) -> dict:
@@ -2689,7 +2791,8 @@ def _tool_plan_route_scenarios(args: dict, ctx: dict | None):
     except counterfactual_planner.ScenarioInputError as exc:
         return {"error": exc.code, "message": str(exc)}, None
 
-    context, snapshot_error = _prepare_route_context(ctx)
+    scenario_modes = {scenario.get("mode", "walk") for _label, scenario in prepared}
+    context, snapshot_error = _prepare_route_context(ctx, route_modes=scenario_modes)
     if snapshot_error:
         return snapshot_error, None
 
@@ -2713,7 +2816,9 @@ def _tool_plan_route(args, ctx):
     if isinstance(args, dict) and args.get("decision_scenarios") is not None:
         return _tool_plan_route_scenarios(args, ctx)
     graph_started = time.perf_counter()
-    context, snapshot_error = _prepare_route_context(ctx)
+    context, snapshot_error = _prepare_route_context(
+        ctx, route_modes=args.get("mode") or "walk",
+    )
     if snapshot_error:
         return snapshot_error, None
     G, G_mode, mode, weather_info = _plan_common(args, context)
@@ -2837,6 +2942,7 @@ def _tool_plan_route(args, ctx):
         G_mode, context["_route_conditions_snapshot"], mode, payload["recommended_edge_ids"],
         include_overview=True,
     )
+    _annotate_live_traffic_route_effects(payload)
     if reuse_assessment is not None:
         payload["execution_optimization"] = {
             "method": ("certified_exact_shortest_path_reuse"
@@ -2864,7 +2970,9 @@ def _tool_plan_route(args, ctx):
 
 
 def _tool_plan_via_route(args, ctx):
-    context, snapshot_error = _prepare_route_context(ctx)
+    context, snapshot_error = _prepare_route_context(
+        ctx, route_modes=args.get("mode") or "walk",
+    )
     if snapshot_error:
         return snapshot_error, None
     G, G_mode, mode, weather_info = _plan_common(args, context)
@@ -3193,6 +3301,7 @@ def _tool_plan_via_route(args, ctx):
         G_mode, context["_route_conditions_snapshot"], mode, payload["recommended_edge_ids"],
         include_overview=True,
     )
+    _annotate_live_traffic_route_effects(payload)
     return payload, {"route": payload, "route_kind": "via"}
 
 
@@ -3368,7 +3477,9 @@ def _tool_plan_multimodal_route(args, ctx):
         return {"error": "too_many_legs",
                 "message": "换乘段数过多（最多 4 段），可拆成多次规划"}, None
 
-    context, snapshot_error = _prepare_route_context(ctx)
+    context, snapshot_error = _prepare_route_context(
+        ctx, route_modes=[leg.get("mode", "walk") for leg in legs_in if isinstance(leg, dict)],
+    )
     if snapshot_error:
         return snapshot_error, None
     G = context["_route_graph_snapshot"]
@@ -3672,6 +3783,7 @@ def _tool_plan_multimodal_route(args, ctx):
                 merged["travel_modes"].append(leg_mode)
             merged["leg_indices"].append(index)
     payload["route_events"] = all_notices
+    _annotate_live_traffic_route_effects(payload)
     payload["road_condition_overview"] = list(overview_by_id.values())
     payload["road_conditions_applied"] = len(overview_by_id)
     payload["road_condition_scope"] = "multi_mode"
@@ -3771,7 +3883,9 @@ def _infer_explicit_tour_poi_names(query):
 
 
 def _tool_plan_tour(args, ctx):
-    context, snapshot_error = _prepare_route_context(ctx)
+    context, snapshot_error = _prepare_route_context(
+        ctx, route_modes=args.get("mode") or "walk",
+    )
     if snapshot_error:
         return snapshot_error, None
     G, G_mode, mode, weather_info = _plan_common(args, context)
@@ -4008,6 +4122,7 @@ def _tool_plan_tour(args, ctx):
         G_mode, context["_route_conditions_snapshot"], mode, payload["recommended_edge_ids"],
         include_overview=True,
     )
+    _annotate_live_traffic_route_effects(payload)
     return payload, {"route": payload, "route_kind": "tour"}
 
 
@@ -4022,6 +4137,39 @@ def _tool_get_weather(args, ctx):
     if not pub:
         return {"error": "weather_unavailable", "message": "天气暂时获取不到"}, None
     return pub, None
+
+
+def _tool_get_live_traffic(args, ctx):
+    from spatial import live_traffic
+
+    snapshot = live_traffic.fetch_live_traffic()
+    matched = None
+    if snapshot.get("status") == "ok" and snapshot.get("freshness") == "fresh":
+        try:
+            graph = _ensure_graph()
+            if graph is not None:
+                drive_graph = get_routing_index(graph).for_mode("drive").graph
+                matched = live_traffic.match_traffic_roads(
+                    drive_graph, snapshot.get("roads") or [],
+                    fetched_at_epoch=snapshot.get("fetched_at_epoch"),
+                    freshness=snapshot.get("freshness"),
+                )
+        except Exception as error:
+            logger.warning("实时交通结果映射不可用 (%s)", type(error).__name__)
+    limit = args.get("limit", 20)
+    if isinstance(limit, bool):
+        limit = 20
+    try:
+        limit = max(1, min(30, int(limit)))
+    except (TypeError, ValueError):
+        limit = 20
+    result = live_traffic.public_snapshot(
+        snapshot, matched, limit=limit,
+        road_name=args.get("road_name") if isinstance(args.get("road_name"), str) else None,
+    )
+    if result.get("status") == "unavailable":
+        result.setdefault("message", "目前无法取得可用的实时交通信息。")
+    return result, None
 
 
 def _tool_list_road_conditions(args, ctx):
@@ -4463,6 +4611,7 @@ _EXECUTORS = {
     "plan_multimodal_route": _tool_plan_multimodal_route,
     "plan_tour": _tool_plan_tour,
     "get_weather": _tool_get_weather,
+    "get_live_traffic": _tool_get_live_traffic,
     "list_road_conditions": _tool_list_road_conditions,
     "query_road_clues": _tool_query_road_clues,
     "collect_road_clues": _tool_collect_road_clues,

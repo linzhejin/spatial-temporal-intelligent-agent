@@ -95,6 +95,21 @@ if RESULT_MAINTENANCE_POLICY not in {"conservative", "full_recompute"}:
 # ===== 高德地图配置 =====
 AMAP_KEY = os.getenv("AMAP_KEY", "")
 AMAP_SECURITY_CODE = os.getenv("AMAP_SECURITY_CODE", "")  # 高德 JS API 2.0 安全密钥
+AMAP_WEB_KEY = os.getenv("AMAP_WEB_KEY", "").strip()  # 高德 Web 服务 Key，服务端专用
+AMAP_TRAFFIC_ENABLED = os.getenv("AMAP_TRAFFIC_ENABLED", "false").strip().lower() in {
+    "1", "true", "yes", "on",
+}
+AMAP_TRAFFIC_CACHE_TTL_SECONDS = max(
+    15, min(300, int(_env_float("AMAP_TRAFFIC_CACHE_TTL_SECONDS", 60))),
+)
+AMAP_TRAFFIC_STALE_MAX_SECONDS = max(
+    AMAP_TRAFFIC_CACHE_TTL_SECONDS,
+    min(900, int(_env_float("AMAP_TRAFFIC_STALE_MAX_SECONDS", 300))),
+)
+AMAP_TRAFFIC_TIMEOUT_SECONDS = max(
+    1.0, min(8.0, _env_float("AMAP_TRAFFIC_TIMEOUT_SECONDS", 4.0)),
+)
+AMAP_TRAFFIC_CACHE_PATH = os.getenv("AMAP_TRAFFIC_CACHE_PATH", "").strip()
 
 # ===== 管理员口令（上报/删除路况需登录）=====
 # 不设置时禁止所有路况写操作（更安全）；生产环境务必配置

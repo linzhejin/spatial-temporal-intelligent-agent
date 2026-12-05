@@ -61,7 +61,7 @@ CONDITION_LABELS = {
     "accident": "事故",
 }
 CONDITION_ACTIONS = {"notice", "slowdown", "closure"}
-CONDITION_DIRECTIONS = {"both", "forward", "reverse"}
+CONDITION_DIRECTIONS = {"both", "forward", "reverse", "provider"}
 TRAVEL_MODES = {"walk", "bike", "drive"}
 
 # 管理员点击点离最近路段超过该距离（米）则拒绝吸附
@@ -221,6 +221,24 @@ def _validate_condition_record(condition: dict) -> None:
     direction = condition.get("direction", "both")
     if not isinstance(direction, str) or direction not in CONDITION_DIRECTIONS:
         raise ValueError("路况影响方向无效")
+    if direction == "provider":
+        source = condition.get("source") if isinstance(condition.get("source"), dict) else {}
+        edge_info = condition.get("edge") if isinstance(condition.get("edge"), dict) else {}
+        directed_edges = edge_info.get("directed_edges")
+        if source.get("kind") != "amap_live_traffic":
+            raise ValueError("仅实时交通快照可使用供应商方向绑定")
+        if (not isinstance(directed_edges, list) or not directed_edges
+                or any(not isinstance(edge, (list, tuple)) or len(edge) != 3
+                       or any(isinstance(value, bool) for value in edge)
+                       for edge in directed_edges)):
+            raise ValueError("实时交通快照缺少有向路段绑定")
+        for edge in directed_edges:
+            try:
+                int(edge[0])
+                int(edge[1])
+                int(edge[2])
+            except (TypeError, ValueError):
+                raise ValueError("实时交通快照的有向路段无效") from None
     if direction != "both":
         edge = condition.get("edge") or {}
         geometry = edge.get("geometry_gcj") if isinstance(edge, dict) else None
@@ -1391,6 +1409,41 @@ def _directional_corridor_edges(G: nx.MultiDiGraph, edge_info: dict, direction: 
         raise RoadConditionBindingError("单方向路况无法可靠匹配当前道路，请重新核对") from exc
 
 
+def _provider_directed_edges(G: nx.MultiDiGraph, condition: dict, *, strict: bool) -> set:
+    """Resolve an ephemeral provider snapshot without expanding reverse edges."""
+    import unicodedata
+
+    edge_info = condition.get("edge") if isinstance(condition.get("edge"), dict) else {}
+    expected_name = "".join(unicodedata.normalize(
+        "NFKC", str(edge_info.get("road_name") or "")).split())
+    resolved = set()
+    for triple in edge_info.get("directed_edges") or []:
+        try:
+            u, v, key = (int(triple[0]), int(triple[1]), int(triple[2]))
+        except (TypeError, ValueError, IndexError):
+            if strict:
+                raise RoadConditionBindingError("实时交通有向路段绑定无效") from None
+            continue
+        data = G.get_edge_data(u, v, key)
+        if data is None:
+            if strict:
+                raise RoadConditionBindingError("实时交通绑定已不在当前驾车路网中")
+            continue
+        local_name = data.get("name")
+        if isinstance(local_name, list):
+            local_name = local_name[0] if local_name else ""
+        normalized_name = "".join(unicodedata.normalize(
+            "NFKC", str(local_name or "")).split())
+        if not expected_name or normalized_name != expected_name:
+            if strict:
+                raise RoadConditionBindingError("实时交通道路名与本地有向路段不一致")
+            continue
+        resolved.add((u, v, key))
+    if strict and not resolved:
+        raise RoadConditionBindingError("实时交通快照没有可用的驾车方向匹配")
+    return resolved
+
+
 def resolve_condition_effects(
     G: nx.MultiDiGraph,
     conditions: Optional[list] = None,
@@ -1450,7 +1503,10 @@ def resolve_condition_effects(
             edge_info = cond.get("edge") if isinstance(cond, dict) else {}
             directional = cond.get("direction", "both") != "both"
             if directional:
-                keys = _directional_corridor_edges(G, edge_info or {}, cond.get("direction"))
+                if cond.get("direction") == "provider":
+                    keys = _provider_directed_edges(G, cond, strict=strict)
+                else:
+                    keys = _directional_corridor_edges(G, edge_info or {}, cond.get("direction"))
             else:
                 keys = _resolve_edge_keys(G, cond, strict=strict)
                 # Existing bidirectional bindings retain their original checks.
@@ -1492,7 +1548,10 @@ def _condition_overview(details: list) -> list:
             "name": " ".join(name.split())[:60] if isinstance(name, str) and name.strip() else "未命名路况",
             "road_name": " ".join(road_name.split())[:60] if isinstance(road_name, str) else "",
             "action": condition.get("action") or "closure",
-            **({"direction": condition["direction"]} if "direction" in condition else {}),
+            **({"direction": (
+                condition.get("traffic_direction") or "高德机动车方向"
+                if condition.get("direction") == "provider" else condition["direction"]
+            )} if "direction" in condition else {}),
         })
     return overview
 
@@ -1544,6 +1603,10 @@ def route_condition_notices(G, conditions: list, mode: str, route_edges: list, *
             "cost_multiplier": condition.get("cost_multiplier") if condition["action"] == "slowdown" else None,
             **({"direction": condition["direction"]} if "direction" in condition else {}),
         }
+        if condition.get("direction") == "provider":
+            public["direction"] = condition.get("traffic_direction") or "高德机动车方向"
+            public["source_label"] = source.get("source_label") or "高德实时交通态势"
+            public["observation_time"] = source.get("captured_at")
         matches.append((min(indices), public))
     matches.sort(key=lambda item: item[0])
     unique, seen = [], set()
