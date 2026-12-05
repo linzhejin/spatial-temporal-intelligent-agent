@@ -2046,6 +2046,9 @@ def run_agent(query: str, context: dict = None, history: list = None,
     # Keep weather consistent between weather and routing tools in this run.
     # Do not carry a live snapshot into a later user turn.
     run_weather = {}
+    # A same-turn scene search may span collect_road_clues and plan_route calls.
+    # Keep its one-attempt guard in server-owned run state, not the copied tool context.
+    run_scene_collection_attempts = []
 
     def tool_trace_callback(payload):
         try:
@@ -2108,6 +2111,12 @@ def run_agent(query: str, context: dict = None, history: list = None,
         if "_route_weather_snapshot" in run_weather:
             tool_context.setdefault("_route_weather_snapshot",
                                     run_weather["_route_weather_snapshot"])
+        if run_scene_collection_attempts:
+            tool_context["_route_scene_collection_attempts"] = list(
+                run_scene_collection_attempts,
+            )
+        else:
+            tool_context.pop("_route_scene_collection_attempts", None)
         if isinstance(context, dict) and isinstance(context.get("task_revision"), int):
             tool_context.setdefault("task_revision", context["task_revision"])
         if proof_identity is not None:
@@ -2125,6 +2134,10 @@ def run_agent(query: str, context: dict = None, history: list = None,
             raise
         if "_route_weather_snapshot" in tool_context:
             run_weather["_route_weather_snapshot"] = tool_context["_route_weather_snapshot"]
+        if (name == "collect_road_clues" and isinstance(args, dict)
+                and str(args.get("source") or "web").strip() == "web"
+                and isinstance(tool_context.get("_route_scene_collection_attempts"), list)):
+            run_scene_collection_attempts[:] = tool_context["_route_scene_collection_attempts"]
         if record_trace and tool_trace_callback:
             record_tool_result(name, args, result, artifact)
         return result, artifact

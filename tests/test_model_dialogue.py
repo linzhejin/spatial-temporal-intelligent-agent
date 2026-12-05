@@ -1,5 +1,4 @@
 """Natural language is interpreted by the model, with tool-grounded delivery."""
-from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -30,6 +29,37 @@ def test_run_agent_uses_model_dialogue_when_mode_is_unset(monkeypatch):
     assert len(calls) == 1
     assert result["response_kind"] == "chat"
     assert result["message"] == "模型主流程"
+
+
+def test_scene_collection_attempt_is_preserved_between_dialogue_tool_calls(monkeypatch):
+    from agents import dialogue
+
+    monkeypatch.setattr(dialogue, "model_dialogue_enabled", lambda: True)
+    observed_contexts = []
+
+    def execute(name, _args, tool_context):
+        observed_contexts.append((name, dict(tool_context)))
+        if name == "collect_road_clues":
+            tool_context["_route_scene_collection_attempts"] = ["eastroad"]
+            tool_context.pop("_route_scene_evidence_query", None)
+            return {"status": "ok", "count": 0}, None
+        return {"attempts": tool_context.get("_route_scene_collection_attempts")}, None
+
+    def run_dialogue(_query, **kwargs):
+        execute_tool = kwargs["execute_tool"]
+        execute_tool("collect_road_clues", {
+            "source": "web", "query": "East Road", "place": "East Road",
+        }, {"_route_scene_evidence_query": {"status": "no_matching_clues"}})
+        execute_tool("plan_route", {}, {})
+        return {"response_kind": "chat", "message": "done", "turns": 1}
+
+    monkeypatch.setattr(planner.agent_tools, "execute_tool", execute)
+    monkeypatch.setattr(dialogue, "run_dialogue", run_dialogue)
+
+    result = planner.run_agent("检查 East Road")
+
+    assert result["message"] == "done"
+    assert observed_contexts[1][1]["_route_scene_collection_attempts"] == ["eastroad"]
 
 
 def test_legacy_chat_endpoint_does_not_fall_back_to_rules_when_model_fails(monkeypatch):
