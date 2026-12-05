@@ -19,8 +19,8 @@
 
 <!-- FACTS:BEGIN -->
 （以下为自动生成区，勿手改；更新：python scripts/docs/gen_facts.py）
-- 版本：main @ c446e85 ｜ origin/main 同步 ｜ gitee/main 同步 ｜ 生成于 2026-12-05 14:23
-- Agent 工具 17 ｜ POI 443（含校门 17） ｜ 路网 5,087 节点 / 14,622 有向边 ｜ 人工边覆盖 208
+- 版本：main @ 27651e6 ｜ origin/main 同步 ｜ gitee/main 同步 ｜ 生成于 2026-12-05 16:23
+- Agent 工具 18 ｜ POI 443（含校门 17） ｜ 路网 5,087 节点 / 14,622 有向边 ｜ 人工边覆盖 208
 - 前端 SW whu-walker-v148 ｜ Android 1.4.3 (versionCode 8) ｜ 数据库迁移 19（最新 019）
 <!-- FACTS:END -->
 
