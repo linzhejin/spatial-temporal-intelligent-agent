@@ -1,3 +1,5 @@
+import time
+
 import agents.tools as tools
 
 
@@ -43,10 +45,10 @@ def test_plan_itinerary_counts_travel_and_stop_time_and_returns_route(monkeypatc
     assert result["total_duration_min"] == 25
     assert artifact["route"]["itinerary"]["time_budget_min"] == 30
     assert artifact["route"]["route_state"]["route_kind"] == "itinerary"
-    assert artifact["route"]["route_state"]["itinerary"] == {
-        "time_budget_min": 30,
-        "stop_duration_min": 5,
-    }
+    itinerary_state = artifact["route"]["route_state"]["itinerary"]
+    assert itinerary_state["time_budget_min"] == 30
+    assert itinerary_state["stop_duration_min"] == 5
+    assert itinerary_state["deadline_epoch"] > time.time()
 
 
 def test_plan_itinerary_does_not_publish_route_when_budget_is_exceeded(monkeypatch):
@@ -153,4 +155,45 @@ def test_plan_itinerary_rejects_travel_time_that_disagrees_with_verified_legs(mo
         "stop_duration_min": 5,
     })
     assert result["error"] == "itinerary_verification_failed"
+    assert artifact is None
+
+
+def test_replanned_itinerary_uses_remaining_absolute_budget_without_resetting_deadline(monkeypatch):
+    deadline = 1_900_000_000.0
+    now = deadline - 30 * 60
+    route = _route_result(duration=15)
+    route["route_state"] = {"route_kind": "via", "itinerary": None}
+    monkeypatch.setattr(tools, "_tool_plan_via_route", lambda *_args: (route, {"route": route}))
+
+    result, artifact = tools.execute_tool("plan_itinerary", {
+        "start": {"name": "星湖园"},
+        "stops": [{"name": "图书馆"}, {"name": "教三"}],
+        "time_budget_min": 45,
+        "stop_duration_min": 5,
+        "_execution_deadline_epoch": deadline,
+    }, {"_route_plan_now_epoch": now})
+
+    assert result["status"] == "feasible"
+    assert result["time_budget_min"] == 30
+    assert result["total_duration_min"] == 25
+    assert artifact["route"]["route_state"]["itinerary"] == {
+        "time_budget_min": 45,
+        "stop_duration_min": 5,
+        "deadline_epoch": deadline,
+    }
+
+
+def test_expired_itinerary_deadline_is_not_restarted(monkeypatch):
+    monkeypatch.setattr(tools, "_tool_plan_via_route", lambda *_args: (_ for _ in ()).throw(
+        AssertionError("expired execution must stop before route search")))
+
+    result, artifact = tools.execute_tool("plan_itinerary", {
+        "start": {"name": "星湖园"},
+        "stops": [{"name": "图书馆"}],
+        "time_budget_min": 45,
+        "_execution_deadline_epoch": 1_000.0,
+    }, {"_route_plan_now_epoch": 1_001.0})
+
+    assert result["status"] == "over_budget"
+    assert result["deadline_expired"] is True
     assert artifact is None

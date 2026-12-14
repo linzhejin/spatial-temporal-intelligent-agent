@@ -109,6 +109,9 @@ function harness(storage = new Map(), nativeSession = null) {
             candidateRouteQuery: candidateRouteQuery,
             repeatDiningSearchKey: repeatDiningSearchKey,
             buildRouteSummary: buildRouteSummary,
+            updateConditionalRouteControls: updateConditionalRouteControls,
+            conditionalRouteClick: handleConditionalRouteClick,
+            restoreCompletedRouteFromRun: restoreCompletedRouteFromRun,
             renderRouteDirect: realRenderRoute,
             renderClarifyOptions: realRenderClarifyOptions,
             showSuggestions: realShowSuggestions,
@@ -666,6 +669,218 @@ test('desktop route overview names the requested waypoints in their original ord
     });
     assert.match(summary, /总图.*樱顶.*操场.*快餐店/);
 });
+test('route overview explains the query cutoff and unknown-result fallback', () => {
+    const h = harness();
+    const summary = h.buildRouteSummary({
+        start: { name: '桂园' }, end: { name: '教三' }, mode: 'walk',
+        recommended_length_m: 800, duration_min: 10,
+        conditional_execution_policy: {
+            status: 'ready', query: '前方道路是否已核实开放？',
+            shared_prefix_edge_count: 2,
+            observation_cutoff_after_start_s: 120,
+            arrival_deadline_epoch: Date.now() / 1000 + 600,
+            fallback_label: '未知或超时备选',
+            branches: [{ label: '确认开放路线', observation_outcome: 'verified_open' }],
+        },
+    });
+
+    assert.match(summary, /共同路段前进，同时核实/);
+    assert.match(summary, /导航开始后约 2 分钟内/);
+    assert.match(summary, /确认开放后采用“确认开放路线”路线/);
+    assert.match(summary, /未知或超时备选/);
+    assert.match(summary, /保底路线按当前估时可在/);
+});
+
+test('route overview discloses when an infeasible verified-open branch stays on fallback', () => {
+    const h = harness();
+    const summary = h.buildRouteSummary({
+        start: { name: '桂园' }, end: { name: '教三' }, mode: 'walk',
+        recommended_length_m: 800, duration_min: 10,
+        conditional_execution_policy: {
+            status: 'ready', query: '前方道路是否开放？',
+            shared_prefix_edge_count: 1, observation_cutoff_after_start_s: 60,
+            fallback_label: '安全绕行',
+            branches: [{ label: '直行路线', observation_outcome: 'verified_open', action: 'follow_fallback' }],
+        },
+    });
+
+    assert.match(summary, /确认开放后仍沿“安全绕行”保底路线/);
+    assert.match(summary, /该情景模型估时不满足到达时限/);
+});
+
+test('conditional route confirmation switches the visible and saved route to its precomputed branch', () => {
+    const h = harness();
+    const route = id => ({
+        start: { name: '珞珈门' }, end: { name: '樱顶' }, mode: 'walk',
+        route_state: { route_id: id, start: { name: '珞珈门' }, end: { name: '樱顶' } },
+        recommended: [{ lng: 114, lat: 30 }, { lng: 114.001, lat: 30 }],
+        steps: [], duration_min: 5, recommended_length_m: 500,
+    });
+    const fallback = route('fallback-route');
+    const policy = {
+        status: 'ready', query: '前方道路是否开放？', fallback_label: '安全绕行',
+        shared_prefix_edge_count: 1, shared_prefix_distance_m: 90,
+        observation_cutoff_after_start_s: 80,
+        branches: [
+            { label: '道路开放', observation_outcome: 'verified_open', action: 'select_route', route_label: '道路开放' },
+            { label: '道路封闭', observation_outcome: 'verified_closed', action: 'select_route', route_label: '道路封闭' },
+            { label: '安全绕行', observation_outcome: 'unknown', action: 'follow_fallback', route_label: '安全绕行' },
+        ],
+        route_options: {
+            '道路开放': route('open-route'),
+            '道路封闭': route('closed-route'),
+            '安全绕行': fallback,
+        },
+    };
+    fallback.conditional_execution_policy = policy;
+    h.state.latestRoute = fallback;
+    const outcomeButtons = ['verified_open', 'verified_closed', 'unknown'].map(outcome => ({
+        disabled: false,
+        getAttribute: () => outcome,
+        removeAttribute() {},
+    }));
+    h.context.document.getElementById('conditional-route-card').querySelectorAll = () => outcomeButtons;
+    h.updateConditionalRouteControls(fallback);
+    assert.equal(h.elements.get('conditional-route-card').hidden, false);
+    assert.match(h.elements.get('conditional-route-copy').textContent, /共同路段前进/);
+
+    h.conditionalRouteClick({
+        target: { closest: () => ({ getAttribute: () => 'verified_open' }) },
+        preventDefault() {},
+    });
+
+    assert.equal(h.state.latestRoute.route_state.route_id, 'open-route');
+    assert.equal(h.state.latestRoute.conditional_execution_policy.selected_outcome, 'verified_open');
+    assert.equal(h.state.routeStore.current().route_id, 'open-route');
+    assert.equal(h.rendered.at(-1).route_state.route_id, 'open-route');
+    h.updateConditionalRouteControls(h.state.latestRoute);
+    assert.deepEqual(outcomeButtons.map(button => button.disabled), [false, false, false]);
+});
+
+test('new road-condition version disables precomputed conditional branches until replanning', async () => {
+    const h = harness();
+    const route = id => ({
+        route_state: { route_id: id, road_condition_version: 'roads-v1' },
+        recommended: [{ lng: 114, lat: 30 }, { lng: 114.001, lat: 30 }],
+        route_events: [],
+    });
+    const fallback = route('fallback-route');
+    fallback.conditional_execution_policy = {
+        status: 'ready', fallback_label: '安全绕行', shared_prefix_edge_count: 1,
+        branches: [
+            { observation_outcome: 'verified_open', action: 'select_route', route_label: '道路开放' },
+            { observation_outcome: 'verified_closed', action: 'select_route', route_label: '道路封闭' },
+            { observation_outcome: 'unknown', action: 'follow_fallback', route_label: '安全绕行' },
+        ],
+        route_options: {
+            '安全绕行': fallback,
+            '道路开放': route('open-route'),
+            '道路封闭': route('closed-route'),
+        },
+    };
+    h.state.latestRoute = fallback;
+    h.state.routeStore.replace(fallback.route_state);
+    const outcomeButtons = ['verified_open', 'verified_closed', 'unknown'].map(outcome => ({
+        disabled: false,
+        getAttribute: () => outcome,
+        removeAttribute() {},
+    }));
+    h.context.document.getElementById('conditional-route-card').querySelectorAll = () => outcomeButtons;
+    h.updateConditionalRouteControls(fallback);
+    h.setRawApi(async url => {
+        if (url === '/api/road-conditions?version_only=1') {
+            return { active_event_version: 'roads-v2' };
+        }
+        if (url === '/api/route/replan') {
+            const preview = route('preview-route');
+            preview.route_state.road_condition_version = 'roads-v2';
+            return preview;
+        }
+        throw new Error('Unexpected request: ' + url);
+    });
+
+    await h.checkRoadConditionVersion();
+
+    assert.deepEqual(outcomeButtons.map(button => button.disabled), [true, true, true]);
+    assert.match(h.elements.get('conditional-route-copy').textContent, /条件分支已过期/);
+    assert.match(h.elements.get('conditional-route-status').textContent, /请重新规划/);
+    h.conditionalRouteClick({
+        target: { closest: () => ({ getAttribute: () => 'verified_open' }) },
+        preventDefault() {},
+    });
+    assert.equal(h.state.routeStore.current().route_id, 'fallback-route');
+});
+
+test('a selected conditional branch survives page restore only for the same route versions', async () => {
+    const first = harness();
+    const route = id => ({
+        route_state: {
+            route_id: id, data_version: 'campus-v1', road_condition_version: 'roads-v1',
+            start: { name: '珞珈门' }, end: { name: '樱顶' },
+        },
+        recommended: [{ lng: 114, lat: 30 }, { lng: 114.001, lat: 30 }],
+        mode: 'walk', steps: [],
+    });
+    const fallback = route('fallback-route');
+    const policy = {
+        status: 'ready', fallback_label: '保底', selected_outcome: 'verified_open',
+        selected_route_label: '开放',
+        branches: [
+            { observation_outcome: 'verified_open', action: 'select_route', route_label: '开放' },
+            { observation_outcome: 'verified_closed', action: 'select_route', route_label: '封闭' },
+            { observation_outcome: 'unknown', action: 'follow_fallback', route_label: '保底' },
+        ],
+        route_options: { '保底': fallback, '开放': route('open-route'), '封闭': route('closed-route') },
+    };
+    first.state.latestRoute = Object.assign({}, policy.route_options['开放'], {
+        conditional_execution_policy: policy,
+    });
+    first.state.routeStore.replace(first.state.latestRoute.route_state);
+    first.save();
+
+    const savedContext = JSON.parse(first.storage.get('whu_walker:context:default'));
+    assert.equal(savedContext.conditionalRouteSelection.outcome, 'verified_open');
+    const restored = harness(first.storage);
+    restored.load();
+    restored.state.serverConversationId = 'restore-c1';
+    restored.state.conversationEpoch = 4;
+    restored.state.nextConversationTurnId = 5;
+    restored.state.latestRouteTurnId = 1;
+    restored.state.latestRouteSequence = 2;
+    restored.state.routeStore.replace(fallback.route_state);
+    restored.setRawApi(async url => url.startsWith('/api/runs/')
+        ? { status: 'completed', result: Object.assign({}, fallback, { conditional_execution_policy: policy }) }
+        : { data_version: 'campus-v1', active_event_version: 'roads-v1' });
+
+    await restored.restoreCompletedRouteFromRun(
+        'restore-run', fallback.route_state, 1, 2, 4, 'restore-c1', 5,
+    );
+
+    assert.equal(restored.state.routeStore.current().route_id, 'open-route');
+    assert.equal(restored.rendered.at(-1).route_state.route_id, 'open-route');
+
+    const staleStorage = new Map(first.storage);
+    const staleContext = JSON.parse(staleStorage.get('whu_walker:context:default'));
+    staleContext.conditionalRouteSelection.dataVersion = 'stale-campus';
+    staleStorage.set('whu_walker:context:default', JSON.stringify(staleContext));
+    const stale = harness(staleStorage);
+    stale.load();
+    stale.state.serverConversationId = 'restore-c1';
+    stale.state.conversationEpoch = 4;
+    stale.state.nextConversationTurnId = 5;
+    stale.state.latestRouteTurnId = 1;
+    stale.state.latestRouteSequence = 2;
+    stale.state.routeStore.replace(fallback.route_state);
+    stale.setRawApi(async url => url.startsWith('/api/runs/')
+        ? { status: 'completed', result: Object.assign({}, fallback, { conditional_execution_policy: policy }) }
+        : { data_version: 'campus-v1', active_event_version: 'roads-v1' });
+    await stale.restoreCompletedRouteFromRun(
+        'restore-run', fallback.route_state, 1, 2, 4, 'restore-c1', 5,
+    );
+    assert.equal(stale.state.routeStore.current().route_id, 'fallback-route');
+    assert.equal(stale.state.conditionalRouteSelection, null);
+});
+
 test('route overview keeps other numerical facts that are not the route total', () => {
     const h = harness();
     const summary = h.buildRouteSummary({

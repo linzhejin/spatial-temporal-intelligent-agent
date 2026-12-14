@@ -92,6 +92,32 @@ def test_itinerary_state_preserves_budget_and_stop_duration_across_changes():
     assert changed["via"]["points"] == itinerary["via"]["points"]
 
 
+def test_itinerary_absolute_deadline_survives_navigation_progress_and_replan_changes():
+    deadline = 1_900_000_000.0
+    itinerary = deepcopy(BASE)
+    itinerary.update(
+        route_kind="itinerary",
+        via={"type": "multi", "points":[
+            {"name": "星湖园食堂", "type": "poi"},
+            {"name": "图书馆", "type": "poi"},
+        ]},
+        itinerary={"time_budget_min": 45, "stop_duration_min": 8,
+                   "deadline_epoch": deadline},
+    )
+
+    changed = apply_change(validate_route_state(itinerary), {
+        "navigation_progress": {
+            "start": {"type": "coord", "coordinates": {"lng": 114.36, "lat": 30.53}},
+            "completed_via_count": 1,
+            "current_leg_index": 0,
+        },
+    })
+
+    assert changed["itinerary"]["deadline_epoch"] == deadline
+    assert changed["itinerary"]["time_budget_min"] == 45
+    assert changed["via"]["name"] == "图书馆"
+
+
 def test_navigation_progress_replans_from_current_location_and_keeps_unvisited_vias():
     route = deepcopy(BASE)
     route.update(

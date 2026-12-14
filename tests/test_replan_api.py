@@ -1,6 +1,7 @@
 from copy import deepcopy
 from tests.test_route_reuse import mock_proof_identity  # noqa: F401 - register shared pytest fixture
 from unittest.mock import patch
+import time
 
 import pytest
 import networkx as nx
@@ -47,7 +48,11 @@ def _state_for(route_kind):
             {"name": "星湖园食堂", "type": "poi"},
             {"name": "图书馆", "type": "poi"},
         ]}
-        state["itinerary"] = {"time_budget_min": 45, "stop_duration_min": 8}
+        state["itinerary"] = {
+            "time_budget_min": 45,
+            "stop_duration_min": 8,
+            "deadline_epoch": time.time() + 45 * 60,
+        }
     elif route_kind == "multimodal":
         state["legs"] = [
             {"end": state["end"], "travel_mode": "walk"},
@@ -137,6 +142,8 @@ def test_replan_preserves_route_kind_and_skips_llm(client, route_kind, tool_name
         assert execute.call_args.args[1]["time_budget_min"] == 45
         assert execute.call_args.args[1]["stop_duration_min"] == 8
         assert execute.call_args.args[1]["stops"] == state["via"]["points"]
+        assert execute.call_args.args[1]["_execution_deadline_epoch"] == state["itinerary"]["deadline_epoch"]
+        assert execute.call_args.args[2]["_route_plan_now_epoch"] <= state["itinerary"]["deadline_epoch"]
 
 
 def test_replan_after_road_condition_update_preserves_route_and_uses_latest_snapshot(client):

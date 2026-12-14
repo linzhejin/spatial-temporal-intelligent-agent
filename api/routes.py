@@ -1583,6 +1583,7 @@ def _replan_tool_request(state):
             "stops": stops,
             "time_budget_min": itinerary["time_budget_min"],
             "stop_duration_min": itinerary["stop_duration_min"],
+            "_execution_deadline_epoch": itinerary.get("deadline_epoch"),
         }
     if kind == "tour":
         tour = state["tour"]
@@ -1659,6 +1660,7 @@ def _replan_result_matches_request(requested, payload):
 def replan_route():
     """Recompute a route-state change without invoking the LLM."""
     body = request.get_json(silent=True) or {}
+    planning_now = time.time()
     try:
         prior = validate_route_state(body.get("route_state"))
         current_data_version = _current_data_version()
@@ -1667,6 +1669,15 @@ def replan_route():
                 "路线数据已更新，请按当前地点重新规划"
             )
         requested = apply_change(prior, body.get("change"))
+        if requested["route_kind"] == "itinerary":
+            itinerary = requested["itinerary"]
+            if itinerary.get("deadline_epoch") is None:
+                # Older saved routes predate absolute deadline state. Preserve
+                # their historical behavior by treating the stored budget as
+                # remaining time once, then persist that deadline on success.
+                itinerary["deadline_epoch"] = (
+                    planning_now + itinerary["time_budget_min"] * 60.0
+                )
         prior_strategy = requested["strategy"]
         decision = select_route_strategy(
             query=requested["original_query"],
@@ -1690,6 +1701,7 @@ def replan_route():
     tool_name, args = _replan_tool_request(requested)
     tool_context = {
         "query": requested["original_query"], "replan": True,
+        "_route_plan_now_epoch": planning_now,
         "_route_conditions_snapshot": route_conditions,
         "_route_proof_identity": route_reuse_module.authenticated_proof_identity(),
     }
@@ -1715,6 +1727,12 @@ def replan_route():
         return _err(result["error"], result.get("message", "路线重新规划失败"), status)
     if requested["route_kind"] == "itinerary" and result.get("status") != "feasible":
         if result.get("status") == "over_budget":
+            if result.get("deadline_expired"):
+                return _err(
+                    "itinerary_deadline_expired",
+                    "原行程截止时间已过；系统没有重置时间预算。请确认新的出发时间或截止时间后重新规划。",
+                    422,
+                )
             return _err(
                 "itinerary_over_budget",
                 f"当前路线预计超出行程预算 {result.get('over_by_min', 0)} 分钟，请增加时间或减少途经点。",

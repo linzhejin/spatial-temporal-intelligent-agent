@@ -70,12 +70,13 @@ TOOL_SKILLS = {
     },
     "plan_route": {
         "category": "路线",
-        "capability": "规划起点到终点的多因素最优路径并做独立核验",
-        "requires": "起点与终点都明确",
+        "capability": "规划并核验路线；在有限道路情景下可生成带未知结果保底的条件执行策略",
+        "requires": "起点与终点明确；条件执行还需用户确认的绝对到达截止时间及开放/封闭/未知情景",
         "produces": "route",
-        "use_when": "普通 A→B 出行，含「避开陡坡」「不走台阶」等硬约束",
+        "use_when": "普通 A→B 出行；或用户明确要求保留备选、边走边查，并且道路情景与硬截止已说清",
         "do_not_use_when": "有途经点（用 plan_via_route）；有总时间预算（用 plan_itinerary）；"
-                           "多点游览（用 plan_tour）；分段换乘（用 plan_multimodal_route）",
+                           "多点游览（用 plan_tour）；分段换乘（用 plan_multimodal_route）；"
+                           "不得把假设的开放情景说成当前已核实事实，也不得把路网估时说成现实到达保证",
         "confusable_with": ["plan_via_route", "compare_routes"],
     },
     "plan_via_route": {

@@ -294,6 +294,7 @@ def validate_route_state(raw) -> dict:
             raise ValueError("itinerary route requires budget settings")
         raw_budget = itinerary.get("time_budget_min")
         raw_dwell = itinerary.get("stop_duration_min")
+        raw_deadline = itinerary.get("deadline_epoch")
         if isinstance(raw_budget, bool) or isinstance(raw_dwell, bool):
             raise ValueError("itinerary budget settings are invalid")
         try:
@@ -304,10 +305,21 @@ def validate_route_state(raw) -> dict:
         if (not math.isfinite(budget) or not 0 < budget <= 1440
                 or not math.isfinite(dwell) or not 0 <= dwell <= 240):
             raise ValueError("itinerary budget settings are invalid")
-        state["itinerary"] = {
+        normalized_itinerary = {
             "time_budget_min": budget,
             "stop_duration_min": dwell,
         }
+        if raw_deadline is not None:
+            if isinstance(raw_deadline, bool):
+                raise ValueError("itinerary deadline is invalid")
+            try:
+                deadline_epoch = float(raw_deadline)
+            except (TypeError, ValueError):
+                raise ValueError("itinerary deadline is invalid") from None
+            if not math.isfinite(deadline_epoch) or deadline_epoch <= 0:
+                raise ValueError("itinerary deadline is invalid")
+            normalized_itinerary["deadline_epoch"] = deadline_epoch
+        state["itinerary"] = normalized_itinerary
     if state["route_kind"] == "tour" and not isinstance(state.get("tour"), dict):
         raise ValueError("tour route requires tour settings")
     if state["route_kind"] == "multimodal" and not state["legs"]:

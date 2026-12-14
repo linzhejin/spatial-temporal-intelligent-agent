@@ -27,7 +27,17 @@ def _scenario_constraints(base: dict, override: dict) -> dict:
         if key == "excluded_edge_ids":
             if not isinstance(value, list):
                 raise ValueError("scenario excluded_edge_ids must be a list")
-            merged[key] = list(dict.fromkeys([*(merged.get(key) or []), *value]))
+            combined = [*(merged.get(key) or []), *value]
+            unique = []
+            seen = set()
+            for edge in combined:
+                signature = json.dumps(
+                    edge, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+                )
+                if signature not in seen:
+                    seen.add(signature)
+                    unique.append(deepcopy(edge))
+            merged[key] = unique
         else:
             merged[key] = value
 
@@ -62,7 +72,7 @@ def _scenario_endpoint(base: dict, override: dict) -> dict:
     return merged
 
 
-def prepare_scenarios(args: dict) -> tuple[str, list[tuple[str, dict]]]:
+def prepare_scenarios(args: dict) -> tuple[str, list[tuple[str, str | None, dict]]]:
     """Validate the finite intent set and materialize each complete route input."""
     question = args.get("decision_question")
     scenarios = args.get("decision_scenarios")
@@ -77,14 +87,17 @@ def prepare_scenarios(args: dict) -> tuple[str, list[tuple[str, dict]]]:
         )
 
     labels: set[str] = set()
-    prepared: list[tuple[str, dict]] = []
+    execution_mode = args.get("execution_policy") is not None
+    prepared: list[tuple[str, str | None, dict]] = []
     base_args = deepcopy(args)
     base_args.pop("decision_question", None)
     base_args.pop("decision_scenarios", None)
+    base_args.pop("execution_policy", None)
     for scenario in scenarios:
         if not isinstance(scenario, dict):
             raise ScenarioInputError("invalid_decision_scenarios", "方案格式无效。")
         label, overrides = scenario.get("label"), scenario.get("overrides")
+        outcome = scenario.get("observation_outcome")
         if (not isinstance(label, str) or not label.strip() or len(label) > 80
                 or label.strip() in labels or not isinstance(overrides, dict)
                 or not overrides or set(overrides) - _SCENARIO_FIELDS):
@@ -93,6 +106,16 @@ def prepare_scenarios(args: dict) -> tuple[str, list[tuple[str, dict]]]:
                 "每种解释必须有不同名称，并且只修改起点、终点、方式、策略、约束或出发时间。",
             )
         labels.add(label.strip())
+        if execution_mode and outcome not in {"verified_open", "verified_closed", "unknown"}:
+            raise ScenarioInputError(
+                "invalid_execution_scenarios",
+                "条件执行情景必须标明已核实开放、已核实封闭或未知结果。",
+            )
+        if not execution_mode and outcome is not None:
+            raise ScenarioInputError(
+                "unexpected_execution_outcome",
+                "只有启用条件执行策略时才能填写观测结果类型。",
+            )
         candidate = deepcopy(base_args)
         for field, value in overrides.items():
             if field in {"start", "end"}:
@@ -121,7 +144,7 @@ def prepare_scenarios(args: dict) -> tuple[str, list[tuple[str, dict]]]:
                 )
             else:
                 candidate[field] = deepcopy(value)
-        prepared.append((label.strip(), candidate))
+        prepared.append((label.strip(), outcome, candidate))
     return question.strip(), prepared
 
 

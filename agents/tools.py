@@ -322,7 +322,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "plan_route",
-            "description": "规划起点到终点的单段路线。已核实的定时道路事件按计划经过每条路段的估算时刻核验；道路传闻可先用 scene_query_keyword 查线索，未核实信息不会直接封路。用户意图或候选出发时刻存在会改变路线的合理歧义时，可用 decision_scenarios 做 2–4 种反事实规划，只有各情景得到相同路线才提交，否则询问用户。明确的用户约束不得放宽。",
+            "description": "规划起点到终点的单段路线。已核实的定时道路事件按计划经过每条路段的估算时刻核验；道路传闻可先用 scene_query_keyword 查线索，未核实信息不会直接封路。用户意图存在歧义时，可用 decision_scenarios 做反事实规划。若用户明确要求保留备选、边走边查，且已给出道路开放/封闭/未知三种情景与绝对到达截止时刻，可附 execution_policy 合成共享路段、查证分支和超时保底；未核实的开放情景只是待观察条件，不是当前事实。明确的用户约束不得放宽。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -349,6 +349,11 @@ TOOL_SCHEMAS = [
                             "properties": {
                                 "label": {"type": "string", "minLength": 1, "maxLength": 80,
                                           "description": "面向用户的简洁中文选项，例如‘最短路线’或‘较平坦路线’。"},
+                                "observation_outcome": {
+                                    "type": "string",
+                                    "enum": ["verified_open", "verified_closed", "unknown"],
+                                    "description": "仅用于 execution_policy：表示未来查证结果；unknown 包含超时、过期、不匹配或未核实，不代表道路畅通。",
+                                },
                                 "overrides": {
                                     "type": "object",
                                     "properties": {
@@ -368,6 +373,22 @@ TOOL_SCHEMAS = [
                             "required": ["label", "overrides"],
                             "additionalProperties": False,
                         },
+                    },
+                    "execution_policy": {
+                        "type": "object",
+                        "description": "可选的单分叉条件执行策略设置；必须与 decision_scenarios 一起给出。",
+                        "properties": {
+                            "fallback_label": {
+                                "type": "string", "minLength": 1, "maxLength": 80,
+                                "description": "observation_outcome=unknown 的情景名称；该路线必须避开所有待查封闭边。",
+                            },
+                            "arrival_deadline": {
+                                "type": "string",
+                                "description": "用户确认的最晚到达时间，须为带时区的 ISO 8601 时间。",
+                            },
+                        },
+                        "required": ["fallback_label", "arrival_deadline"],
+                        "additionalProperties": False,
                     },
                 },
                 "required": ["start", "end"],
@@ -2947,12 +2968,127 @@ def _compute_route_with_condition_snapshot(compute_fn, context: dict, kwargs: di
     return compute_fn(**kwargs)
 
 
+def _conditional_prefix_durations(routes_by_label, contexts_by_label):
+    """Estimate shared-prefix time using the same directed graph and evidence snapshots."""
+    from agents import conditional_execution
+
+    routes = [item["route"] for item in routes_by_label]
+    prefix = conditional_execution.common_prefix(routes)
+    durations = {}
+    for item in routes_by_label:
+        label = item["label"]
+        route = item["route"]
+        context = contexts_by_label[label]
+        graph = context.get("_route_graph_snapshot")
+        mode = route.get("mode")
+        if graph is None or mode not in {"walk", "bike", "drive"}:
+            raise conditional_execution.ConditionalPolicyError("缺少条件策略所需的路网或出行方式快照。")
+        mode_graph = get_routing_index(graph).for_mode(mode).graph
+        weather_snapshot = context.get("_route_weather_snapshot")
+        weather_info = (weather_snapshot.get("live")
+                        if isinstance(weather_snapshot, dict) else None)
+        try:
+            penalties = temporal_routing._duration_penalties(
+                mode_graph,
+                context.get("_route_conditions_snapshot") or [],
+                mode,
+                weather_info,
+            )
+            durations[label] = sum(
+                temporal_routing._edge_duration_seconds(
+                    mode_graph, edge, mode, penalties,
+                )
+                for edge in prefix
+            )
+        except Exception as exc:
+            raise conditional_execution.ConditionalPolicyError(
+                "无法用当前路线与路况快照估算共同路段的时间。"
+            ) from exc
+    return durations
+
+
+def _conditional_prefix_distance_m(routes_by_label, contexts_by_label):
+    """Measure the shared directed prefix from its frozen graph snapshot."""
+    from agents import conditional_execution
+
+    prefix = conditional_execution.common_prefix(
+        [item["route"] for item in routes_by_label]
+    )
+    if not prefix:
+        return 0.0
+    first = routes_by_label[0]
+    context = contexts_by_label[first["label"]]
+    graph = context.get("_route_graph_snapshot")
+    mode = first["route"].get("mode")
+    if graph is None or mode not in {"walk", "bike", "drive"}:
+        raise conditional_execution.ConditionalPolicyError(
+            "缺少共同路段距离核算所需的路网快照。"
+        )
+    mode_graph = get_routing_index(graph).for_mode(mode).graph
+    total_m = 0.0
+    for u, v, key in prefix:
+        edge = mode_graph.get_edge_data(u, v, key)
+        if not isinstance(edge, dict):
+            raise conditional_execution.ConditionalPolicyError(
+                "共同路段无法在冻结路网快照中定位。"
+            )
+        try:
+            length_m = float(edge.get("length"))
+        except (TypeError, ValueError):
+            raise conditional_execution.ConditionalPolicyError(
+                "共同路段缺少有效的路网长度。"
+            ) from None
+        if not math.isfinite(length_m) or length_m <= 0:
+            raise conditional_execution.ConditionalPolicyError(
+                "共同路段长度无效。"
+            )
+        total_m += length_m
+    return total_m
+
+
+def _conditional_route_option(route):
+    """Return the verified fields needed to render or execute one route branch."""
+    fields = (
+        "start", "end", "mode", "route_kind", "route_state", "recommended",
+        "steps", "duration_min", "distance_m", "recommended_length_m",
+        "shortest", "shortest_length_m", "shortest_baseline_feasible",
+        "strategy", "explanation", "via", "legs", "route_events",
+        "endpoint_access",
+    )
+    if not isinstance(route, dict) or not isinstance(route.get("route_state"), dict):
+        raise ValueError("条件路线缺少可执行的已核验路线状态。")
+    return {key: deepcopy(route[key]) for key in fields if key in route}
+
+
 def _tool_plan_route_scenarios(args: dict, ctx: dict | None):
     """Counterfactually plan plausible readings, then commit only an invariant route."""
     try:
         question, prepared = counterfactual_planner.prepare_scenarios(args)
     except counterfactual_planner.ScenarioInputError as exc:
         return {"error": exc.code, "message": str(exc)}, None
+
+    execution_settings = args.get("execution_policy")
+    execution_deadline = None
+    if execution_settings is not None:
+        from agents import conditional_execution
+
+        if not isinstance(execution_settings, dict):
+            return {"error": "invalid_execution_policy", "message": "条件执行设置格式无效。"}, None
+        fallback_label = execution_settings.get("fallback_label")
+        deadline_text = execution_settings.get("arrival_deadline")
+        if not isinstance(deadline_text, str) or not deadline_text.strip():
+            return {"error": "invalid_execution_policy", "message": "条件执行需要用户确认的绝对到达截止时间。"}, None
+        try:
+            planning_now = ((ctx or {}).get("_route_plan_now_epoch")
+                            if isinstance(ctx, dict) else None) or time.time()
+            execution_deadline = temporal_routing.parse_departure_time(
+                deadline_text, now=planning_now,
+            )
+            conditional_execution.validate_scenario_contract(
+                args, prepared, fallback_label,
+            )
+        except (ValueError, TypeError) as exc:
+            return {"error": "invalid_execution_policy", "message": str(exc)}, None
 
     scene_error, scene_evidence = _query_scene_evidence(args, ctx)
     if scene_error:
@@ -2964,15 +3100,24 @@ def _tool_plan_route_scenarios(args: dict, ctx: dict | None):
         )
         return _scene_evidence_clarification(scene_evidence)
 
-    scenario_modes = {scenario.get("mode", "walk") for _label, scenario in prepared}
+    scenario_modes = {scenario.get("mode", "walk") for _label, _outcome, scenario in prepared}
     planning_now = ((ctx or {}).get("_route_plan_now_epoch")
                     if isinstance(ctx, dict) else None) or time.time()
     try:
         scenario_departures = [temporal_routing.parse_departure_time(
             scenario.get("departure_time"), now=planning_now,
-        ) for _label, scenario in prepared]
+        ) for _label, _outcome, scenario in prepared]
     except ValueError as exc:
         return {"error": "invalid_departure_time", "message": str(exc)}, None
+    if execution_settings is not None and (
+            any(not math.isclose(value, scenario_departures[0], abs_tol=1.0)
+                for value in scenario_departures)
+            or scenario_departures[0] < planning_now - 60
+            or scenario_departures[0] > planning_now + 60):
+        return {
+            "error": "invalid_execution_policy",
+            "message": "条件执行首版只支持从当前时刻出发，所有情景必须使用同一出发时刻。",
+        }, None
     if any(epoch < planning_now - 60 for epoch in scenario_departures):
         return {
             "error": "past_departure_not_supported",
@@ -3011,7 +3156,8 @@ def _tool_plan_route_scenarios(args: dict, ctx: dict | None):
         context["_route_scene_evidence_query"] = scene_evidence
 
     evaluated = []
-    for label, scenario_args in prepared:
+    scenario_contexts = {}
+    for label, _outcome, scenario_args in prepared:
         scenario_context = dict(context)
         # A counterfactual branch must neither consume nor issue a user's route proof.
         for key in ("_reuse_route_state", "_reuse_expected_state", "_route_proof_identity"):
@@ -3023,6 +3169,68 @@ def _tool_plan_route_scenarios(args: dict, ctx: dict | None):
                     "message": "有一种路线解释未能完成核验，本轮没有提交路线。"}, None
         evaluated.append({"label": label, "result": result,
                           "route": route if isinstance(route, dict) else None})
+        scenario_contexts[label] = scenario_context
+
+    if execution_settings is not None:
+        from agents import conditional_execution
+
+        try:
+            prefix_durations = _conditional_prefix_durations(evaluated, scenario_contexts)
+            prefix_distance_m = _conditional_prefix_distance_m(
+                evaluated, scenario_contexts,
+            )
+            policy = conditional_execution.synthesize_policy(
+                question=question,
+                prepared=prepared,
+                evaluated=evaluated,
+                fallback_label=execution_settings["fallback_label"],
+                departure_epoch=scenario_departures[0],
+                deadline_epoch=execution_deadline,
+                prefix_duration_s=prefix_durations,
+                prefix_distance_m=prefix_distance_m,
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            return {
+                "error": "conditional_policy_not_certified",
+                "decision_status": "conditional_policy_not_certified",
+                "message": str(exc),
+            }, None
+        if policy.get("status") != "ready":
+            return {
+                "decision_status": "conditional_policy_not_certified",
+                "message": policy.get("message") or "保底路线未通过截止时间核验，未提交条件策略。",
+                "conditional_execution_policy": policy,
+                "scenario_results": [
+                    counterfactual_planner._route_summary(
+                        item["label"], item["result"], item["route"],
+                    )
+                    for item in evaluated
+                ],
+            }, None
+        fallback_route = deepcopy(next(
+            item["route"] for item in evaluated
+            if item["label"] == execution_settings["fallback_label"]
+        ))
+        policy["route_options"] = {
+            item["label"]: _conditional_route_option(item["route"])
+            for item in evaluated
+        }
+        fallback_route["decision_status"] = "conditional_policy_ready"
+        fallback_route["conditional_execution_policy"] = policy
+        fallback_route["scenario_results"] = [
+            counterfactual_planner._route_summary(
+                item["label"], item["result"], item["route"],
+            )
+            for item in evaluated
+        ]
+        if scene_evidence:
+            fallback_route["scene_evidence_query"] = scene_evidence
+        return fallback_route, {
+            "route": fallback_route,
+            "route_kind": "direct",
+            "conditional_execution_policy": policy,
+        }
+
     result, artifact = counterfactual_planner.decide_route(question, evaluated)
     if scene_evidence and isinstance(result, dict):
         result["scene_evidence_query"] = scene_evidence
@@ -3669,6 +3877,33 @@ def _tool_plan_itinerary(args, ctx):
     if (not math.isfinite(budget) or budget <= 0 or budget > 1440
             or not math.isfinite(dwell) or dwell < 0 or dwell > 240):
         return {"error": "invalid_itinerary", "message": "总时间需在 1 到 1440 分钟内，每站停留时间需在 0 到 240 分钟内。"}, None
+    requested_budget = budget
+    planning_now = ((ctx or {}).get("_route_plan_now_epoch")
+                    if isinstance(ctx, dict) else None) or time.time()
+    if isinstance(ctx, dict):
+        ctx.setdefault("_route_plan_now_epoch", planning_now)
+    raw_deadline = args.get("_execution_deadline_epoch")
+    execution_deadline = None
+    if raw_deadline is not None:
+        if isinstance(raw_deadline, bool):
+            return {"error": "invalid_itinerary", "message": "行程截止时间无效。"}, None
+        try:
+            execution_deadline = float(raw_deadline)
+        except (TypeError, ValueError):
+            return {"error": "invalid_itinerary", "message": "行程截止时间无效。"}, None
+        if not math.isfinite(execution_deadline) or execution_deadline <= 0:
+            return {"error": "invalid_itinerary", "message": "行程截止时间无效。"}, None
+        remaining_min = (execution_deadline - planning_now) / 60.0
+        if remaining_min <= 0:
+            return {
+                "status": "over_budget",
+                "deadline_expired": True,
+                "time_budget_min": 0.0,
+                "total_duration_min": 0.0,
+                "over_by_min": round(-remaining_min, 1),
+                "next_step": "原行程截止时间已过；不要重置原预算，请询问用户是否确认新的出发时间或截止时间。",
+            }, None
+        budget = min(budget, remaining_min)
     start = args.get("start")
     if not isinstance(start, dict) or not start.get("name"):
         return {"error": "invalid_itinerary", "message": "行程起点无效。"}, None
@@ -3768,10 +4003,13 @@ def _tool_plan_itinerary(args, ctx):
     route["itinerary_total_duration_min"] = round(total, 1)
     route["time_budget_min"] = round(budget, 1)
     if isinstance(route.get("route_state"), dict):
+        if execution_deadline is None:
+            execution_deadline = planning_now + effective_budget * 60.0
         route["route_state"]["route_kind"] = "itinerary"
         route["route_state"]["itinerary"] = {
-            "time_budget_min": round(budget, 1),
+            "time_budget_min": round(requested_budget, 1),
             "stop_duration_min": round(dwell, 1),
+            "deadline_epoch": execution_deadline,
         }
     route["route_verification"] = {
         **verification,
@@ -3780,7 +4018,8 @@ def _tool_plan_itinerary(args, ctx):
             "minimum_travel_min": minimum_travel,
             "reported_travel_min": round(travel, 1),
             "total_duration_min": round(total, 1),
-            "time_budget_min": round(budget, 1),
+            "time_budget_min": round(effective_budget, 1),
+            "deadline_epoch": execution_deadline,
         },
     }
     route_artifact = dict(artifact) if isinstance(artifact, dict) else {}

@@ -5,7 +5,7 @@ const vm = require('node:vm');
 
 function navigation(options = {}) {
   let now = 100000;
-  const cards = [], paths = [], requests = [], toasts = [];
+  const cards = [], paths = [], requests = [], toasts = [], conditionalChoices = [], conditionalExpirations = [], conditionalStates = [];
   const map = { on() {}, off() {}, removeLayer() {}, getZoom() { return 17; }, panTo() {} };
   const marker = { addTo() { return this; }, setLatLng() {}, getElement() { return null; } };
   const context = vm.createContext({
@@ -28,9 +28,12 @@ function navigation(options = {}) {
     { type: 'arrive', action: 'arrive', cumulative_m: 193 }] };
   nav.start({ map, routeData, request: options.request || { end: routeData.end || null },
   onCard(card) { cards.push(card); }, onProgress(path) { paths.push(path); },
-  onToast(message) { toasts.push(message); } });
+  onToast(message) { toasts.push(message); },
+  onConditionalChoice(route, outcome, routeLabel) { conditionalChoices.push({ route, outcome, routeLabel }); },
+  onConditionalExpired(selection) { conditionalExpirations.push(selection); },
+  onConditionalStateChange(state) { conditionalStates.push(state); } });
   return {
-    nav, cards, paths, requests, toasts,
+    nav, cards, paths, requests, toasts, conditionalChoices, conditionalExpirations, conditionalStates,
     fix(lng, lat = 30, location = {}) {
       now += 1000;
       nav.onFix({ gcjLat: lat, gcjLng: lng, lng, lat, accuracy: 5,
@@ -38,6 +41,34 @@ function navigation(options = {}) {
     },
     elapse(ms) { now += ms; },
   };
+}
+
+function conditionalRouteData({ sharedPrefixEdgeCount = 1, cutoff = 300, distance = 100 } = {}) {
+  const common = [{ lat: 30, lng: 114 }, { lat: 30, lng: 114.001 }];
+  const option = (id, endLng) => ({
+    mode: 'walk',
+    recommended: [...common, { lat: 30, lng: endLng }],
+    steps: [],
+    route_state: { route_id: id, end: { name: '终点' } },
+  });
+  const fallback = option('safe-route', 114.002);
+  fallback.conditional_execution_policy = {
+    status: 'ready', fallback_label: '未知备选',
+    shared_prefix_edge_count: sharedPrefixEdgeCount,
+    shared_prefix_distance_m: distance,
+    observation_cutoff_after_start_s: cutoff,
+    branches: [
+      { label: '开放路线', observation_outcome: 'verified_open', action: 'select_route', route_label: '开放路线' },
+      { label: '封闭路线', observation_outcome: 'verified_closed', action: 'select_route', route_label: '封闭路线' },
+      { label: '未知备选', observation_outcome: 'unknown', action: 'follow_fallback', route_label: '未知备选' },
+    ],
+    route_options: {
+      '开放路线': option('open-route', 114.003),
+      '封闭路线': option('closed-route', 114.004),
+      '未知备选': fallback,
+    },
+  };
+  return fallback;
 }
 
 test('stationary fixes do not send the estimated time toward infinity', () => {
@@ -57,6 +88,58 @@ test('route progress starts at the projected position and advances along the rem
   n.fix(114.0015);
   assert.ok(Math.abs(n.paths[1][0].lng - 114.0015) < 1e-8);
   assert.equal(n.paths[1].length, 2);
+  n.nav.stop();
+});
+
+test('verified result selects its precomputed branch while the common prefix and cutoff remain active', () => {
+  const routeData = conditionalRouteData();
+  const n = navigation({ routeData });
+  n.fix(114.00045);
+
+  const selection = n.nav.selectConditionalOutcome('verified_open');
+
+  assert.deepEqual(JSON.parse(JSON.stringify(selection)), {
+    ok: true, outcome: 'verified_open', routeLabel: '开放路线',
+  });
+  assert.equal(n.conditionalChoices.length, 1);
+  assert.equal(n.conditionalChoices[0].route.route_state.route_id, 'open-route');
+  assert.equal(n.nav.getConditionalState().locked, true);
+  n.nav.stop();
+});
+
+test('the navigator locks to fallback when GPS reaches the fork before confirmation', () => {
+  const routeData = conditionalRouteData({ distance: 100 });
+  const n = navigation({ routeData });
+  n.fix(114.001);
+
+  assert.equal(n.conditionalExpirations.length, 1);
+  assert.equal(n.conditionalExpirations[0].routeLabel, '未知备选');
+  assert.equal(n.nav.selectConditionalOutcome('verified_open').reason, 'already_resolved');
+  assert.equal(n.nav.getConditionalState().outcome, 'unknown');
+  n.nav.stop();
+});
+
+test('late or poorly matched location cannot authorize an open or closed branch', () => {
+  const late = navigation({ routeData: conditionalRouteData() });
+  late.elapse(300001);
+  assert.equal(late.nav.selectConditionalOutcome('verified_open').reason, 'cutoff_reached');
+  assert.equal(late.conditionalExpirations.length, 1);
+  late.nav.stop();
+
+  const inaccurate = navigation({ routeData: conditionalRouteData() });
+  inaccurate.fix(114.0003, 30, { accuracy: 70 });
+  assert.equal(inaccurate.nav.selectConditionalOutcome('verified_closed').reason, 'position_unreliable');
+  assert.equal(inaccurate.conditionalChoices.length, 0);
+  inaccurate.nav.stop();
+});
+
+test('a policy with no shared prefix expires at navigation start and requires a predeparture choice', () => {
+  const routeData = conditionalRouteData({ sharedPrefixEdgeCount: 0, cutoff: 0, distance: 0 });
+  const n = navigation({ routeData });
+
+  assert.equal(n.conditionalExpirations.length, 1);
+  assert.equal(n.nav.getConditionalState().requiresPredepartureCheck, true);
+  assert.equal(n.nav.selectConditionalOutcome('verified_open').reason, 'already_resolved');
   n.nav.stop();
 });
 

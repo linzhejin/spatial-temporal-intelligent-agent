@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta, timezone
+
 from agents import tools
 
 
@@ -181,6 +183,10 @@ def test_plan_route_schema_exposes_counterfactual_scenarios():
 
     assert properties["decision_scenarios"]["maxItems"] == 4
     assert properties["decision_question"]["maxLength"] == 240
+    assert properties["execution_policy"]["required"] == ["fallback_label", "arrival_deadline"]
+    assert properties["decision_scenarios"]["items"]["properties"]["observation_outcome"]["enum"] == [
+        "verified_open", "verified_closed", "unknown",
+    ]
 
 
 def test_public_plan_route_executor_dispatches_counterfactual_requests(monkeypatch):
@@ -199,3 +205,115 @@ def test_public_plan_route_executor_dispatches_counterfactual_requests(monkeypat
 
     assert result == expected_result
     assert artifact == expected_artifact
+
+
+def test_conditional_route_returns_shared_prefix_policy_and_unknown_fallback(monkeypatch):
+    now = datetime.now(timezone.utc).timestamp()
+    deadline = datetime.fromtimestamp(now + 10 * 60, timezone.utc).isoformat()
+    monkeypatch.setattr(tools, "_query_scene_evidence", lambda *_args, **_kwargs: (None, None))
+    monkeypatch.setattr(tools, "_prepare_route_context", lambda *_args, **_kwargs: ({
+        "_route_graph_snapshot": object(),
+        "_route_conditions_snapshot": [],
+        "_route_event_history_snapshot": [],
+        "_route_weather_snapshot": {"live": None},
+        "_route_condition_version_snapshot": [],
+    }, None))
+    monkeypatch.setattr(tools, "_conditional_prefix_durations", lambda *_args: {
+        "确认开放": 120, "确认封闭": 130, "未知或超时": 125,
+    })
+    monkeypatch.setattr(tools, "_conditional_prefix_distance_m", lambda *_args: 80)
+
+    def plan(args, _context):
+        closed = bool((args.get("constraints") or {}).get("excluded_edge_ids"))
+        edges = ([(1, 2, 0), (2, 5, 0), (5, 4, 0)] if closed
+                 else [(1, 2, 0), (2, 3, 0), (3, 4, 0)])
+        route = _route(edges)
+        route["duration_min"] = 5.0 if closed else 3.0
+        route["recommended"] = [
+            {"lng": 114.0, "lat": 30.0}, {"lng": 114.001, "lat": 30.0},
+            {"lng": 114.002, "lat": 30.0},
+        ]
+        route.update({"start": {"name": "A"}, "end": {"name": "B"},
+                      "steps": [], "distance_m": 300, "recommended_length_m": 300})
+        route["route_state"].update({
+            "hard_constraints": args.get("constraints") or {},
+            "travel_mode": "walk",
+        })
+        route["route_verification"] = {"status": "pass", "field_truth_verified": False}
+        return route, {"route": route}
+
+    monkeypatch.setattr(tools, "_tool_plan_route", plan)
+    args = {
+        "start": {"name": "A"}, "end": {"name": "B"}, "mode": "walk",
+        "decision_question": "前方道路是否已核实开放？",
+        "execution_policy": {"fallback_label": "未知或超时", "arrival_deadline": deadline},
+        "decision_scenarios": [
+            {"label": "确认开放", "observation_outcome": "verified_open",
+             "overrides": {"constraints": {"excluded_edge_ids": []}}},
+            {"label": "确认封闭", "observation_outcome": "verified_closed",
+             "overrides": {"constraints": {"excluded_edge_ids": [[2, 3, 0]]}}},
+            {"label": "未知或超时", "observation_outcome": "unknown",
+             "overrides": {"constraints": {"excluded_edge_ids": [[2, 3, 0]]}}},
+        ],
+    }
+
+    result, artifact = tools._tool_plan_route_scenarios(
+        args, {"query": "走到B", "_route_plan_now_epoch": now},
+    )
+
+    assert result.get("decision_status") == "conditional_policy_ready", result
+    policy = result["conditional_execution_policy"]
+    assert policy["status"] == "ready"
+    assert policy["shared_prefix_edge_ids"] == [[1, 2, 0]]
+    assert policy["shared_prefix_distance_m"] == 80
+    assert policy["observation_cutoff_after_start_s"] == 120
+    assert policy["fallback_label"] == "未知或超时"
+    assert policy["route_options"]["确认开放"]["recommended"]
+    assert policy["route_options"]["确认开放"]["route_state"]["travel_mode"] == "walk"
+    assert artifact["route"]["recommended_edge_ids"] == [(1, 2, 0), (2, 5, 0), (5, 4, 0)]
+
+
+def test_conditional_route_rejects_fallback_that_cannot_meet_deadline(monkeypatch):
+    now = datetime.now(timezone.utc).timestamp()
+    deadline = datetime.fromtimestamp(now + 4 * 60, timezone.utc).isoformat()
+    monkeypatch.setattr(tools, "_query_scene_evidence", lambda *_args, **_kwargs: (None, None))
+    monkeypatch.setattr(tools, "_prepare_route_context", lambda *_args, **_kwargs: ({
+        "_route_graph_snapshot": object(), "_route_conditions_snapshot": [],
+        "_route_event_history_snapshot": [], "_route_weather_snapshot": {"live": None},
+        "_route_condition_version_snapshot": [],
+    }, None))
+    monkeypatch.setattr(tools, "_conditional_prefix_durations", lambda *_args: {
+        "确认开放": 60, "确认封闭": 60, "未知或超时": 60,
+    })
+    monkeypatch.setattr(tools, "_conditional_prefix_distance_m", lambda *_args: 60)
+
+    def plan(args, _context):
+        closed = bool((args.get("constraints") or {}).get("excluded_edge_ids"))
+        route = _route([(1, 2, 0), (2, 5, 0)] if closed else [(1, 2, 0), (2, 3, 0)])
+        route["duration_min"] = 6.0 if closed else 2.0
+        route["route_state"].update({"hard_constraints": args.get("constraints") or {}})
+        route["route_verification"] = {"status": "pass"}
+        return route, {"route": route}
+
+    monkeypatch.setattr(tools, "_tool_plan_route", plan)
+    args = {
+        "start": {"name": "A"}, "end": {"name": "B"},
+        "decision_question": "道路是否开放？",
+        "execution_policy": {"fallback_label": "未知或超时", "arrival_deadline": deadline},
+        "decision_scenarios": [
+            {"label": "确认开放", "observation_outcome": "verified_open",
+             "overrides": {"constraints": {"excluded_edge_ids": []}}},
+            {"label": "确认封闭", "observation_outcome": "verified_closed",
+             "overrides": {"constraints": {"excluded_edge_ids": [[2, 3, 0]]}}},
+            {"label": "未知或超时", "observation_outcome": "unknown",
+             "overrides": {"constraints": {"excluded_edge_ids": [[2, 3, 0]]}}},
+        ],
+    }
+
+    result, artifact = tools._tool_plan_route_scenarios(
+        args, {"query": "走到B", "_route_plan_now_epoch": now},
+    )
+
+    assert result.get("decision_status") == "conditional_policy_not_certified", result
+    assert result["conditional_execution_policy"]["reason"] == "fallback_misses_deadline"
+    assert artifact is None

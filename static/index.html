@@ -21,7 +21,7 @@
 
     <!-- Leaflet 1.9.4（本地化部署）；底图/POI/路线全站统一 GCJ-02，OSM 路网仅在后端 WGS-84 计算 -->
     <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
-    <link rel="stylesheet" href="/css/style.css?v=20261205-greenery-pareto-v1">
+    <link rel="stylesheet" href="/css/style.css?v=20261214-conditional-execution-v1">
 </head>
 <body>
 
@@ -85,6 +85,17 @@
 
             <!-- GPS 弱网提示 -->
             <div class="nav-gps-warn" id="nav-gps-warn" hidden>GPS 信号弱，位置更新可能延迟</div>
+            <section class="nav-conditional-card" id="nav-conditional-card" hidden
+                     aria-labelledby="nav-conditional-title">
+                <strong id="nav-conditional-title">前方路线待查证</strong>
+                <p id="nav-conditional-copy"></p>
+                <div class="conditional-route-actions">
+                    <button type="button" data-conditional-outcome="verified_open">已核实开放</button>
+                    <button type="button" data-conditional-outcome="verified_closed">已核实封闭</button>
+                    <button type="button" data-conditional-outcome="unknown">未知/超时</button>
+                </div>
+                <p id="nav-conditional-status" role="status" aria-live="polite"></p>
+            </section>
 
             <!-- 重居中按钮（拖拽地图后出现） -->
             <div class="nav-zoom" aria-label="地图缩放">
@@ -241,6 +252,17 @@
                     </div>
                 </div>
                 <p class="route-environment-summary navigation-only" id="route-environment-summary" hidden></p>
+                <section class="conditional-route-card navigation-only" id="conditional-route-card" hidden
+                         aria-labelledby="conditional-route-title">
+                    <strong id="conditional-route-title">条件路线：查证后选择</strong>
+                    <p id="conditional-route-copy"></p>
+                    <div class="conditional-route-actions">
+                        <button type="button" data-conditional-outcome="verified_open">我已核实：开放</button>
+                        <button type="button" data-conditional-outcome="verified_closed">我已核实：封闭</button>
+                        <button type="button" data-conditional-outcome="unknown">仍未知，走保底</button>
+                    </div>
+                    <p id="conditional-route-status" role="status" aria-live="polite"></p>
+                </section>
 
                 <!-- 手机端：开始实时导航（语音播报 + 偏航重算） -->
                 <button type="button" class="start-nav-btn navigation-only" id="start-nav-btn">
@@ -587,11 +609,11 @@
     <!-- 语音输入：Web Speech API / APK 原生 ASR -->
     <script src="/js/voice-input.js?v=20261129-voice-continuous-v1"></script>
     <!-- 实时导航引擎：投影/偏航重算/指令状态机/北朝上跟随 -->
-    <script src="/js/navigation.js?v=20261205-hmm-mapmatch-v1"></script>
+    <script src="/js/navigation.js?v=20261214-conditional-execution-v1"></script>
     <!-- 路线状态事务：切换方式/偏好时原子提交，失败保留原路线 -->
     <script src="/js/route-state.js?v=20260928b"></script>
     <script src="/js/route-delta.js?v=20261204-pareto-route-delta-v1"></script>
-    <script src="/js/app.js?v=20261205-navigation-service-v1"></script>
+    <script src="/js/app.js?v=20261214-conditional-execution-v1"></script>
     <script>
         if ('serviceWorker' in navigator && window.isSecureContext) {
             window.addEventListener('load', function () {

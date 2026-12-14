@@ -683,6 +683,53 @@ body {
     line-height: 1.45;
 }
 
+.conditional-route-card {
+    margin: 8px 0 12px;
+    padding: 12px;
+    border: 1px solid #e4b8aa;
+    border-left: 4px solid var(--cherry-deep);
+    border-radius: var(--radius-md);
+    background: #fffaf6;
+    color: var(--ink);
+}
+.conditional-route-card > strong,
+.nav-conditional-card > strong { display: block; font-size: 0.94rem; }
+.conditional-route-card > p,
+.nav-conditional-card > p {
+    margin: 5px 0 8px;
+    color: var(--ink-soft);
+    font-size: 0.82rem;
+    line-height: 1.4;
+}
+.conditional-route-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.conditional-route-actions button {
+    min-height: 44px;
+    padding: 8px 11px;
+    border: 1px solid #c9b7ae;
+    border-radius: 11px;
+    background: #fff;
+    color: var(--ink);
+    font: inherit;
+    font-size: 0.82rem;
+    font-weight: 650;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+.conditional-route-actions button:first-child {
+    border-color: #6d9b78;
+    color: #275a3c;
+}
+.conditional-route-actions button:last-child {
+    border-color: #d6a277;
+    color: #704624;
+}
+.conditional-route-actions button:disabled { opacity: 0.48; cursor: not-allowed; }
+body.is-navigation-mode .conditional-route-card.navigation-only { display: block !important; }
+body.is-navigation-mode .conditional-route-card.navigation-only[hidden] { display: none !important; }
+
+#conditional-route-status,
+#nav-conditional-status { min-height: 1.2em; margin-bottom: 0; }
+
 .route-strategy-btn:active { transform: scale(0.97); }
 
 .route-strategy-btn:disabled {
@@ -2746,6 +2793,32 @@ body.nav-running .whu-locate-btn { opacity: 0; pointer-events: none; }
 }
 .nav-gps-warn[hidden] { display: none; }
 
+.nav-conditional-card {
+    position: absolute;
+    top: calc(142px + env(safe-area-inset-top, 0px));
+    left: 12px;
+    right: 12px;
+    z-index: 1201;
+    padding: 11px 12px;
+    border: 1px solid rgba(208, 151, 126, 0.9);
+    border-left: 4px solid var(--cherry-deep);
+    border-radius: 15px;
+    background: rgba(255, 250, 246, 0.97);
+    box-shadow: 0 5px 22px rgba(30, 20, 15, 0.2);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    pointer-events: auto;
+}
+.nav-conditional-card[hidden] { display: none !important; }
+.nav-conditional-card .conditional-route-actions { gap: 5px; }
+.nav-conditional-card .conditional-route-actions button {
+    flex: 1 1 29%;
+    min-width: 92px;
+    min-height: 43px;
+    padding: 7px 8px;
+    font-size: 0.76rem;
+}
+
 /* 导航时保留明确的缩放操作，避免被顶部指令卡遮挡。 */
 .nav-zoom {
     position: absolute;
@@ -2956,6 +3029,11 @@ body.nav-running .whu-locate-btn { opacity: 0; pointer-events: none; }
 
 /* ---------- 移动端微调 ---------- */
 @media (max-width: 767px) {
+    .conditional-route-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .conditional-route-actions button { width: 100%; min-width: 0; }
+    .conditional-route-actions button:last-child { grid-column: 1 / -1; }
+    .nav-conditional-card .conditional-route-actions button { flex: none; }
+
     .nav-card__main { font-size: 1.15rem; }
     .nav-card__icon { width: 52px; height: 52px; }
     .nav-bottom__dist { font-size: 1.2rem; }
@@ -2967,6 +3045,12 @@ body.nav-running .whu-locate-btn { opacity: 0; pointer-events: none; }
     /* 导航中：地图占满整屏（高德同款沉浸态），退出导航恢复 */
     body.nav-running { grid-template-rows: 1fr; }
     body.nav-running .chat-panel { display: none; }
+}
+
+@media (max-height: 480px) {
+    .nav-conditional-card { top: calc(122px + env(safe-area-inset-top, 0px)); padding: 8px 10px; }
+    .nav-conditional-card > p { margin: 3px 0 5px; }
+    .nav-conditional-card .conditional-route-actions button { min-height: 38px; }
 }
 
 

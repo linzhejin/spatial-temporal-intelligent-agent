@@ -36,14 +36,14 @@ test('deployed app bundle uses a fresh and consistent service-worker cache key',
   assert.notEqual(htmlAsset[2], '20261104-repeat-dining-v9');
   assert.notEqual(htmlAsset[2], '20261106-model-session-v1');
   assert.notEqual(htmlStylesheet[2], '20261104-legend-v4');
-  assert.equal(htmlAsset[2], '20261205-navigation-service-v1');
-  assert.equal(htmlStylesheet[2], '20261205-greenery-pareto-v1');
+  assert.equal(htmlAsset[2], '20261214-conditional-execution-v1');
+  assert.equal(htmlStylesheet[2], '20261214-conditional-execution-v1');
   assert.equal(htmlVoice[1], workerVoice[1]);
   assert.equal(htmlVoice[2], '20261205-priority-voice-v1');
   assert.equal(htmlNavigation[1], workerNavigation[1]);
-  assert.equal(htmlNavigation[2], '20261205-hmm-mapmatch-v1');
-  assert.equal(cacheVersion[1], '149');
-  assert.ok(Number(cacheVersion[1]) > 148);
+  assert.equal(htmlNavigation[2], '20261214-conditional-execution-v1');
+  assert.equal(cacheVersion[1], '150');
+  assert.ok(Number(cacheVersion[1]) > 149);
 });
 
 test('route delta module is versioned and precached with the app shell', () => {

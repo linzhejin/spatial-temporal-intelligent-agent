@@ -65,6 +65,7 @@
         roadConditionMonitorTimer: null,
         roadConditionMonitorInFlight: false,
         roadConditionMonitorLastPreviewKey: null,
+        conditionalRouteStale: null,
         roadConditionPendingPreview: null,
         requestSeq: 0,  // 请求序号：防止先发的请求后返回覆盖后发请求的结果
         conversationEpoch: 0, // 显式重置后使在途请求失效
@@ -86,6 +87,7 @@
         mobilePaneHeight: null,
         mobilePaneRatio: 0.55,
         latestRoute: null,       // 最近一次路径响应完整数据（含 steps，供开始导航）
+        conditionalRouteSelection: null,
         locSubscribers: [],      // 定位更新订阅者（导航引擎用），不干预蓝点渲染
         _navUnsubscribe: null,   // 导航引擎的定位订阅注销函数
         productMode: null,       // navigation（手机/App）/ planning（电脑）
@@ -472,6 +474,12 @@
                     state.pendingServerQuestion = parsed.pendingServerQuestion || null;
                     state.pendingServerTaskTurnId = Number.isInteger(parsed.pendingServerTaskTurnId)
                         ? parsed.pendingServerTaskTurnId : 0;
+                    var savedSelection = parsed.conditionalRouteSelection;
+                    if (savedSelection && typeof savedSelection === 'object'
+                            && ['verified_open', 'verified_closed', 'unknown'].indexOf(savedSelection.outcome) >= 0
+                            && savedSelection.baseRouteId && savedSelection.selectedRouteId) {
+                        state.conditionalRouteSelection = savedSelection;
+                    }
                     if (state.routeStore && parsed.routeState) state.routeStore.replace(parsed.routeState);
                 }
             }
@@ -482,9 +490,11 @@
 
     function saveContext() {
         try {
+            state.conditionalRouteSelection = conditionalSelectionForRoute(state.latestRoute);
             localStorage.setItem(getContextKey(), JSON.stringify({
                 history: state.conversationHistory,
                 routeState: state.routeStore ? state.routeStore.current() : null,
+                conditionalRouteSelection: state.conditionalRouteSelection,
                 pendingIntent: state.pendingIntent,
                 pendingServerTaskId: state.pendingServerTaskId,
                 pendingServerTaskRevision: state.pendingServerTaskRevision,
@@ -532,6 +542,7 @@
                 showTopBanner('校园路况已更新，请按最新路况重新规划。', 'warning');
                 return;
             }
+            result = restoreConditionalRouteSelection(result);
             syncModeFromServer(result);
             renderRoute(result);
             showResults(result);
@@ -2243,11 +2254,25 @@
                 clearRoadConditionUpdateNotice();
                 return false;
             }
-            if (!data || !data.active_event_version
-                    || data.active_event_version === latest.road_condition_version) {
+            if (!data || !data.active_event_version) {
                 clearRoadConditionUpdateNotice();
                 return false;
             }
+            if (data.active_event_version === latest.road_condition_version) {
+                if (state.conditionalRouteStale
+                        && state.conditionalRouteStale.routeId === routeId) {
+                    state.conditionalRouteStale = null;
+                    updateConditionalRouteControls(state.latestRoute);
+                }
+                clearRoadConditionUpdateNotice();
+                return false;
+            }
+            state.conditionalRouteStale = {
+                routeId: routeId,
+                activeVersion: String(data.active_event_version),
+                routeVersion: String(latest.road_condition_version || ''),
+            };
+            updateConditionalRouteControls(state.latestRoute);
             var previewKey = routeId + ':' + data.active_event_version;
             if (state.roadConditionMonitorLastPreviewKey === previewKey) return false;
             state.roadConditionMonitorLastPreviewKey = previewKey;
@@ -2972,6 +2997,26 @@
                 trackEvent('nav_arrive', { mode: route.mode || 'walk' });
             },
             onToast: showNavToast,
+            onConditionalChoice: function (routeData, outcome, routeLabel) {
+                applyConditionalRouteChoice(routeData, outcome, routeLabel, true);
+            },
+            onConditionalExpired: function (selection) {
+                var currentRoute = state.latestRoute;
+                var currentPolicy = currentRoute && currentRoute.conditional_execution_policy;
+                if (!currentPolicy || !selection) return;
+                var nextPolicy = Object.assign({}, currentPolicy, {
+                    selected_outcome: 'unknown',
+                    selected_route_label: currentPolicy.fallback_label,
+                    selected_at_epoch: Date.now() / 1000,
+                });
+                state.latestRoute = Object.assign({}, currentRoute, {
+                    conditional_execution_policy: nextPolicy,
+                });
+                updateConditionalRouteControls(state.latestRoute);
+            },
+            onConditionalStateChange: function (snapshot) {
+                updateConditionalRouteControls(state.latestRoute, snapshot);
+            },
             onRouteState: function (nextRouteState) {
                 adoptRouteState({ route_state: nextRouteState });
             },
@@ -2992,6 +3037,7 @@
                     if (overlay) overlay.hidden = true;
                     if (state._navUnsubscribe) { state._navUnsubscribe(); state._navUnsubscribe = null; }
                     if (state.latestRoute) renderRoute(state.latestRoute);
+                    updateConditionalRouteControls(state.latestRoute);
                     refreshNavigationMapSize();
                 }
             },
@@ -3009,6 +3055,8 @@
 
         document.body.classList.add('nav-running');
         if (overlay) overlay.hidden = false;
+        updateConditionalRouteControls(route, Nav.getConditionalState
+            ? Nav.getConditionalState() : null);
         refreshNavigationMapSize();
         state._navUnsubscribe = subscribeLocation(function (loc) { Nav.onFix(loc); });
 
@@ -3230,6 +3278,7 @@
         state.pendingServerQuestion = null;
         state.pendingServerTaskTurnId = 0;
         state.latestRoute = null;
+        state.conditionalRouteSelection = null;
         state.serverConversationId = null;
         state.restoredPending = null;
         try { localStorage.removeItem(getServerConversationKey()); } catch (e) {}
@@ -3507,6 +3556,7 @@
         var resultChatContent = document.getElementById('chat-content');
         var followLatestMessage = chatIsNearLatest(resultChatContent);
         adoptRouteState(data);
+        updateConditionalRouteControls(data);
         // 隐藏欢迎气泡
         var welcomeBubble = document.getElementById('welcome-bubble');
         var shortcutCards = document.getElementById('shortcut-cards-row');
@@ -4855,7 +4905,267 @@
         if ((Array.isArray(data.steps) && data.steps.length) || poiCount) {
             overview += ' 分段路线和地点名单可展开查看。';
         }
+        var executionPolicy = data.conditional_execution_policy;
+        if (executionPolicy && executionPolicy.status === 'ready') {
+            var cutoffSeconds = Number(executionPolicy.observation_cutoff_after_start_s);
+            var cutoffText = Number.isFinite(cutoffSeconds) && cutoffSeconds > 0
+                ? (cutoffSeconds < 60 ? Math.ceil(cutoffSeconds) + ' 秒' : Math.ceil(cutoffSeconds / 60) + ' 分钟')
+                : '';
+            var openBranch = (executionPolicy.branches || []).find(function (branch) {
+                return branch && branch.observation_outcome === 'verified_open';
+            });
+            var fallbackLabel = String(executionPolicy.fallback_label || '保底路线').slice(0, 48);
+            var openBranchAction = openBranch && openBranch.action === 'follow_fallback'
+                ? '仍沿“' + fallbackLabel + '”保底路线（该情景模型估时不满足到达时限）'
+                : '采用“' + String(openBranch ? openBranch.label : '开放路线').slice(0, 48) + '”路线';
+            var checkQuestion = String(executionPolicy.query || '前方道路是否开放').slice(0, 100);
+            if (executionPolicy.shared_prefix_edge_count > 0) {
+                overview += ' 执行安排：先沿 ' + executionPolicy.shared_prefix_edge_count
+                    + ' 段共同路段前进，同时核实“' + checkQuestion + '”；'
+                    + (cutoffText ? '导航开始后约 ' + cutoffText + '内' : '到分岔点前')
+                    + '确认开放后' + openBranchAction
+                    + '，否则沿“' + fallbackLabel + '”备选继续。';
+            } else {
+                overview += ' 执行安排：出发前先核实“' + checkQuestion
+                    + '”；未在起步前得到匹配确认，就沿“' + fallbackLabel + '”备选出发。';
+            }
+            if (executionPolicy.arrival_deadline_epoch) {
+                var deadlineDate = new Date(Number(executionPolicy.arrival_deadline_epoch) * 1000);
+                if (Number.isFinite(deadlineDate.getTime())) {
+                    overview += ' 保底路线按当前估时可在 '
+                        + deadlineDate.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+                        + ' 前到达。';
+                }
+            }
+        }
         return overview;
+    }
+
+    function conditionalBranchForOutcome(policy, outcome) {
+        var branches = policy && Array.isArray(policy.branches) ? policy.branches : [];
+        return branches.find(function (branch) {
+            return branch && branch.observation_outcome === outcome;
+        }) || null;
+    }
+
+    function conditionalRouteForOutcome(policy, outcome) {
+        var branch = conditionalBranchForOutcome(policy, outcome);
+        if (!branch) return null;
+        var routeLabel = branch.action === 'follow_fallback'
+            ? policy.fallback_label : (branch.route_label || branch.label);
+        var route = policy.route_options && policy.route_options[routeLabel];
+        return route && route.route_state && Array.isArray(route.recommended)
+            ? { route: route, routeLabel: routeLabel, branch: branch } : null;
+    }
+
+    function conditionalSelectionForRoute(routeData) {
+        var policy = routeData && routeData.conditional_execution_policy;
+        var outcome = policy && policy.selected_outcome;
+        if (!policy || policy.status !== 'ready'
+                || ['verified_open', 'verified_closed', 'unknown'].indexOf(outcome) < 0) return null;
+        var fallback = policy.route_options && policy.route_options[policy.fallback_label];
+        var choice = conditionalRouteForOutcome(policy, outcome);
+        var baseState = fallback && fallback.route_state;
+        var selectedState = choice && choice.route.route_state;
+        if (!baseState || !selectedState || !baseState.route_id || !selectedState.route_id
+                || String(routeData.route_state && routeData.route_state.route_id || '')
+                    !== String(selectedState.route_id)) return null;
+        return {
+            baseRouteId: String(baseState.route_id),
+            selectedRouteId: String(selectedState.route_id),
+            dataVersion: String(baseState.data_version || ''),
+            roadConditionVersion: String(baseState.road_condition_version || ''),
+            outcome: outcome,
+        };
+    }
+
+    function restoreConditionalRouteSelection(routeData) {
+        var saved = state.conditionalRouteSelection;
+        var policy = routeData && routeData.conditional_execution_policy;
+        var fallback = policy && policy.route_options
+            && policy.route_options[policy.fallback_label];
+        var baseState = fallback && fallback.route_state;
+        if (!saved || !baseState || String(baseState.route_id || '') !== String(saved.baseRouteId || '')
+                || String(baseState.data_version || '') !== String(saved.dataVersion || '')
+                || String(baseState.road_condition_version || '') !== String(saved.roadConditionVersion || '')) {
+            state.conditionalRouteSelection = null;
+            return routeData;
+        }
+        var choice = conditionalRouteForOutcome(policy, saved.outcome);
+        var selectedState = choice && choice.route.route_state;
+        if (!choice || !selectedState
+                || String(selectedState.route_id || '') !== String(saved.selectedRouteId || '')) {
+            state.conditionalRouteSelection = null;
+            return routeData;
+        }
+        var selectedPolicy = Object.assign({}, policy, {
+            selected_outcome: saved.outcome,
+            selected_route_label: choice.routeLabel,
+        });
+        var restored = Object.assign({}, choice.route, {
+            conditional_execution_policy: selectedPolicy,
+        });
+        state.latestRoute = restored;
+        if (state.routeStore) state.routeStore.replace(restored.route_state);
+        return restored;
+    }
+
+    function updateConditionalRouteControls(routeData, navSnapshot) {
+        var policy = routeData && routeData.conditional_execution_policy;
+        var routeOptions = policy && policy.route_options;
+        var hasPolicy = !!(policy && policy.status === 'ready' && routeOptions
+            && routeOptions[policy.fallback_label]);
+        var navigation = window.WhuWalkerNavigation;
+        var navActive = !!(navigation && navigation.isActive());
+        var resultCard = document.getElementById('conditional-route-card');
+        var navCard = document.getElementById('nav-conditional-card');
+        if (resultCard) resultCard.hidden = !hasPolicy || navActive;
+        if (navCard) navCard.hidden = !hasPolicy || !navActive;
+        if (!hasPolicy) return;
+
+        var snapshot = navSnapshot || (navActive && navigation.getConditionalState
+            ? navigation.getConditionalState() : null);
+        var stale = state.conditionalRouteStale;
+        var routeId = String(routeData.route_state && routeData.route_state.route_id || '');
+        var policyStale = !!(stale && stale.routeId === routeId
+            && stale.activeVersion !== stale.routeVersion);
+        var selectedOutcome = (snapshot && snapshot.locked && snapshot.outcome)
+            || policy.selected_outcome || null;
+        var noPrefix = Number(policy.shared_prefix_edge_count) <= 0;
+        var cutoffSeconds = Number(policy.observation_cutoff_after_start_s);
+        var cutoffText = Number.isFinite(cutoffSeconds) && cutoffSeconds > 0
+            ? (cutoffSeconds < 60 ? Math.ceil(cutoffSeconds) + ' 秒' : Math.ceil(cutoffSeconds / 60) + ' 分钟')
+            : '分岔前';
+        var resultCopy = document.getElementById('conditional-route-copy');
+        if (resultCopy) {
+            resultCopy.textContent = selectedOutcome
+                ? '已选择“' + String(policy.selected_route_label || policy.fallback_label)
+                    + '”。导航将沿此分支前进；开始前可重新核实并更改。'
+                : noPrefix
+                    ? '情景路线从起点就分开。请出发前核实道路；无法确认时沿保底路线出发。系统不会把没有消息当作开放。'
+                    : '路线先沿 ' + Number(policy.shared_prefix_edge_count) + ' 段共同路段前进。导航开始后请在约 '
+                        + cutoffText + ' 内核实；未知或超时会继续走保底路线。查证结果由你确认，系统不会自动判定现场通行。';
+            if (policyStale) {
+                resultCopy.textContent = '道路事件版本已更新，预先计算的条件分支已过期。请重新规划后再选择；当前界面不会把旧分支当作最新路况。';
+            }
+        }
+
+        var navCopy = document.getElementById('nav-conditional-copy');
+        if (navCopy) {
+            navCopy.textContent = selectedOutcome
+                ? (selectedOutcome === 'unknown'
+                    ? '本次未能确认道路状态，保底路线已锁定。'
+                    : '已核实并切换到“' + String(policy.selected_route_label || policy.fallback_label) + '”，本次路线选择已锁定。')
+                : snapshot && snapshot.requiresPredepartureCheck
+                    ? '此方案没有共同路段；本次沿保底路线导航。开放/封闭结果须在出发前选择。'
+                    : '请在分岔前核实“' + String(policy.query || '前方道路是否开放')
+                        + '”。未确认时系统会沿保底路线继续。';
+            if (policyStale) {
+                navCopy.textContent = '道路事件版本已更新，本次条件分支已过期。请先重新规划；当前不能依据旧分支切换。';
+            }
+        }
+
+        var resultStatus = document.getElementById('conditional-route-status');
+        var navStatus = document.getElementById('nav-conditional-status');
+        if (resultStatus) resultStatus.textContent = policyStale
+            ? '路况版本已更新，请重新规划后再选择条件路线。'
+            : selectedOutcome ? '已选结果：' + String(policy.selected_route_label || policy.fallback_label) : '';
+        if (navStatus) navStatus.textContent = snapshot && snapshot.locked
+            ? (snapshot.outcome === 'unknown'
+                ? '已锁定保底路线。' : '已锁定“' + String(snapshot.routeLabel || policy.selected_route_label || '') + '”分支。')
+            : snapshot && snapshot.cutoffRemainingS > 0
+                ? '查证截止约剩 ' + Math.ceil(snapshot.cutoffRemainingS) + ' 秒。'
+                : '';
+
+        [resultCard, navCard].filter(Boolean).forEach(function (card) {
+            card.querySelectorAll('[data-conditional-outcome]').forEach(function (button) {
+                var outcome = button.getAttribute('data-conditional-outcome');
+                var choice = conditionalRouteForOutcome(policy, outcome);
+                var disabledByNavigationBoundary = navActive && noPrefix && outcome !== 'unknown';
+                var lockedForNavigation = navActive && (!!(snapshot && snapshot.locked)
+                    || !!policy.selected_outcome);
+                button.disabled = !choice || policyStale || lockedForNavigation || disabledByNavigationBoundary;
+                if (choice && choice.branch.action === 'follow_fallback'
+                        && outcome !== 'unknown') {
+                    button.title = '该情景的模型估时不满足到达截止时间，将继续走保底路线。';
+                } else {
+                    button.removeAttribute('title');
+                }
+            });
+        });
+    }
+
+    function applyConditionalRouteChoice(route, outcome, routeLabel, fromNavigation) {
+        var current = state.latestRoute;
+        var existingPolicy = current && current.conditional_execution_policy;
+        if (!existingPolicy || !route || !route.route_state) return false;
+        var policy = Object.assign({}, existingPolicy, {
+            selected_outcome: outcome,
+            selected_route_label: routeLabel,
+            selected_at_epoch: Date.now() / 1000,
+        });
+        var nextRoute = Object.assign({}, route, { conditional_execution_policy: policy });
+        state.routeStore.replace(nextRoute.route_state);
+        state.latestRoute = nextRoute;
+        saveContext();
+        renderRoute(nextRoute);
+        showResults(nextRoute);
+        updateConditionalRouteControls(nextRoute);
+        trackEvent('conditional_route_selected', {
+            outcome: outcome, route_label: routeLabel, during_navigation: !!fromNavigation,
+        });
+        if (!fromNavigation) {
+            showTopBanner('已选择“' + routeLabel + '”路线；开始导航后将按此分支执行。', 'info');
+        }
+        return true;
+    }
+
+    function handleConditionalRouteClick(event) {
+        var button = event.target && event.target.closest
+            ? event.target.closest('[data-conditional-outcome]') : null;
+        if (!button) return;
+        event.preventDefault();
+        var outcome = button.getAttribute('data-conditional-outcome');
+        var policy = state.latestRoute && state.latestRoute.conditional_execution_policy;
+        if (!policy || policy.status !== 'ready') return;
+        var stale = state.conditionalRouteStale;
+        var currentRouteId = String(state.latestRoute.route_state
+            && state.latestRoute.route_state.route_id || '');
+        if (stale && stale.routeId === currentRouteId
+                && stale.activeVersion !== stale.routeVersion) {
+            var staleMessage = '路况版本已更新，条件路线已失效，请重新规划。';
+            var staleStatus = document.getElementById('conditional-route-status');
+            if (staleStatus) staleStatus.textContent = staleMessage;
+            showTopBanner(staleMessage, 'warning');
+            return;
+        }
+
+        var navigation = window.WhuWalkerNavigation;
+        if (navigation && navigation.isActive()) {
+            var selection = navigation.selectConditionalOutcome(outcome);
+            if (selection && selection.ok) return;
+            var message = selection && selection.reason === 'position_unreliable'
+                ? '定位不够准确，先沿保底路线；定位恢复后再查证。'
+                : selection && selection.reason === 'predeparture_only'
+                    ? '没有共同路段，请结束导航后在出发前选择。'
+                    : selection && selection.reason === 'cutoff_reached'
+                        ? '已到分岔点或超过查证时限，继续走保底路线。'
+                        : selection && selection.reason === 'already_resolved'
+                            ? '本次分支已经锁定。' : '当前无法安全切换，继续沿保底路线。';
+            var status = document.getElementById('nav-conditional-status');
+            if (status) status.textContent = message;
+            showNavToast(message);
+            updateConditionalRouteControls(state.latestRoute, navigation.getConditionalState());
+            return;
+        }
+
+        var choice = conditionalRouteForOutcome(policy, outcome);
+        if (!choice) {
+            var resultStatus = document.getElementById('conditional-route-status');
+            if (resultStatus) resultStatus.textContent = '此路线分支不可用，仍保留当前保底路线。';
+            return;
+        }
+        applyConditionalRouteChoice(choice.route, outcome, choice.routeLabel, false);
     }
 
     function candidateRouteQuery(candidate) {
@@ -5430,6 +5740,7 @@
 
     function bindEvents() {
         bindMobilePanelResizer();
+        document.addEventListener('click', handleConditionalRouteClick);
         var nlInput = document.getElementById('nl-input');
         var submitBtn = document.getElementById('submit-btn');
         var quickChips = document.querySelectorAll('.quick-chip');
