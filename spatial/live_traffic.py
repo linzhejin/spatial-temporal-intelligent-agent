@@ -529,6 +529,25 @@ def match_traffic_roads(
     }
 
 
+def condition_version(conditions: list[dict]) -> str:
+    """Return a stable version for the matched drive-slowdown conditions only."""
+    material = []
+    for condition in conditions:
+        if not isinstance(condition, dict):
+            continue
+        edge = condition.get("edge") if isinstance(condition.get("edge"), dict) else {}
+        material.append({
+            "id": str(condition.get("id") or ""),
+            "cost_multiplier": condition.get("cost_multiplier"),
+            "directed_edges": edge.get("directed_edges") or [],
+        })
+    material.sort(key=lambda item: (
+        item["id"], json.dumps(item, sort_keys=True, separators=(",", ":")),
+    ))
+    encoded = json.dumps(material, sort_keys=True, separators=(",", ":"))
+    return "traffic-" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]
+
+
 def public_snapshot(snapshot: dict, matched: dict | None = None, *, limit: int = 20,
                     road_name: str | None = None) -> dict:
     """Return a tool-safe subset without raw geometry or provider request data."""

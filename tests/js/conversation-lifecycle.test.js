@@ -2388,6 +2388,161 @@ test('route preview suppresses unrelated road changes and only checks once per v
     assert.equal(h.state.routeStore.current().route_id, original.route_id);
 });
 
+test('fresh drive-traffic changes produce a route preview that needs user acceptance', async () => {
+    const h = harness();
+    const original = {
+        ...existingRoute(), route_id: 'drive-traffic-route', travel_mode: 'drive',
+        road_condition_version: 'roads-same',
+        start: { name: '信息学部', lng: 114.35, lat: 30.53 },
+        end: { name: '星湖园食堂', lng: 114.36, lat: 30.54 },
+    };
+    h.state.routeStore.replace(original);
+    h.state.latestRoute = {
+        route_state: original,
+        live_traffic: { status: 'ok', condition_version: 'traffic-before' },
+        recommended: [[114.35, 30.53], [114.36, 30.54]],
+        recommended_edge_ids: [[1, 2, 0]],
+        route_events: [], road_condition_overview: [],
+    };
+    const preview = {
+        recommended: [[114.35, 30.53], [114.355, 30.535], [114.36, 30.54]],
+        recommended_edge_ids: [[1, 4, 0], [4, 2, 0]],
+        recommended_length_m: 1600,
+        route_events: [{ id: 'traffic-new', source_label: '高德实时交通态势' }],
+        live_traffic: { status: 'ok', condition_version: 'traffic-after' },
+        route_state: { ...original, route_id: 'drive-traffic-preview' },
+    };
+    const currentPreview = {
+        ...preview,
+        recommended: [[114.35, 30.53], [114.357, 30.538], [114.36, 30.54]],
+        recommended_edge_ids: [[1, 5, 0], [5, 2, 0]],
+        live_traffic: { status: 'ok', condition_version: 'traffic-latest' },
+        route_state: { ...original, route_id: 'drive-traffic-latest-preview' },
+    };
+    const calls = [];
+    let versionReads = 0;
+    let routeReads = 0;
+    h.setRawApi(async (url, body) => {
+        calls.push({ url, body });
+        if (url === '/api/road-conditions?version_only=1&include_live_traffic=1') {
+            versionReads += 1;
+            return {
+                active_event_version: 'roads-same',
+                live_traffic_status: 'ok',
+                live_traffic_version: versionReads === 1 ? 'traffic-after' : 'traffic-latest',
+            };
+        }
+        if (url === '/api/route/replan') {
+            routeReads += 1;
+            return routeReads === 1 ? preview : currentPreview;
+        }
+        throw new Error('unexpected request ' + url);
+    });
+
+    await h.checkRoadConditionVersion();
+
+    const notice = h.context.document.getElementById('road-condition-update-notice');
+    assert.equal(notice.hidden, false);
+    assert.equal(h.state.routeStore.current().route_id, original.route_id);
+    assert.equal(routeReads, 1);
+    const accept = notice.children.find(child => child.dataset.action === 'accept-road-condition-preview');
+    assert.ok(accept);
+    await accept.onclick();
+    assert.equal(h.state.routeStore.current().route_id, original.route_id);
+    assert.equal(routeReads, 2);
+    const freshAccept = notice.children.find(child => child.dataset.action === 'accept-road-condition-preview');
+    assert.ok(freshAccept);
+    await freshAccept.onclick();
+    assert.equal(h.state.routeStore.current().route_id, 'drive-traffic-latest-preview');
+    assert.equal(h.state.latestRoute, currentPreview);
+});
+
+test('multimodal route polling includes traffic when a remaining leg uses driving', async () => {
+    const h = harness();
+    const route = {
+        ...existingRoute(), route_id: 'multimodal-traffic-route',
+        route_kind: 'multimodal', travel_mode: 'walk',
+        legs: [
+            { end: { name: '校门', type: 'poi' }, travel_mode: 'walk' },
+            { end: { name: '目的地', type: 'poi' }, travel_mode: 'drive' },
+        ],
+        road_condition_version: 'roads-same',
+    };
+    h.state.routeStore.replace(route);
+    h.state.latestRoute = {
+        route_state: route, live_traffic: { condition_version: 'traffic-same' },
+        recommended: [[1, 2]], route_events: [],
+    };
+    const calls = [];
+    h.setRawApi(async url => {
+        calls.push(url);
+        if (url === '/api/road-conditions?version_only=1&include_live_traffic=1') {
+            return {
+                active_event_version: 'roads-same',
+                live_traffic_status: 'ok', live_traffic_version: 'traffic-same',
+            };
+        }
+        throw new Error('unexpected request ' + url);
+    });
+
+    await h.checkRoadConditionVersion();
+
+    assert.deepEqual(calls, ['/api/road-conditions?version_only=1&include_live_traffic=1']);
+});
+
+test('a drive preview is discarded if the provider state changes during route search', async () => {
+    const h = harness();
+    const original = {
+        ...existingRoute(), route_id: 'drive-traffic-race', travel_mode: 'drive',
+        road_condition_version: 'roads-same',
+    };
+    h.state.routeStore.replace(original);
+    h.state.latestRoute = {
+        route_state: original,
+        live_traffic: { condition_version: 'traffic-before' },
+        recommended: [[1, 2]], recommended_edge_ids: [[1, 2, 0]], route_events: [],
+    };
+    h.context.document.getElementById('road-condition-update-notice').hidden = true;
+    let versionReads = 0;
+    let routeReads = 0;
+    h.setRawApi(async url => {
+        if (url === '/api/road-conditions?version_only=1&include_live_traffic=1') {
+            versionReads += 1;
+            return {
+                active_event_version: 'roads-same',
+                live_traffic_version: versionReads === 1 ? 'traffic-observed' : 'traffic-current',
+            };
+        }
+        if (url === '/api/route/replan') {
+            routeReads += 1;
+            return {
+                recommended: routeReads === 1 ? [[1, 3], [3, 2]] : [[1, 4], [4, 2]],
+                recommended_edge_ids: routeReads === 1 ? [[1, 3, 0], [3, 2, 0]] : [[1, 4, 0], [4, 2, 0]],
+                route_events: [{ id: 'traffic-' + routeReads, source_label: '高德实时交通态势' }],
+                live_traffic: { condition_version: 'traffic-current' },
+                route_state: { ...original, route_id: 'traffic-preview-' + routeReads },
+            };
+        }
+        throw new Error('unexpected request ' + url);
+    });
+
+    await h.checkRoadConditionVersion();
+
+    assert.equal(versionReads, 1);
+    assert.equal(routeReads, 1);
+    assert.equal(h.state.roadConditionPendingPreview, null);
+    assert.equal(h.context.document.getElementById('road-condition-update-notice').hidden, true,
+        JSON.stringify({ versionReads, routeReads, pending: h.state.roadConditionPendingPreview }));
+
+    await h.checkRoadConditionVersion();
+
+    assert.equal(versionReads, 2);
+    assert.equal(routeReads, 2);
+    assert.equal(h.state.routeStore.current().route_id, original.route_id);
+    assert.equal(h.state.roadConditionPendingPreview.result.route_state.route_id, 'traffic-preview-2');
+    assert.equal(h.state.roadConditionPendingPreview.result.live_traffic.condition_version, 'traffic-current');
+});
+
 test('an affected route shows a preview and adopts it only after the user accepts', async () => {
     const h = harness();
     const original = {

@@ -39,6 +39,22 @@ def _graph_with_named_two_way_road():
     return graph
 
 
+def test_condition_version_is_stable_for_same_matched_state_and_changes_with_cost():
+    condition = {
+        "id": "amap-traffic-a1", "cost_multiplier": 1.5,
+        "edge": {"directed_edges": [[1, 2, 0]]},
+    }
+
+    version = live_traffic.condition_version([condition])
+
+    assert version.startswith("traffic-")
+    assert live_traffic.condition_version([dict(condition)]) == version
+    assert live_traffic.condition_version([]) == live_traffic.condition_version([])
+    assert live_traffic.condition_version([{
+        **condition, "cost_multiplier": 2.0,
+    }]) != version
+
+
 def test_provider_request_is_cached_and_never_leaks_key(monkeypatch, tmp_path):
     now = [1_800_000_000.0]
     calls = []
@@ -259,6 +275,9 @@ def test_drive_route_context_adds_fresh_provider_effects_only(monkeypatch):
     assert error is None
     assert context["_route_live_traffic_summary"]["status"] == "ok"
     assert context["_route_live_traffic_summary"]["slowdown_segments_available"] == 1
+    assert context["_route_live_traffic_summary"]["condition_version"] == (
+        live_traffic.condition_version(context["_route_conditions_snapshot"])
+    )
     assert len(context["_route_conditions_snapshot"]) == 1
     assert context["_route_conditions_snapshot"][0]["direction"] == "provider"
 

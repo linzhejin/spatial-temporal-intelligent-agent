@@ -2472,6 +2472,9 @@ def _prepare_route_context(ctx, *, route_modes=None, include_event_history=False
                 "matched_edge_count": int(matched.get("matched_edge_count", 0) or 0),
                 "unmatched_road_count": int(matched.get("unmatched_road_count", 0) or 0),
                 "slowdown_segments_available": int(matched.get("conditions_count", 0) or 0),
+                **({"condition_version": live_traffic.condition_version(
+                    matched.get("conditions") or [],
+                )} if status == "ok" else {}),
                 "coverage_note": snapshot.get("coverage_note") or (
                     "实时交通暂不可用，本次路线仅使用已核实道路事件。"
                 ),

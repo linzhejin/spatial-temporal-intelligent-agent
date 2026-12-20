@@ -2525,6 +2525,31 @@ def get_road_conditions():
         version = {"active_event_version": active_event_version}
         if request.args.get("include_route_data_version") == "1":
             version["data_version"] = _current_data_version()
+        if request.args.get("include_live_traffic") in ("1", "true", "yes"):
+            from spatial import live_traffic
+
+            snapshot = live_traffic.fetch_live_traffic()
+            traffic_status = snapshot.get("status", "unavailable")
+            version["live_traffic_status"] = traffic_status
+            if snapshot.get("freshness") == "fresh" and traffic_status == "ok":
+                try:
+                    graph = get_network()
+                    if graph is None:
+                        graph = load_or_download_network()
+                    drive_graph = get_routing_index(graph).for_mode("drive").graph
+                    matched = live_traffic.match_traffic_roads(
+                        drive_graph, snapshot.get("roads") or [],
+                        fetched_at_epoch=snapshot.get("fetched_at_epoch"),
+                        freshness=snapshot.get("freshness"),
+                    )
+                    version["live_traffic_version"] = live_traffic.condition_version(
+                        matched.get("conditions") or [],
+                    )
+                    if snapshot.get("fetched_at"):
+                        version["live_traffic_fetched_at"] = snapshot["fetched_at"]
+                except Exception as error:
+                    logger.warning("实时交通版本核对失败 (%s)", type(error).__name__)
+                    version["live_traffic_status"] = "mapping_unavailable"
         return _ok(version)
     return _ok({
         "conditions": conditions,

@@ -2122,7 +2122,8 @@
         return button;
     }
 
-    function showRoadConditionPreviewNotice(sourceRouteId, version, before, preview, navigationProgress) {
+    function showRoadConditionPreviewNotice(sourceRouteId, version, before, preview,
+                                            navigationProgress, trafficVersion) {
         var notice = document.getElementById('road-condition-update-notice');
         var roads = changedRoadConditionNames(before, preview);
         if (routeEventsDiffer(before && before.route_events, preview && preview.route_events)
@@ -2145,6 +2146,7 @@
         state.roadConditionPendingPreview = {
             sourceRouteId: sourceRouteId,
             version: version,
+            trafficVersion: typeof trafficVersion === 'string' ? trafficVersion : null,
             result: preview,
             navigationProgress: navigationProgress
                 ? JSON.parse(JSON.stringify(navigationProgress)) : null,
@@ -2165,6 +2167,14 @@
         appendRoadConditionNoticeButton(notice, '重试规划', 'retry-road-condition-preview', retryAction);
     }
 
+    function routeUsesLiveDriveTraffic(routeState) {
+        if (!routeState || typeof routeState !== 'object') return false;
+        if (routeState.travel_mode === 'drive') return true;
+        return Array.isArray(routeState.legs) && routeState.legs.some(function (leg) {
+            return leg && (leg.travel_mode === 'drive' || leg.mode === 'drive');
+        });
+    }
+
     async function acceptRoadConditionPreview(button) {
         var pending = state.roadConditionPendingPreview;
         var current = state.routeStore && state.routeStore.current();
@@ -2174,13 +2184,18 @@
         }
         button.disabled = true;
         try {
-            var latest = await apiRequest('/api/road-conditions?version_only=1', null, 'GET');
+            var includeLiveTraffic = routeUsesLiveDriveTraffic(current);
+            var versionUrl = '/api/road-conditions?version_only=1'
+                + (includeLiveTraffic ? '&include_live_traffic=1' : '');
+            var latest = await apiRequest(versionUrl, null, 'GET');
             var currentRoute = state.routeStore && state.routeStore.current();
             if (!currentRoute || currentRoute.route_id !== pending.sourceRouteId) {
                 clearRoadConditionUpdateNotice();
                 return false;
             }
-            if (!latest || latest.active_event_version !== pending.version) {
+            var trafficChanged = includeLiveTraffic && pending.trafficVersion
+                && latest && latest.live_traffic_version !== pending.trafficVersion;
+            if (!latest || latest.active_event_version !== pending.version || trafficChanged) {
                 state.roadConditionMonitorLastPreviewKey = null;
                 clearRoadConditionUpdateNotice();
                 await checkRouteConditionVersion();
@@ -2248,7 +2263,11 @@
         }
         state.roadConditionMonitorInFlight = true;
         var routeId = current.route_id;
-        return apiRequest('/api/road-conditions?version_only=1', null, 'GET').then(function (data) {
+        var monitorRoute = state.latestRoute;
+        var includeLiveTraffic = routeUsesLiveDriveTraffic(current);
+        var versionUrl = '/api/road-conditions?version_only=1'
+            + (includeLiveTraffic ? '&include_live_traffic=1' : '');
+        return apiRequest(versionUrl, null, 'GET').then(function (data) {
             var latest = state.routeStore && state.routeStore.current();
             if (!latest || latest.route_id !== routeId) {
                 clearRoadConditionUpdateNotice();
@@ -2258,7 +2277,13 @@
                 clearRoadConditionUpdateNotice();
                 return false;
             }
-            if (data.active_event_version === latest.road_condition_version) {
+            var currentTrafficVersion = monitorRoute && monitorRoute.live_traffic
+                && monitorRoute.live_traffic.condition_version;
+            var trafficChanged = includeLiveTraffic
+                && typeof data.live_traffic_version === 'string'
+                && data.live_traffic_version !== currentTrafficVersion;
+            var eventsChanged = data.active_event_version !== latest.road_condition_version;
+            if (!eventsChanged && !trafficChanged) {
                 if (state.conditionalRouteStale
                         && state.conditionalRouteStale.routeId === routeId) {
                     state.conditionalRouteStale = null;
@@ -2271,9 +2296,11 @@
                 routeId: routeId,
                 activeVersion: String(data.active_event_version),
                 routeVersion: String(latest.road_condition_version || ''),
+                trafficVersion: trafficChanged ? String(data.live_traffic_version) : null,
             };
             updateConditionalRouteControls(state.latestRoute);
-            var previewKey = routeId + ':' + data.active_event_version;
+            var previewKey = routeId + ':' + data.active_event_version + ':'
+                + (trafficChanged ? data.live_traffic_version : '');
             if (state.roadConditionMonitorLastPreviewKey === previewKey) return false;
             state.roadConditionMonitorLastPreviewKey = previewKey;
             var route = state.latestRoute;
@@ -2304,13 +2331,22 @@
                 if (!preview || !preview.route_state
                         || preview.route_state.road_condition_version !== data.active_event_version
                         || !Array.isArray(preview.recommended) || !preview.recommended.length) return false;
+                if (includeLiveTraffic && typeof data.live_traffic_version === 'string'
+                        && (!preview.live_traffic
+                            || preview.live_traffic.condition_version !== data.live_traffic_version)) {
+                    // The provider snapshot changed between version check and route search.
+                    // Keep the current route and let the next monitor tick preview the newer state.
+                    state.roadConditionMonitorLastPreviewKey = null;
+                    return false;
+                }
                 var routeChanged = routePathSignature(route) !== null
                     && routePathSignature(preview) !== null
                     && routePathSignature(route) !== routePathSignature(preview);
                 var eventsChanged = routeEventsDiffer(route.route_events, preview.route_events);
                 if (!routeChanged && !eventsChanged) return false;
                 showRoadConditionPreviewNotice(routeId, data.active_event_version, route, preview,
-                    change.navigation_progress);
+                    change.navigation_progress,
+                    includeLiveTraffic ? data.live_traffic_version : null);
                 return true;
             }).catch(function (error) {
                 var currentRoute = state.routeStore && state.routeStore.current();

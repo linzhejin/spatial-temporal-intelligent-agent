@@ -2028,6 +2028,48 @@ class TestRoadConditionAPI:
         assert after["active_event_version"] != before["active_event_version"]
         assert "conditions" not in after
 
+    def test_version_endpoint_can_report_fresh_drive_traffic_state(self, client, G, monkeypatch):
+        from types import SimpleNamespace
+
+        import api.routes as routes
+        from spatial import live_traffic
+
+        condition = {
+            "id": "amap-traffic-test", "cost_multiplier": 1.7,
+            "edge": {"directed_edges": [[1, 2, 0]]},
+        }
+        snapshot = {
+            "status": "ok", "freshness": "fresh",
+            "fetched_at": "2026-12-20T11:00:00Z", "roads_count": 4,
+        }
+        monkeypatch.setattr(live_traffic, "fetch_live_traffic", lambda: snapshot)
+        monkeypatch.setattr(
+            live_traffic, "match_traffic_roads",
+            lambda *_args, **_kwargs: {"conditions": [condition]},
+        )
+        monkeypatch.setattr(routes, "get_network", lambda: None)
+        monkeypatch.setattr(routes, "load_or_download_network", lambda: G)
+        monkeypatch.setattr(
+            routes, "get_routing_index",
+            lambda graph: SimpleNamespace(
+                for_mode=lambda mode: SimpleNamespace(graph=graph),
+            ),
+        )
+
+        fresh = client.get(
+            "/api/road-conditions?version_only=1&include_live_traffic=1",
+        ).get_json()["data"]
+        assert fresh["live_traffic_status"] == "ok"
+        assert fresh["live_traffic_version"] == live_traffic.condition_version([condition])
+        assert fresh["live_traffic_fetched_at"] == snapshot["fetched_at"]
+
+        snapshot.update(status="stale", freshness="stale")
+        stale = client.get(
+            "/api/road-conditions?version_only=1&include_live_traffic=1",
+        ).get_json()["data"]
+        assert stale["live_traffic_status"] == "stale"
+        assert "live_traffic_version" not in stale
+
 def test_store_replace_retries_transient_windows_sharing_violation(monkeypatch, G):
     if os.name != "nt":
         pytest.skip("Windows sharing violation behavior")
