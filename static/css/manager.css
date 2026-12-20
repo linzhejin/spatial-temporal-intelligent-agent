@@ -542,6 +542,8 @@ main{width:min(1500px,calc(100% - 48px));min-height:calc(100vh - 128px);margin:0
 .management-modes label{display:flex;align-items:center;gap:6px;margin:0;font-weight:400}
 .management-modes input{width:auto;min-height:0;margin:0;accent-color:var(--pine)}
 .clue-create-card small{display:block;margin-top:8px;color:var(--muted);font-size:12px;line-height:1.55}
+.clue-image-status{margin:7px 0 0;color:var(--muted);font-size:12px;line-height:1.5}
+.clue-image-upload-preview{display:block;max-width:100%;max-height:220px;margin-top:8px;border:1px solid var(--line);border-radius:9px;object-fit:contain;background:#f6f8fb}
 .clue-create-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .clue-create-actions .primary-button{width:auto;flex:1}
 .clue-create-actions .outline-button{white-space:nowrap}

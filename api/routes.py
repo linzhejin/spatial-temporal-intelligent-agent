@@ -22,6 +22,7 @@ import os
 import re
 import secrets
 import shutil
+import tempfile
 import time
 import uuid
 from datetime import datetime, timezone
@@ -3307,6 +3308,60 @@ def delete_road_condition(cond_id):
 
 _NOTICE_IMAGE_MAX_BYTES = 8 * 1024 * 1024
 _NOTICE_IMAGE_MIMES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
+_NOTICE_IMAGE_EXTENSIONS = {
+    "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif",
+}
+
+
+def _store_notice_image(image_bytes: bytes, mime_type: str) -> str:
+    """Persist verified notice evidence by content hash under the private media root."""
+    extension = _NOTICE_IMAGE_EXTENSIONS.get(mime_type)
+    if not extension:
+        raise ValueError("截图格式不支持")
+    root = (Path(config.DATA_DIR) / "road_clue_media").resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256(image_bytes).hexdigest()
+    name = f"{digest}.{extension}"
+    target = root / name
+    if target.parent != root:
+        raise ValueError("截图文件名无效")
+    if not target.exists():
+        temp_name = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="wb", prefix=".notice-", suffix=".tmp", dir=root, delete=False,
+            ) as stream:
+                temp_name = stream.name
+                stream.write(image_bytes)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp_name, target)
+        finally:
+            if temp_name and os.path.exists(temp_name):
+                os.unlink(temp_name)
+    return f"/api/manager/clue-media/{name}"
+
+
+@api_bp.route("/manager/clue-media/<media_name>", methods=["GET"])
+def manager_clue_media(media_name):
+    auth_error = _require_admin()
+    if auth_error:
+        return auth_error
+    match = re.fullmatch(r"([0-9a-f]{64})\.(png|jpg|webp|gif)", str(media_name or ""))
+    if not match:
+        return _err("media_not_found", "通知截图不存在。", 404)
+    root = (Path(config.DATA_DIR) / "road_clue_media").resolve()
+    path = root / media_name
+    if path.parent != root or path.is_symlink() or not path.is_file():
+        return _err("media_not_found", "通知截图不存在。", 404)
+    mime_type = {
+        "png": "image/png", "jpg": "image/jpeg", "webp": "image/webp", "gif": "image/gif",
+    }[match.group(2)]
+    response = send_file(path, mimetype=mime_type, as_attachment=False,
+                         download_name=media_name, conditional=False)
+    response.headers["Cache-Control"] = "private, max-age=3600"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
 def _notice_image_ref(body: dict):
@@ -3383,6 +3438,13 @@ def _clue_public(row: dict, *, detail: bool = False) -> dict:
 def _clue_failure(error: Exception):
     if isinstance(error, NoticeImageUnavailable):
         return _err("image_extraction_unavailable", str(error), 503)
+    from spatial import notice_ocr
+    if isinstance(error, notice_ocr.NoticeOCRUnavailable):
+        return _err("image_extraction_unavailable", str(error), 503)
+    if isinstance(error, notice_ocr.NoticeOCRFailed):
+        return _err("image_extraction_failed", str(error), 502)
+    if isinstance(error, notice_ocr.NoticeImageInvalid):
+        return _err("invalid_image", str(error), 400)
     if isinstance(error, ClueStoreUnavailable):
         return _err("clue_store_unavailable", str(error), 503)
     if isinstance(error, ClueSourceUnavailable):
@@ -3523,6 +3585,7 @@ def create_manager_clue():
     kind = body.get("kind")
     if kind not in {"official_notice", "management_registry", "web", "ugc_report"}:
         return _err("invalid_kind", "线索来源无效；影像候选请使用 from-vision 入口", 400)
+    from spatial import notice_ocr
     try:
         if kind == "management_registry":
             try:
@@ -3542,6 +3605,22 @@ def create_manager_clue():
             manual = bool(body.get("manual"))
             image_ref = _notice_image_ref(body)
             media_ref = body.get("media_ref") or body.get("media_id") or image_ref
+            local_ocr = False
+            if image_ref and image_ref.startswith("data:image/"):
+                from spatial import notice_ocr
+
+                image_bytes, image_mime, pixels = notice_ocr.decode_notice_image(image_ref)
+                if not raw_text and not manual:
+                    ocr_result = notice_ocr.recognize_notice_pixels(pixels)
+                    raw_text = ocr_result.text.strip()
+                    if not raw_text:
+                        return _err(
+                            "notice_ocr_empty",
+                            "没有从截图中读出文字。请换一张清晰图片，或手动粘贴通知内容。",
+                            422,
+                        )
+                    local_ocr = True
+                media_ref = _store_notice_image(image_bytes, image_mime)
             if not raw_text and not (manual and media_ref) and not image_ref:
                 if media_ref:
                     return _err("image_extraction_unavailable",
@@ -3558,7 +3637,8 @@ def create_manager_clue():
                 candidates = road_clues.registry["official_notice"].fetch(
                     text=raw_text,
                     summary=body.get("summary") or (
-                        raw_text[:road_clues.MAX_SUMMARY_CHARS] if raw_text else None),
+                        raw_text[:road_clues.MAX_SUMMARY_CHARS] if raw_text else
+                        "官方通知截图待人工核对" if media_ref else None),
                     draft=draft,
                     confidence=0.0,
                     source_url=source_url,
@@ -3570,12 +3650,36 @@ def create_manager_clue():
                     candidate["status"] = "reviewing"
                     candidate["need_human"] = True
             elif raw_text:
-                candidates = road_clues.registry["official_notice"].fetch(
-                    text=raw_text,
-                    source_url=source_url,
-                    media_ref=media_ref,
-                    reported_at=body.get("reported_at"),
+                source_tags = (
+                    ["official_notice", "local_ocr", "human_review_required"]
+                    if local_ocr else None
                 )
+                try:
+                    candidates = road_clues.registry["official_notice"].fetch(
+                        text=raw_text,
+                        source_url=source_url,
+                        media_ref=media_ref,
+                        source_tags=source_tags,
+                        reported_at=body.get("reported_at"),
+                    )
+                except road_clues.ClueExtractionError:
+                    if not local_ocr:
+                        raise
+                    candidates = road_clues.registry["official_notice"].fetch(
+                        text=raw_text,
+                        summary="截图识别待核对：" + raw_text[:35],
+                        draft={},
+                        confidence=0.0,
+                        source_url=source_url,
+                        media_ref=media_ref,
+                        source_tags=source_tags,
+                        reported_at=body.get("reported_at"),
+                        manual=True,
+                    )
+                if local_ocr:
+                    for candidate in candidates:
+                        candidate["status"] = "reviewing"
+                        candidate["need_human"] = True
             else:
                 candidates = road_clues.registry["official_notice"].fetch(
                     text="",
@@ -3634,7 +3738,8 @@ def create_manager_clue():
         return _ok({"clues": [_clue_public(row, detail=True) for row in created],
                     "count": len(created)}, status=201)
     except (ClueExtractionError, ClueSourceUnavailable, ClueNotPublishable,
-            ClueStoreUnavailable, ValueError) as error:
+            ClueStoreUnavailable, notice_ocr.NoticeOCRUnavailable,
+            notice_ocr.NoticeOCRFailed, ValueError) as error:
         return _clue_failure(error)
     except Exception:
         logger.exception("登记路况线索失败")

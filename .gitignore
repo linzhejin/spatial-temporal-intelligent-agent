@@ -299,6 +299,7 @@ data/*.jsonl.lock
 data/agent_experience.jsonl
 data/experience_cards.json
 data/vision/uploads/
+data/road_clue_media/
 data/runtime/
 data/road_conditions.json.lock
 data/road_clues.json

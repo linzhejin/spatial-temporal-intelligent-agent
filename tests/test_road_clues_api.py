@@ -940,8 +940,8 @@ def test_official_notice_screenshots_use_the_configured_image_channel(client, mo
     unavailable = client.post("/api/manager/clues", json={
         "kind": "official_notice", "image_base64": "AAAA",
     }, headers=HEADERS)
-    assert unavailable.status_code == 503
-    assert unavailable.get_json()["error"] == "image_extraction_unavailable"
+    assert unavailable.status_code == 400
+    assert unavailable.get_json()["error"] == "invalid_image"
 
     local_ref = client.post("/api/manager/clues", json={
         "kind": "official_notice", "media_ref": "/tmp/notice.png",
@@ -1002,6 +1002,103 @@ def test_official_notice_manual_entry_still_works_without_an_image_channel(clien
     assert clue["need_human"] is True
     assert clue["raw_text"].startswith("通知")
     assert clue["source_url"] is None
+
+
+def _notice_image_data_url():
+    import base64
+    from io import BytesIO
+    from PIL import Image
+
+    stream = BytesIO()
+    Image.new("RGB", (320, 120), "white").save(stream, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(stream.getvalue()).decode("ascii"), stream.getvalue()
+
+
+def test_local_notice_image_ocr_is_saved_as_review_only_evidence(client, monkeypatch, tmp_path):
+    import config
+    from spatial import notice_ocr
+
+    data_url, image_bytes = _notice_image_data_url()
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(notice_ocr, "recognize_notice_pixels", lambda _pixels: notice_ocr.NoticeOCRResult(
+        text="自强大道施工通知\n2026年12月21日8时至18时封闭",
+        lines=("自强大道施工通知", "2026年12月21日8时至18时封闭"),
+        scores=(0.99, 0.97),
+    ))
+    monkeypatch.setattr(road_clues, "extract_notice_draft", lambda text: {
+        "summary": "自强大道施工通知", "confidence": 0.94,
+        "draft": {"event_type": "construction", "road_hint": "自强大道",
+                  "action": "closure", "affected_modes": ["walk"]},
+    })
+
+    response = client.post("/api/manager/clues", json={
+        "kind": "official_notice", "image_base64": data_url,
+    }, headers=HEADERS)
+
+    assert response.status_code == 201, response.get_json()
+    clue = response.get_json()["data"]["clues"][0]
+    assert clue["status"] == "reviewing"
+    assert clue["need_human"] is True
+    assert clue["raw_text"] == "自强大道施工通知\n2026年12月21日8时至18时封闭"
+    assert {"local_ocr", "human_review_required"}.issubset(set(clue["source_tags"]))
+    assert clue["media_ref"].startswith("/api/manager/clue-media/")
+    assert clue["condition_ids"] == []
+    assert rc.list_conditions(strict=True) == []
+
+    forbidden = client.get(clue["media_ref"])
+    assert forbidden.status_code == 401
+    media = client.get(clue["media_ref"], headers=HEADERS)
+    assert media.status_code == 200
+    assert media.mimetype == "image/png"
+    assert media.data == image_bytes
+    assert media.headers["Cache-Control"].startswith("private")
+
+
+def test_local_notice_ocr_keeps_text_for_manual_review_when_text_model_is_unavailable(
+    client, monkeypatch, tmp_path,
+):
+    import config
+    from spatial import notice_ocr
+
+    data_url, _image_bytes = _notice_image_data_url()
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(notice_ocr, "recognize_notice_pixels", lambda _pixels: notice_ocr.NoticeOCRResult(
+        text="珞珈山路活动期间步行通道临时封闭",
+        lines=("珞珈山路活动期间步行通道临时封闭",), scores=(0.93,),
+    ))
+    monkeypatch.setattr(
+        road_clues, "extract_notice_draft",
+        lambda _text: (_ for _ in ()).throw(road_clues.ClueExtractionError("text model offline")),
+    )
+
+    response = client.post("/api/manager/clues", json={
+        "kind": "official_notice", "image_base64": data_url,
+    }, headers=HEADERS)
+
+    assert response.status_code == 201, response.get_json()
+    clue = response.get_json()["data"]["clues"][0]
+    assert clue["status"] == "reviewing"
+    assert clue["need_human"] is True
+    assert clue["raw_text"] == "珞珈山路活动期间步行通道临时封闭"
+    assert clue["draft"]["road_hint"] == ""
+    assert clue["condition_ids"] == []
+
+
+def test_local_notice_ocr_with_no_text_does_not_create_a_clue(client, monkeypatch):
+    from spatial import notice_ocr
+
+    data_url, _image_bytes = _notice_image_data_url()
+    monkeypatch.setattr(notice_ocr, "recognize_notice_pixels", lambda _pixels: notice_ocr.NoticeOCRResult(
+        text="", lines=(), scores=(),
+    ))
+
+    response = client.post("/api/manager/clues", json={
+        "kind": "official_notice", "image_base64": data_url,
+    }, headers=HEADERS)
+
+    assert response.status_code == 422
+    assert response.get_json()["error"] == "notice_ocr_empty"
+    assert road_clues.list_clues(kind="official_notice") == []
 
 
 def test_session_auth_csrf_and_privileged_patch_fields(client, graph):

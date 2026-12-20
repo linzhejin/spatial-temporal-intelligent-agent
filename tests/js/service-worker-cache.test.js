@@ -6,6 +6,7 @@ const { test } = require('node:test');
 
 const source = fs.readFileSync(path.join(__dirname, '../../static/sw.js'), 'utf8');
 const indexSource = fs.readFileSync(path.join(__dirname, '../../static/index.html'), 'utf8');
+const managerSource = fs.readFileSync(path.join(__dirname, '../../static/manager.html'), 'utf8');
 
 test('deployed app bundle uses a fresh and consistent service-worker cache key', () => {
   const htmlAsset = indexSource.match(/<script\s+src="([^\"]*\/js\/app\.js\?v=([^\"]+))"/);
@@ -17,6 +18,8 @@ test('deployed app bundle uses a fresh and consistent service-worker cache key',
   const htmlNavigation = indexSource.match(/<script\s+src="([^\"]*\/js\/navigation\.js\?v=([^\"]+))"/);
   const workerNavigation = source.match(/'([^']*\/js\/navigation\.js\?v=([^']+))'/);
   const cacheVersion = source.match(/var CACHE_NAME = 'whu-walker-v(\d+)'/);
+  const managerScript = managerSource.match(/<script\s+src="([^"]*\/js\/manager\.js\?v=([^"]+))"/);
+  const managerStylesheet = managerSource.match(/<link\s+rel="stylesheet"\s+href="([^"]*\/css\/manager\.css\?v=([^"]+))"/);
 
   assert.ok(htmlAsset, 'index.html must version app.js');
   assert.ok(workerAsset, 'the service worker must precache versioned app.js');
@@ -27,6 +30,10 @@ test('deployed app bundle uses a fresh and consistent service-worker cache key',
   assert.ok(htmlNavigation, 'index.html must version navigation.js');
   assert.ok(workerNavigation, 'the service worker must precache versioned navigation.js');
   assert.ok(cacheVersion, 'the service worker must declare its cache version');
+  assert.ok(managerScript, 'manager.html must version manager.js');
+  assert.ok(managerStylesheet, 'manager.html must version manager.css');
+  assert.equal(managerScript[2], '20261220-notice-local-ocr-v1');
+  assert.equal(managerStylesheet[2], '20261220-notice-local-ocr-v1');
   assert.equal(htmlAsset[1], workerAsset[1]);
   assert.equal(htmlStylesheet[1], workerStylesheet[1]);
   assert.notEqual(htmlAsset[2], '20261009c');
@@ -42,7 +49,7 @@ test('deployed app bundle uses a fresh and consistent service-worker cache key',
   assert.equal(htmlVoice[2], '20261205-priority-voice-v1');
   assert.equal(htmlNavigation[1], workerNavigation[1]);
   assert.equal(htmlNavigation[2], '20261220-live-traffic-monitor-v1');
-  assert.equal(cacheVersion[1], '153');
+  assert.equal(cacheVersion[1], '154');
   assert.ok(Number(cacheVersion[1]) > 149);
 });
 
@@ -122,6 +129,7 @@ test('private conversation, run and manager APIs bypass the Cache API', async ()
   for (const pathname of [
     '/api/conversations', '/api/conversations/c1', '/api/runs', '/api/runs/r1',
     '/api/manager/vision-jobs', '/api/manager/vision-jobs/j1',
+    '/api/manager/clue-media/' + 'a'.repeat(64) + '.png',
   ]) {
     const event = {
       request: { url: 'https://campus.example' + pathname, method: 'GET', mode: 'cors' },
@@ -130,7 +138,7 @@ test('private conversation, run and manager APIs bypass the Cache API', async ()
     listeners.fetch(event);
     assert.equal(await (await event.promise).text(), 'private');
   }
-  assert.equal(requested.length, 6);
+  assert.equal(requested.length, 7);
 });
 
 test('manager navigation never overwrites the offline app-shell cache', async () => {

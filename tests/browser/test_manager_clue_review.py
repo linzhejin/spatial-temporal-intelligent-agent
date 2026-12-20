@@ -9,11 +9,11 @@ was verified on site.
 from __future__ import annotations
 
 import json
+import io
 import math
 import os
 import re
 import threading
-from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 import networkx as nx
@@ -73,11 +73,13 @@ def test_manager_clue_review_publishes_event_and_route_detours(tmp_path, monkeyp
     import api.routes as routes
     from app import create_app
     from spatial import road_clues
+    from spatial import notice_ocr
     from spatial import road_conditions as rc
 
     graph = _make_graph()
     monkeypatch.setattr(config, "ROAD_CONDITION_ADMIN_PASSWORD", "local-clue-e2e-only")
     monkeypatch.setattr(config, "ROAD_CONDITION_ADMIN_TOKEN", "")
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path / "data"))
     conditions = tmp_path / "road_conditions.json"
     conditions.write_text("[]\n", encoding="utf-8")
     monkeypatch.setattr(rc, "_CONDITIONS_FILE", str(conditions))
@@ -98,6 +100,14 @@ def test_manager_clue_review_publishes_event_and_route_detours(tmp_path, monkeyp
             "affected_modes": ["walk"],
         },
     })
+    monkeypatch.setattr(notice_ocr, "recognize_notice_pixels", lambda _pixels: notice_ocr.NoticeOCRResult(
+        text="通知：自强大道自今日起进行路面施工，施工期间禁止通行，请师生绕行。",
+        lines=("通知：自强大道自今日起进行路面施工，施工期间禁止通行，请师生绕行。",),
+        scores=(0.97,),
+    ))
+    from PIL import Image
+    image_stream = io.BytesIO()
+    Image.new("RGB", (480, 180), "white").save(image_stream, format="PNG")
 
     app = create_app()
     app.config.update(TESTING=True)
@@ -154,9 +164,12 @@ def test_manager_clue_review_publishes_event_and_route_detours(tmp_path, monkeyp
                 "不能自动抽取截图"
             )
             page.locator("#clue-notice-media").fill("")
-            page.locator("#clue-notice-text").fill(
-                "通知：自强大道自今日起进行路面施工，施工期间禁止通行，请师生绕行。"
-            )
+            page.locator("#clue-notice-image").set_input_files({
+                "name": "campus-notice.png", "mimeType": "image/png",
+                "buffer": image_stream.getvalue(),
+            })
+            expect(page.locator("#clue-notice-image-preview")).to_be_visible()
+            expect(page.locator("#clue-notice-image-status")).to_contain_text("campus-notice.png")
             page.locator("#clue-notice-submit").click()
 
             expect(page.locator("#clue-detail .clue-detail-head h3")).to_contain_text(
@@ -165,8 +178,8 @@ def test_manager_clue_review_publishes_event_and_route_detours(tmp_path, monkeyp
             expect(page.locator("#clue-candidate-list .clue-candidate")).to_have_count(
                 3, timeout=30000
             )
+            expect(page.locator("#clue-detail .clue-media-preview")).to_have_count(1)
             expect(page.locator("#clue-adopt")).to_be_disabled()
-            page.locator("#clue-start-review").click()
             expect(page.locator("#clue-detail .clue-detail-head .event-status")).to_have_text(
                 "复核中", timeout=30000
             )

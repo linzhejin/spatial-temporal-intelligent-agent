@@ -85,6 +85,13 @@ NOTICE_VISION_MODEL = os.getenv("NOTICE_VISION_MODEL", "").strip()
 NOTICE_VISION_ENABLED = bool(
     NOTICE_VISION_BASE_URL and NOTICE_VISION_API_KEY and NOTICE_VISION_MODEL
 )
+# Official notice screenshots are read by a local CPU OCR model by default.
+# The model weights are installed before deployment and never fetched on upload.
+NOTICE_OCR_ENABLED = os.getenv("NOTICE_OCR_ENABLED", "true").strip().lower() in {
+    "1", "true", "yes", "on",
+}
+NOTICE_OCR_MODEL_DIR = os.getenv("NOTICE_OCR_MODEL_DIR", "").strip()
+NOTICE_OCR_CPU_THREADS = max(1, min(4, int(_env_float("NOTICE_OCR_CPU_THREADS", 2))))
 
 # Whether a verified, unchanged earlier itinerary stage may be reused.
 # Unknown values fail closed to complete recomputation.

@@ -4289,7 +4289,9 @@
       var media = document.createElement('p'); media.className = 'clue-meta';
       media.textContent = '媒体：' + row.media_ref;
       evidence.appendChild(media);
-      var isImageRef = row.kind === 'vision' || /^(https?:)?\/\//i.test(row.media_ref);
+      var isImageRef = row.kind === 'vision' ||
+        row.media_ref.indexOf('/api/manager/clue-media/') === 0 ||
+        /^(https?:)?\/\//i.test(row.media_ref);
       if (isImageRef) {
         var preview = document.createElement('img');
         preview.className = 'clue-media-preview'; preview.alt = '线索媒体预览'; preview.src = row.media_ref;
@@ -4850,6 +4852,91 @@
       message('clue-create-message', error.message || '登记失败，请重试。');
     }
   }
+  function readNoticeImageAsDataUrl(file) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () {
+        if (typeof reader.result !== 'string' || !reader.result.startsWith('data:image/')) {
+          reject(new Error('截图读取结果无效，请重新选择图片。'));
+          return;
+        }
+        resolve(reader.result);
+      };
+      reader.onerror = function () { reject(new Error('截图读取失败，请重试。')); };
+      reader.onabort = function () { reject(new Error('截图读取已取消。')); };
+      reader.readAsDataURL(file);
+    });
+  }
+  var noticeImageReading = false;
+  var noticeImageObjectUrl = '';
+  byId('clue-notice-image').addEventListener('change', function () {
+    var file = this.files && this.files[0];
+    var status = byId('clue-notice-image-status');
+    var preview = byId('clue-notice-image-preview');
+    if (noticeImageObjectUrl) URL.revokeObjectURL(noticeImageObjectUrl);
+    noticeImageObjectUrl = '';
+    if (!file) {
+      preview.hidden = true;
+      preview.removeAttribute('src');
+      status.textContent = '可上传 8MB 以内的 PNG、JPEG、WebP 或 GIF 图片。';
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      this.value = '';
+      preview.hidden = true;
+      status.textContent = '图片超过 8MB，请压缩后再选择。';
+      return;
+    }
+    if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type)) {
+      this.value = '';
+      preview.hidden = true;
+      status.textContent = '图片格式不支持，请选择 PNG、JPEG、WebP 或 GIF。';
+      return;
+    }
+    noticeImageObjectUrl = URL.createObjectURL(file);
+    preview.src = noticeImageObjectUrl;
+    preview.hidden = false;
+    status.textContent = '已选择 ' + file.name + ' · ' + (file.size / 1024 / 1024).toFixed(2) + 'MB';
+  });
+  async function submitOfficialNotice(button, manual) {
+    var text = byId('clue-notice-text').value.trim();
+    var media = byId('clue-notice-media').value.trim();
+    var file = byId('clue-notice-image').files && byId('clue-notice-image').files[0];
+    if (!text && !media && !file) {
+      message('clue-create-message', '请粘贴通知原文、选择截图或填写公开截图链接。');
+      return;
+    }
+    if (noticeImageReading || state.clueBusy) return;
+    var payload = {
+      kind: 'official_notice',
+      raw_text: text,
+      source_url: byId('clue-notice-url').value.trim() || null,
+      media_ref: media || null,
+      manual: !!manual,
+    };
+    if (file) {
+      if (file.size > 8 * 1024 * 1024) {
+        message('clue-create-message', '图片超过 8MB，请压缩后再选择。');
+        return;
+      }
+      noticeImageReading = true;
+      var original = button.textContent;
+      button.disabled = true;
+      button.textContent = '正在读取截图…';
+      try {
+        payload.image_base64 = await readNoticeImageAsDataUrl(file);
+        payload.image_mime = file.type;
+      } catch (error) {
+        message('clue-create-message', error.message || '截图读取失败，请重试。');
+        return;
+      } finally {
+        noticeImageReading = false;
+        button.disabled = false;
+        button.textContent = original;
+      }
+    }
+    submitClueCreation(button, payload);
+  }
   async function registerVisionClue(job, candidateIndex, button) {
     if (!button || button.disabled) return;
     button.disabled = true;
@@ -4922,30 +5009,10 @@
     });
   });
   byId('clue-notice-submit').addEventListener('click', function () {
-    var text = byId('clue-notice-text').value.trim();
-    var media = byId('clue-notice-media').value.trim();
-    if (!text && !media) {
-      message('clue-create-message', '请粘贴通知原文或填写公开截图链接。');
-      return;
-    }
-    submitClueCreation(this, {
-      kind: 'official_notice', raw_text: text,
-      source_url: byId('clue-notice-url').value.trim() || null,
-      media_ref: media || null,
-    });
+    submitOfficialNotice(this, false);
   });
   byId('clue-notice-manual').addEventListener('click', function () {
-    var text = byId('clue-notice-text').value.trim();
-    var media = byId('clue-notice-media').value.trim();
-    if (!text && !media) {
-      message('clue-create-message', '请粘贴通知原文或填写截图引用。');
-      return;
-    }
-    submitClueCreation(this, {
-      kind: 'official_notice', raw_text: text, manual: true,
-      source_url: byId('clue-notice-url').value.trim() || null,
-      media_ref: media || null,
-    });
+    submitOfficialNotice(this, true);
   });
   byId('clue-web-submit').addEventListener('click', function () {
     var query = byId('clue-web-query').value.trim();
