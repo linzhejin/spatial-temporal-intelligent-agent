@@ -1,0 +1,7 @@
+# Isolated child-process dependencies for review-only OWL-ViT INT8 inference.
+# USE_TORCH=0 is set by vision.construction_model_child before Transformers loads.
+numpy==2.2.6
+onnxruntime==1.23.2
+Pillow==12.3.0
+transformers==4.57.0
+tokenizers==0.22.2

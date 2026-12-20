@@ -10,24 +10,26 @@ import pytest
 
 
 @pytest.mark.skipif(os.getenv("RUN_REAL_CONSTRUCTION_WORKER") != "1", reason="explicit real-model opt-in")
-def test_real_campus_image_runs_through_worker_without_publishing(monkeypatch):
+@pytest.mark.parametrize("image_name", ["image1.jpeg", "image2.jpeg"])
+def test_real_campus_image_runs_through_worker_without_publishing(monkeypatch, image_name):
     import config
     from storage import vision_repository
     from vision import worker
     from vision.engine import OnnxDetector
+    from vision.construction_model_child import RUNTIME_VERSION
 
     image_dir = Path("output/experiments/scene_sources_audit/field_day4_images").resolve()
-    model_dir = Path(r"D:\LuoJiaValidation\owlvit_base_patch32_cbc355f")
+    model_dir = Path(r"D:\LuoJiaValidation\owlvit_onnx_int8_20261221")
     runtime = Path(r"D:\LuoJiaValidation\flood_auto_review_20261111\segformer_env\Scripts\python.exe")
     traffic_model = Path(r"D:\LuoJiaModels\visdrone-rtdetrv4-s.onnx")
-    assert all(path.is_file() for path in (image_dir / "image1.jpeg", model_dir / "model.safetensors",
+    assert all(path.is_file() for path in (image_dir / image_name, model_dir / "model.int8.onnx",
                                            runtime, traffic_model))
     monkeypatch.setattr(config, "VISION_UPLOAD_DIR", str(image_dir))
     monkeypatch.setattr(config, "VISION_CONSTRUCTION_ENABLED", True)
     monkeypatch.setattr(config, "VISION_CONSTRUCTION_MODEL_DIR", str(model_dir))
     monkeypatch.setattr(config, "VISION_CONSTRUCTION_RUNTIME_PYTHON", str(runtime))
     job = {"job_id": "isolated-historical-photo", "purpose": "operational", "media_kind": "image",
-           "media_path": "image1.jpeg", "anchor_gcj": None, "camera_stabilized": False,
+           "media_path": image_name, "anchor_gcj": None, "camera_stabilized": False,
            "observation_regions": [], "checkpoint": None}
     stored = {}
     monkeypatch.setattr(vision_repository, "claim_next_job", lambda *_a, **_kw: job)
@@ -44,6 +46,9 @@ def test_real_campus_image_runs_through_worker_without_publishing(monkeypatch):
 
     assert outcome["status"] == "needs_review", stored
     assert stored["result"]["construction_assistance"]["status"] == "completed"
+    assert stored["result"]["construction_assistance"]["runtime_backend"] == "onnxruntime-cpu-dynamic-int8"
+    assert stored["result"]["construction_assistance"]["runtime_version"] == RUNTIME_VERSION
+    assert stored["result"]["construction_assistance"]["torch_imported"] is False
     candidates = [item for item in stored["result"]["candidates"]
                   if item.get("kind") == "possible_construction"]
     assert candidates

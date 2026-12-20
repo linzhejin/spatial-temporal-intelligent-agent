@@ -175,15 +175,11 @@ def test_northbound_angle_matches_northbound_edge_and_rejects_contradictory_poly
     assert public["roads"][0]["match_reason"] == "供应商方向与道路坐标顺序不一致，未应用"
 
 
-def test_severe_congestion_is_not_silently_discarded():
-    graph = _graph_with_named_two_way_road()
+def test_undocumented_traffic_status_is_not_applied_to_route():
     snapshot = live_traffic._normalize_provider_response(
         _provider_payload(status=4, angle=0), 1_800_000_000.0,
     )
-    matched = live_traffic.match_traffic_roads(graph, snapshot["roads"])
-    assert matched["conditions_count"] == 1
-    assert matched["conditions"][0]["action"] == "slowdown"
-    assert matched["conditions"][0]["edge"]["directed_edges"] == [[1, 2, 0]]
+    assert snapshot["roads"] == []
 
 
 def test_zero_speed_is_distinct_from_missing_speed():

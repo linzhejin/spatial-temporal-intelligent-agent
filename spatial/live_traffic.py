@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 TRAFFIC_API = "https://restapi.amap.com/v3/traffic/status/rectangle"
 SOURCE_LABEL = "高德实时交通态势"
-STATUS_LABELS = {0: "未知", 1: "畅通", 2: "缓行", 3: "拥堵", 4: "严重拥堵"}
+STATUS_LABELS = {0: "未知", 1: "畅通", 2: "缓行", 3: "拥堵"}
 MATCH_REASON_LABELS = {
     "matched": "道路名称、几何和方向已匹配",
     "road_name_missing": "供应商未提供道路名称",
@@ -469,13 +469,13 @@ def match_traffic_roads(
             row["matched_edge_count"] = len(directed_edges)
             if directed_edges:
                 row["match_reason"] = "matched"
-                row["route_effect"] = "drive_slowdown" if road.get("status") in (2, 3, 4) else None
+                row["route_effect"] = "drive_slowdown" if road.get("status") in (2, 3) else None
                 matched_roads.append({
                     "name": str(road.get("name") or ""),
                     "status": road.get("status"),
                     "matched_edge_count": len(directed_edges),
                 })
-                if road.get("status") in (2, 3, 4):
+                if road.get("status") in (2, 3):
                     speed = _number(road.get("speed_kmh"), minimum=0, maximum=300)
                     reference_speed = float(MODE_SPEEDS_KMH["drive"])
                     status_floor = 1.15 if road["status"] == 2 else 1.35

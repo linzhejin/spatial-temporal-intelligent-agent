@@ -508,7 +508,7 @@ def test_historical_photo_real_model_through_isolated_clue_and_notice(client, gr
 
     image = Path("output/experiments/scene_sources_audit/field_day4_images/image1.jpeg").resolve()
     screened = run_construction_assist(
-        image, model_dir=r"D:\LuoJiaValidation\owlvit_base_patch32_cbc355f",
+        image, model_dir=r"D:\LuoJiaValidation\owlvit_onnx_int8_20261221",
         runtime_python=r"D:\LuoJiaValidation\flood_auto_review_20261111\segformer_env\Scripts\python.exe",
         max_frame_pixels=12_500_000, deadline=time.monotonic()+120, cancel_check=lambda: False,
     )
@@ -573,7 +573,7 @@ def test_historical_photo_real_worker_database_and_simulated_event(
     client.application.config["DATABASE_URL"] = db_url
     monkeypatch.setattr(config, "VISION_UPLOAD_DIR", str(tmp_path / "media"))
     monkeypatch.setattr(config, "VISION_CONSTRUCTION_ENABLED", True)
-    monkeypatch.setattr(config, "VISION_CONSTRUCTION_MODEL_DIR", r"D:\LuoJiaValidation\owlvit_base_patch32_cbc355f")
+    monkeypatch.setattr(config, "VISION_CONSTRUCTION_MODEL_DIR", r"D:\LuoJiaValidation\owlvit_onnx_int8_20261221")
     monkeypatch.setattr(config, "VISION_CONSTRUCTION_RUNTIME_PYTHON", r"D:\LuoJiaValidation\flood_auto_review_20261111\segformer_env\Scripts\python.exe")
     monkeypatch.setattr(routes, "_vision_inference_readiness", lambda *_: (True, True, True, True))
     database.initialize(db_url)

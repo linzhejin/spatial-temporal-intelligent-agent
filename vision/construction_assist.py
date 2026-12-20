@@ -6,7 +6,9 @@ from pathlib import Path
 
 from vision.assisted_image_supervisor import run_supervised_assisted_image
 from vision.construction_candidates import construction_candidates
-from vision.construction_model_child import MODEL_REVISION, MODEL_SHA256
+from vision.construction_model_child import (
+    MODEL_BASE_SHA256, MODEL_FILENAME, MODEL_REVISION, MODEL_SHA256, RUNTIME_VERSION,
+)
 
 
 def run_construction_assist(media_path, *, model_dir, runtime_python,
@@ -14,7 +16,7 @@ def run_construction_assist(media_path, *, model_dir, runtime_python,
     """Run local model; output remains image evidence, never an event decision."""
     model = Path(model_dir)
     runtime = Path(runtime_python)
-    if not runtime.is_file() or not (model / "model.safetensors").is_file():
+    if not runtime.is_file() or not (model / MODEL_FILENAME).is_file():
         raise RuntimeError("施工识别环境或模型未配置")
     if time.monotonic() >= deadline:
         raise TimeoutError("施工图片分析已超时")
@@ -23,10 +25,18 @@ def run_construction_assist(media_path, *, model_dir, runtime_python,
     command = command or [str(runtime), "-m", "vision.construction_model_child"]
     raw = run_supervised_assisted_image(request, deadline=deadline, cancel_check=cancel_check,
                                         command=command)
-    if raw.get("model_revision") != MODEL_REVISION or raw.get("model_sha256") != MODEL_SHA256:
+    if (raw.get("model_revision") != MODEL_REVISION
+            or raw.get("model_sha256") != MODEL_SHA256
+            or raw.get("model_base_sha256") != MODEL_BASE_SHA256
+            or raw.get("runtime_version") != RUNTIME_VERSION
+            or raw.get("runtime_backend") != "onnxruntime-cpu-dynamic-int8"
+            or raw.get("torch_imported") is not False):
         raise ValueError("施工识别模型身份无法核实")
     candidates = construction_candidates(raw.get("predictions"), width=raw.get("width"),
         height=raw.get("height"), model_revision=MODEL_REVISION)
     return {"status": "completed", "model_revision": MODEL_REVISION, "model_sha256": MODEL_SHA256,
+            "model_base_sha256": MODEL_BASE_SHA256,
+            "runtime_version": raw["runtime_version"],
+            "runtime_backend": raw["runtime_backend"], "torch_imported": raw["torch_imported"],
             "candidate_count": len(candidates), "candidates": candidates,
             "field_validated": False, "requires_human_review": True}

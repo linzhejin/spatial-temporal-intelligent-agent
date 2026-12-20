@@ -5,21 +5,26 @@ import time
 import pytest
 
 from vision.construction_assist import run_construction_assist
-from vision.construction_model_child import MODEL_REVISION, MODEL_SHA256
+from vision.construction_model_child import (
+    MODEL_BASE_SHA256, MODEL_FILENAME, MODEL_REVISION, MODEL_SHA256, RUNTIME_VERSION,
+)
 
 
 def _config(tmp_path):
-    (tmp_path / "model.safetensors").write_bytes(b"fixture")
+    (tmp_path / MODEL_FILENAME).write_bytes(b"fixture")
     return {"model_dir": tmp_path, "runtime_python": sys.executable,
             "max_frame_pixels": 100_000, "deadline": time.monotonic() + 10,
             "cancel_check": lambda: False}
 
 
-def _command(*, model_hash=MODEL_SHA256):
+def _command(*, model_hash=MODEL_SHA256, runtime_version=RUNTIME_VERSION):
     source = (
         "import json, pathlib, sys; "
         "request=json.loads(pathlib.Path(sys.argv[-1]).read_text(encoding='utf-8')); "
         f"result={{'model_revision':{MODEL_REVISION!r},'model_sha256':{model_hash!r},"
+        f"'model_base_sha256':{MODEL_BASE_SHA256!r},"
+        f"'runtime_version':{runtime_version!r},"
+        "'runtime_backend':'onnxruntime-cpu-dynamic-int8','torch_imported':False,"
         "'width':100,'height':100,'predictions':[{'label':'cone','score':0.5,'box':[1,2,20,30]}]}; "
         "pathlib.Path(request['response_path']).write_text(json.dumps({'status':'ok','result':result}),encoding='utf-8')"
     )
@@ -31,11 +36,18 @@ def test_supervised_assist_returns_review_only_candidate(tmp_path):
     assert result["candidate_count"] == 1
     assert result["field_validated"] is False
     assert result["candidates"][0]["auto_publish"] is False
+    assert result["model_base_sha256"] == MODEL_BASE_SHA256
 
 
 def test_supervised_assist_refuses_unidentified_model(tmp_path):
     with pytest.raises(ValueError, match="模型身份"):
         run_construction_assist("test-image", **_config(tmp_path), command=_command(model_hash="wrong"))
+
+
+def test_supervised_assist_refuses_unpinned_runtime_version(tmp_path):
+    with pytest.raises(ValueError, match="模型身份"):
+        run_construction_assist("test-image", **_config(tmp_path),
+                                command=_command(runtime_version="1.20.1"))
 
 
 def test_all_model_runtime_files_are_verified_before_inference(tmp_path):
