@@ -3521,9 +3521,22 @@ def create_manager_clue():
     if not isinstance(body, dict):
         return _err("invalid_json", "请求体必须为合法 JSON", 400)
     kind = body.get("kind")
-    if kind not in {"official_notice", "web", "ugc_report"}:
+    if kind not in {"official_notice", "management_registry", "web", "ugc_report"}:
         return _err("invalid_kind", "线索来源无效；影像候选请使用 from-vision 入口", 400)
     try:
+        if kind == "management_registry":
+            try:
+                candidates = road_clues.registry["management_registry"].fetch(**body)
+            except ValueError as error:
+                return _err("invalid_clue_source", str(error), 400)
+            G, err = _ensure_network()
+            if err:
+                return err
+            for candidate in candidates:
+                candidate["edge_candidates"] = _notice_edge_candidates(G, candidate["draft"])
+            created = _create_clues(candidates, identity)
+            return _ok({"clues": [_clue_public(row, detail=True) for row in created],
+                        "count": len(created)}, status=201)
         if kind == "official_notice":
             raw_text = str(body.get("raw_text") or "").strip()
             manual = bool(body.get("manual"))

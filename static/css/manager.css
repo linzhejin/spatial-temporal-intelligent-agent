@@ -537,6 +537,10 @@ main{width:min(1500px,calc(100% - 48px));min-height:calc(100vh - 128px);margin:0
 .clue-create-card h3{margin-bottom:10px;color:var(--ink);font-size:15px}
 .clue-create-card label{display:block;margin-top:8px;color:var(--ink-2);font-size:13px;font-weight:600}
 .clue-create-card input,.clue-create-card textarea{width:100%;margin-top:6px;padding:9px 10px;border:1px solid var(--line-2);border-radius:9px;background:#fff;font-size:14px;font-weight:400}
+.management-modes{display:flex;flex-wrap:wrap;gap:8px 14px;margin-top:10px;padding:10px;border:1px solid var(--line-2);border-radius:9px}
+.management-modes legend{padding:0 4px;color:var(--ink-2);font-size:13px;font-weight:600}
+.management-modes label{display:flex;align-items:center;gap:6px;margin:0;font-weight:400}
+.management-modes input{width:auto;min-height:0;margin:0;accent-color:var(--pine)}
 .clue-create-card small{display:block;margin-top:8px;color:var(--muted);font-size:12px;line-height:1.55}
 .clue-create-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .clue-create-actions .primary-button{width:auto;flex:1}

@@ -4026,7 +4026,8 @@
   byId('vision-tab-jobs').addEventListener('keydown', visionTabKeydown);
   // ===== 线索复核 =====
   var CLUE_KIND_LABELS = {
-    official_notice: '官方通知', web: '网页检索', vision: '现场影像', ugc_report: '用户现场上报',
+    official_notice: '官方通知', management_registry: '校园管理登记',
+    web: '网页检索', vision: '现场影像', ugc_report: '用户现场上报',
   };
   var CLUE_STATUS_LABELS = {
     pending: '待复核', reviewing: '复核中', adopted: '已采纳', rejected: '已驳回', expired: '已过期',
@@ -4157,7 +4158,7 @@
     });
     list.replaceChildren();
     if (!state.clues.length) {
-      list.appendChild(clueEmptyState('目前没有线索记录。可在上方登记官方通知、网页结果或现场上报。'));
+      list.appendChild(clueEmptyState('目前没有线索记录。可在上方登记官方通知、校园管理登记、网页结果或现场上报。'));
       return;
     }
     if (!items.length) {
@@ -4889,6 +4890,36 @@
     byId('clue-status-filter').value = 'all';
     byId('clue-kind-filter').value = 'all';
     renderClueList();
+  });
+  byId('clue-management-submit').addEventListener('click', function () {
+    var modes = Array.from(document.querySelectorAll('.clue-management-mode:checked'))
+      .map(function (input) { return input.value; });
+    if (!modes.length) {
+      message('clue-create-message', '请选择至少一种受影响的出行方式。');
+      return;
+    }
+    var action = byId('clue-management-action').value;
+    var cost = Number(byId('clue-management-cost').value);
+    if (action === 'slowdown' && (!Number.isFinite(cost) || cost < 1 || cost > 5)) {
+      message('clue-create-message', '缓行倍数需在 1 到 5 之间。');
+      return;
+    }
+    submitClueCreation(this, {
+      kind: 'management_registry',
+      record_id: byId('clue-management-record-id').value.trim(),
+      source_unit: byId('clue-management-source-unit').value.trim(),
+      summary: byId('clue-management-summary').value.trim(),
+      event_type: byId('clue-management-event-type').value,
+      road_hint: byId('clue-management-road').value.trim(),
+      place: byId('clue-management-place').value.trim(),
+      description: byId('clue-management-description').value.trim(),
+      action: action,
+      affected_modes: modes,
+      direction: byId('clue-management-direction').value,
+      cost_multiplier: action === 'slowdown' ? cost : null,
+      valid_from: clueInputToIso(byId('clue-management-valid-from').value),
+      valid_to: clueInputToIso(byId('clue-management-valid-to').value),
+    });
   });
   byId('clue-notice-submit').addEventListener('click', function () {
     var text = byId('clue-notice-text').value.trim();

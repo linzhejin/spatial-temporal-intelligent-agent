@@ -187,6 +187,112 @@ def test_ugc_report_far_from_road_gets_no_verified_candidate(client):
     assert patched.get_json()["error"] == "too_far_from_road"
 
 
+def test_management_registry_requires_traceable_review_record(client):
+    response = client.post("/api/manager/clues", json={
+        "kind": "management_registry",
+        "record_id": "SIM-ROAD-001",
+        "source_unit": "校园道路管理模拟登记",
+        "summary": "自强大道局部施工登记",
+        "event_type": "construction",
+        "road_hint": "自强大道",
+        "place": "自强大道中段",
+        "description": "模拟登记：施工占用一侧步行空间，需确认绕行范围。",
+        "action": "closure",
+        "affected_modes": ["walk"],
+        "direction": "both",
+    }, headers=HEADERS)
+
+    assert response.status_code == 201, response.get_json()
+    clue = response.get_json()["data"]["clues"][0]
+    assert clue["kind"] == "management_registry"
+    assert clue["source_label"] == "校园管理登记"
+    assert clue["trust_level"] == "A"
+    assert clue["status"] == "reviewing"
+    assert clue["need_human"] is True
+    assert "SIM-ROAD-001" in clue["raw_text"]
+    assert clue["draft"]["event_type"] == "construction"
+    assert clue["draft"]["road_hint"] == "自强大道"
+    assert clue["draft"]["action"] == "closure"
+    assert clue["draft"]["affected_modes"] == ["walk"]
+    assert clue["candidate_count"] > 0
+    assert not rc.list_conditions(strict=True)
+
+
+@pytest.mark.parametrize("missing", ["record_id", "source_unit", "road_hint"])
+def test_management_registry_rejects_incomplete_registration(client, missing):
+    body = {
+        "kind": "management_registry",
+        "record_id": "SIM-ROAD-002",
+        "source_unit": "校园道路管理模拟登记",
+        "summary": "自强大道施工登记",
+        "event_type": "construction",
+        "road_hint": "自强大道",
+        "description": "施工期间步行路线需要现场确认。",
+        "action": "closure",
+        "affected_modes": ["walk"],
+        "direction": "both",
+    }
+    body.pop(missing)
+
+    response = client.post("/api/manager/clues", json=body, headers=HEADERS)
+
+    assert response.status_code == 400, response.get_json()
+    assert response.get_json()["error"] == "invalid_clue_source"
+    assert not road_clues.list_clues()
+
+
+def test_management_registry_and_notice_merge_into_route_constraint(client, graph):
+    management = client.post("/api/manager/clues", json={
+        "kind": "management_registry",
+        "record_id": "SIM-ROAD-003",
+        "source_unit": "校园道路管理模拟登记",
+        "summary": "自强大道施工登记",
+        "event_type": "construction",
+        "road_hint": "自强大道",
+        "description": "模拟登记：步行通道临时封闭，开放时间待核对。",
+        "action": "closure",
+        "affected_modes": ["walk"],
+        "direction": "both",
+    }, headers=HEADERS)
+    assert management.status_code == 201, management.get_json()
+    management_clue = management.get_json()["data"]["clues"][0]
+
+    notice = client.post("/api/manager/clues", json={
+        "kind": "official_notice", "manual": True,
+        "raw_text": "模拟通知：自强大道施工期间步行通道封闭。",
+        "draft": {
+            "event_type": "construction", "road_hint": "自强大道",
+            "action": "closure", "affected_modes": ["walk"],
+        },
+    }, headers=HEADERS)
+    assert notice.status_code == 201, notice.get_json()
+    notice_clue = notice.get_json()["data"]["clues"][0]
+
+    adopted = _adopt(
+        client, management_clue["clue_id"], action="closure", modes=("walk",),
+        clue_ids=[notice_clue["clue_id"]], candidate_index=1,
+    )
+    assert adopted.status_code == 201, adopted.get_json()
+    condition = adopted.get_json()["data"]["condition"]
+    assert set(condition["source"]["clue_kinds"].values()) == {
+        "management_registry", "official_notice",
+    }
+    assert len(condition["source"]["source_labels"]) == 2
+
+    route = client.post("/api/route", json={
+        "start": {"type": "coord", "coordinates": {
+            "lng": graph.nodes[0]["x"], "lat": graph.nodes[0]["y"]}},
+        "end": {"type": "coord", "coordinates": {
+            "lng": graph.nodes[3]["x"], "lat": graph.nodes[3]["y"]}},
+        "travel_mode": "walk", "strategy": "shortest",
+    })
+    assert route.status_code == 200, route.get_json()
+    result = route.get_json()["data"]
+    assert result["route_verification"]["status"] == "pass"
+    assert result["road_conditions_applied"] >= 1
+    assert (1, 2, 0) not in {tuple(edge) for edge in result["recommended_edge_ids"]}
+
+
 def test_official_notice_extraction_failure_returns_502_without_fake_clue(client, monkeypatch):
     def fail(_text):
         raise road_clues.ClueExtractionError("model down")

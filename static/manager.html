@@ -6,11 +6,11 @@
   <meta name="theme-color" content="#176B5B">
   <title>珞珈智行 · 校园运行管理台</title>
   <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="/css/manager.css?v=20261204-event-review-deadline-v1">
+  <link rel="stylesheet" href="/css/manager.css?v=20261220-management-registry-clue-v2">
   <script src="/js/config.js"></script>
   <script>/* 管理台初始视野：文理/工学/信息三学部大致同框（文理学部居中），GCJ-02 */window.WHU_WALKER_CONFIG.mapCenter = [114.363, 30.5352];window.WHU_WALKER_CONFIG.mapZoom = 15;</script>
   <script src="/vendor/leaflet/leaflet.js"></script>
-  <script src="/js/manager.js?v=20261220-construction-review-v1" defer></script>
+  <script src="/js/manager.js?v=20261220-management-registry-clue-v2" defer></script>
 </head>
 <body>
   <header class="masthead">
@@ -281,7 +281,7 @@
             <button id="refresh-clues" class="quiet-button" type="button">刷新列表 ↻</button>
           </div>
         </div>
-        <p class="clue-note">线索来自官方通知、网页检索、影像候选和现场上报。只有核对原始证据、道路、时间和影响方式后才能采纳；待复核线索不会影响路线。</p>
+        <p class="clue-note">线索来自官方通知、校园管理登记、网页检索、现场影像和现场上报。只有核对原始证据、道路、时间和影响方式后才能采纳；待复核线索不会影响路线。</p>
 
         <details id="clue-create" class="clue-create">
           <summary>登记新线索</summary>
@@ -296,6 +296,48 @@
                 <button id="clue-notice-manual" class="outline-button" type="button">仅保存原文待人工补录</button>
               </div>
               <small>粘贴文字可直接抽取；填写公开截图链接时，服务端配置了图片理解模型会自动识别，未配置会明确提示改用人工补录。</small>
+            </section>
+            <section class="clue-form-card clue-create-card">
+              <h3>校园管理登记</h3>
+              <label>登记编号<input id="clue-management-record-id" maxlength="120" placeholder="如：模拟登记-001" required></label>
+              <label>登记单位<input id="clue-management-source-unit" maxlength="120" placeholder="填写通知或登记的管理单位" required></label>
+              <label>登记摘要<input id="clue-management-summary" maxlength="60" placeholder="简要说明道路与事项" required></label>
+              <div class="time-grid">
+                <label>事件类型<select id="clue-management-event-type" required>
+                  <option value="" selected disabled>请选择</option>
+                  <option value="construction">施工</option>
+                  <option value="event">活动或人流密集</option>
+                  <option value="closure">道路封闭</option>
+                  <option value="flooding">积水</option>
+                  <option value="accident">事故或临时障碍</option>
+                </select></label>
+                <label>影响方向<select id="clue-management-direction">
+                  <option value="both">双向</option>
+                  <option value="forward">A → B</option>
+                  <option value="reverse">B → A</option>
+                </select></label>
+              </div>
+              <label>道路名称<input id="clue-management-road" maxlength="120" placeholder="按登记内容填写道路名" required></label>
+              <label>附近地点（可选）<input id="clue-management-place" maxlength="120" placeholder="建筑或路口名称"></label>
+              <label>路线处理方式<select id="clue-management-action" required>
+                <option value="" selected disabled>请选择</option>
+                <option value="notice">提示</option>
+                <option value="slowdown">缓行</option>
+                <option value="closure">禁止通行</option>
+              </select></label>
+              <fieldset class="management-modes"><legend>受影响方式</legend>
+                <label><input class="clue-management-mode" type="checkbox" value="walk">步行</label>
+                <label><input class="clue-management-mode" type="checkbox" value="bike">骑行</label>
+                <label><input class="clue-management-mode" type="checkbox" value="drive">驾车</label>
+              </fieldset>
+              <label>登记内容<textarea id="clue-management-description" rows="3" maxlength="2000" placeholder="记录现场核实或管理登记的事实，不确定内容留待复核" required></textarea></label>
+              <div class="time-grid">
+                <label>开始时间（可选）<input id="clue-management-valid-from" type="datetime-local"></label>
+                <label>结束时间（可选）<input id="clue-management-valid-to" type="datetime-local"></label>
+              </div>
+              <label>缓行倍数（仅缓行时使用）<input id="clue-management-cost" type="number" min="1" max="5" step="0.1" value="1.5"></label>
+              <button id="clue-management-submit" class="primary-button" type="button">登记待复核线索 <span>→</span></button>
+              <small>登记内容先进入人工复核，不会直接改路线。管理人员确认路段、方向、方式和时效后才可采纳。模拟记录仅用于隔离测试，线上记录须来自实际登记。</small>
             </section>
             <section class="clue-form-card clue-create-card">
               <h3>网页检索</h3>
@@ -329,7 +371,7 @@
             <div class="event-filters clue-filters" role="search" aria-label="筛选线索">
               <label for="clue-search">编号、摘要或道路<input id="clue-search" type="search" placeholder="可按 clue_id 精确定位"></label>
               <label for="clue-status-filter">状态<select id="clue-status-filter"><option value="all">全部状态</option><option value="unverified">待复核（含复核中）</option><option value="pending">待复核</option><option value="reviewing">复核中</option><option value="adopted">已采纳</option><option value="rejected">已驳回</option><option value="expired">已过期</option></select></label>
-              <label for="clue-kind-filter">来源<select id="clue-kind-filter"><option value="all">全部来源</option><option value="official_notice">官方通知</option><option value="web">网页检索</option><option value="vision">无人机影像</option><option value="ugc_report">现场上报</option></select></label>
+              <label for="clue-kind-filter">来源<select id="clue-kind-filter"><option value="all">全部来源</option><option value="official_notice">官方通知</option><option value="management_registry">校园管理登记</option><option value="web">网页检索</option><option value="vision">现场影像</option><option value="ugc_report">现场上报</option></select></label>
               <button id="clear-clue-filters" class="outline-button" type="button">清除筛选</button>
             </div>
             <div id="clue-list" class="event-list"><div class="empty-state">正在读取线索…</div></div>

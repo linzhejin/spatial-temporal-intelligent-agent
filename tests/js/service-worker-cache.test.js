@@ -42,7 +42,7 @@ test('deployed app bundle uses a fresh and consistent service-worker cache key',
   assert.equal(htmlVoice[2], '20261205-priority-voice-v1');
   assert.equal(htmlNavigation[1], workerNavigation[1]);
   assert.equal(htmlNavigation[2], '20261220-live-traffic-monitor-v1');
-  assert.equal(cacheVersion[1], '151');
+  assert.equal(cacheVersion[1], '153');
   assert.ok(Number(cacheVersion[1]) > 149);
 });
 

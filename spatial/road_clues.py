@@ -2,7 +2,7 @@
 
 线索与正式路况事件（``spatial.road_conditions``）分开持久化：
 
-- 线索可以来自官方通知、网页检索、无人机影像候选和用户现场上报；
+- 线索可以来自官方通知、校园管理登记、网页检索、无人机影像候选和用户现场上报；
 - 只有经过管理员核对道路、时间、影响方式并显式采纳后，才会写入事件库；
 - 事件库的路线权重、字段语义和读取路径保持不变；
 - 未实现的采集器只能登记为关闭状态，不能返回伪造的抓取结果。
@@ -745,6 +745,86 @@ class WebSource(ClueSource):
         return results
 
 
+class ManagementRegistrySource(ClueSource):
+    """Structured campus records enter review with explicit, auditable facts."""
+
+    kind = "management_registry"
+    label = "校园管理登记"
+    trust_level = "A"
+    enabled = True
+
+    def fetch(self, *, record_id=None, source_unit=None, summary=None,
+              event_type=None, road_hint=None, place=None, description=None,
+              action=None, affected_modes=None, direction="both",
+              cost_multiplier=None, valid_from=None, valid_to=None, **params) -> list[dict]:
+        record_id = str(record_id or "").strip()
+        source_unit = str(source_unit or "").strip()
+        summary = str(summary or "").strip()
+        road_hint = str(road_hint or "").strip()
+        place = str(place or "").strip()
+        description = str(description or "").strip()
+        if not record_id or len(record_id) > 120:
+            raise ValueError("管理登记需要有效的登记编号")
+        if not source_unit or len(source_unit) > 120:
+            raise ValueError("管理登记需要填写登记单位")
+        if not summary or len(summary) > MAX_SUMMARY_CHARS:
+            raise ValueError(f"管理登记摘要不能为空且不能超过{MAX_SUMMARY_CHARS}字")
+        if event_type not in EVENT_TYPES:
+            raise ValueError("请选择有效的事件类型")
+        if not road_hint or len(road_hint) > 120:
+            raise ValueError("请填写通知中明确的道路名称")
+        if not 8 <= len(description) <= 2000:
+            raise ValueError("管理登记内容需要 8 到 2000 字")
+        if action not in ACTIONS:
+            raise ValueError("请选择有效的路线处理方式")
+        if not _valid_modes(affected_modes):
+            raise ValueError("管理登记需要明确受影响的出行方式")
+        if direction not in DIRECTIONS:
+            raise ValueError("管理登记方向无效")
+        if action == "slowdown":
+            cost_multiplier = _finite(cost_multiplier, "缓行倍数")
+            if not 1 <= cost_multiplier <= 5:
+                raise ValueError("缓行倍数必须在 1 到 5 之间")
+        else:
+            cost_multiplier = None
+
+        draft = _clean_draft({
+            "event_type": event_type,
+            "name": summary,
+            "description": description,
+            "place": place,
+            "road_hint": road_hint,
+            "direction": direction,
+            "action": action,
+            "affected_modes": affected_modes,
+            "cost_multiplier": cost_multiplier,
+            "valid_from": valid_from,
+            "valid_to": valid_to,
+            "evidence": [description[:300]],
+        })
+        reported_at = _now_iso()
+        record_text = (
+            f"登记编号：{record_id}\n登记单位：{source_unit}\n"
+            f"登记摘要：{summary}\n登记内容：{description}"
+        )
+        return [{
+            "kind": self.kind,
+            "summary": summary,
+            "raw_text": record_text[:MAX_RAW_TEXT_CHARS],
+            "source_url": None,
+            "source_label": self.label,
+            "source_tags": ["management_registry", "structured_record"],
+            "reported_at": reported_at,
+            "valid_from": draft.get("valid_from"),
+            "valid_to": draft.get("valid_to"),
+            "draft": draft,
+            "edge_candidates": [],
+            "confidence": None,
+            "need_human": True,
+            "status": "reviewing",
+        }]
+
+
 class VisionSource(ClueSource):
     kind = "vision"
     label = "现场影像"
@@ -824,6 +904,7 @@ class UgcSource(ClueSource):
 
 
 register_source(OfficialNoticeSource())
+register_source(ManagementRegistrySource())
 register_source(WebSource())
 register_source(VisionSource())
 register_source(UgcSource())
