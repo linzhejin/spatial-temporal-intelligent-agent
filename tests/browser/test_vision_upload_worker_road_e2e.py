@@ -114,6 +114,7 @@ def test_video_upload_worker_candidate_suggested_edge_and_route(monkeypatch, tmp
             assert finished.status == 202, finished.text()
             job_id = finished.json()["data"]["job"]["job_id"]
             page.reload(wait_until="domcontentloaded")
+            page.locator("#vision-tab-jobs").click()
             card = page.locator(".vision-job").filter(has_text="synthetic-upload.mp4")
             expect(card.locator(".vision-job-state")).to_have_text("排队中", timeout=30000)
             page.once("dialog", lambda dialog: dialog.accept())
@@ -137,6 +138,7 @@ def test_video_upload_worker_candidate_suggested_edge_and_route(monkeypatch, tmp
                     route.fallback()
             page.route("**/suggested-edges", fail_first_suggestion)
             page.reload(wait_until="domcontentloaded")
+            page.locator("#vision-tab-jobs").click()
             card = page.locator(".vision-job").filter(has_text="synthetic-upload.mp4")
             expect(card).to_have_count(1, timeout=30000)
             retry = card.get_by_role("button", name="重试道路查询")
@@ -174,7 +176,6 @@ def test_video_upload_worker_candidate_suggested_edge_and_route(monkeypatch, tmp
             page.locator("#event-type").select_option("event")
             page.locator("#event-action").select_option("closure")
             page.locator("#event-mode-walk").check()
-            page.locator("#event-name").fill("隔离影像建议道路验收")
             page.locator("#field-confirmation").fill("隔离测试：管理员核对了画面候选和道路。")
             page.locator("#confirm-picked-road").click()
             expect(page.locator("#publish-event")).to_be_enabled(timeout=30000)
@@ -198,7 +199,7 @@ def test_video_upload_worker_candidate_suggested_edge_and_route(monkeypatch, tmp
             assert not snap_edges.intersection(map(tuple, replanned.get_json()["data"]["shortest_edge_ids"]))
             assert page.evaluate("document.documentElement.scrollWidth") <= 390
             page.screenshot(path=str(tmp_path / "vision-upload-flow-mobile.png"), full_page=True)
-            row = page.locator("#event-list .event-row").filter(has_text="隔离影像建议道路验收")
+            row = page.locator("#event-list .event-row").filter(has_text=condition["name"])
             expect(row).to_have_count(1, timeout=30000)
             page.once("dialog", lambda dialog: dialog.accept())
             row.get_by_role("button", name="永久删除").click()

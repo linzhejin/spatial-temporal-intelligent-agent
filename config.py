@@ -125,6 +125,14 @@ VISION_MODEL_ID = os.getenv("VISION_MODEL_ID", "visdrone-rtdetrv4-s")
 VISION_MODEL_REVISION = os.getenv(
     "VISION_MODEL_REVISION", "820fca3d962243f7d611dd35cf2a64d267635499",
 )
+# Experimental image-only construction proposals; disabled until explicitly
+# configured. They are review evidence, not confirmed road restrictions.
+VISION_CONSTRUCTION_ENABLED = os.getenv("VISION_CONSTRUCTION_ENABLED", "false").strip().lower() in {
+    "1", "true", "yes", "on",
+}
+VISION_CONSTRUCTION_MODEL_DIR = os.getenv("VISION_CONSTRUCTION_MODEL_DIR", "").strip()
+VISION_CONSTRUCTION_RUNTIME_PYTHON = os.getenv("VISION_CONSTRUCTION_RUNTIME_PYTHON", "").strip()
+VISION_CONSTRUCTION_TIMEOUT_SECONDS = max(1.0, min(120.0, _env_float("VISION_CONSTRUCTION_TIMEOUT_SECONDS", 120.0)))
 # Image-to-ground localization: camera profile, ground offset, and rollout switch.
 VISION_CAMERA_PROFILE_PATH = os.getenv("VISION_CAMERA_PROFILE_PATH", "")
 VISION_GROUND_OFFSET_M = _env_float("VISION_GROUND_OFFSET_M", 0.0)

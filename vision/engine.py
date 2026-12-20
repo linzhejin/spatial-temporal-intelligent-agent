@@ -807,6 +807,14 @@ def analyze_media(media_path: str | Path, media_kind: str, anchor_gcj: dict | No
             raise ValueError("图片无法读取或分辨率无效") from error
         frame = cv2.imread(str(path), cv2.IMREAD_COLOR)
         if frame is None:
+            # OpenCV's Windows file APIs can reject valid non-ASCII paths.
+            # Read through Python's Unicode-aware file handling before decode.
+            import numpy as np
+            try:
+                frame = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
+            except (OSError, ValueError, cv2.error):
+                frame = None
+        if frame is None:
             raise ValueError("图片无法解码，请上传有效的 JPG、PNG 或 WebP 文件")
         height, width = frame.shape[:2]
         _validate_frame_dimensions(width, height, max_pixels=max_frame_pixels)

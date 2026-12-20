@@ -35,6 +35,43 @@ VISION_CAPACITY_LOCK_KEY = 735182640120
 _STOP = threading.Event()
 
 
+def _add_construction_assistance(job, result, path, *, deadline, cancel_check, runner=None):
+    """Append opt-in image-only proposals without inferring route restrictions."""
+    if (not config.VISION_CONSTRUCTION_ENABLED or job.get("purpose", "operational") != "operational"
+            or job.get("media_kind") != "image"):
+        return
+    if runner is None:
+        from vision.construction_assist import run_construction_assist
+        runner = run_construction_assist
+    try:
+        assessment = runner(
+            path, model_dir=config.VISION_CONSTRUCTION_MODEL_DIR,
+            runtime_python=config.VISION_CONSTRUCTION_RUNTIME_PYTHON,
+            max_frame_pixels=config.VISION_MAX_FRAME_PIXELS,
+            deadline=min(deadline, time.monotonic() + config.VISION_CONSTRUCTION_TIMEOUT_SECONDS),
+            cancel_check=cancel_check,
+        )
+        candidates = assessment.get("candidates") if isinstance(assessment, dict) else None
+        if (not isinstance(candidates, list) or len(candidates) > 50
+                or any(not isinstance(candidate, dict)
+                       or candidate.get("kind") != "possible_construction"
+                       or candidate.get("review_required") is not True
+                       or candidate.get("auto_publish") is not False for candidate in candidates)):
+            raise ValueError("施工候选结果无效")
+        result.setdefault("candidates", []).extend(candidates)
+        result["construction_assistance"] = {
+            key: value for key, value in assessment.items() if key != "candidates"
+        }
+    except VisionAnalysisCancelled:
+        raise
+    except Exception:
+        logger.exception("施工影像辅助识别失败，保持为未完成")
+        result["construction_assistance"] = {
+            "status": "failed", "field_validated": False,
+            "message": "施工辅助识别未完成，请重试或人工核对原图。",
+        }
+
+
 def _optional_runtime_config(model_kind, *, accident_threshold, flood_min_area_ratio):
     sampling = {
         "sample_fps": float(config.VISION_SAMPLE_FPS),
@@ -251,6 +288,7 @@ def load_trial_models(*, include_assisted_flood=False):
 def _requires_vision_capacity_lock():
     return bool(
         config.VISION_TRIAL_ENABLED
+        or config.VISION_CONSTRUCTION_ENABLED
         or (config.VISION_FLOOD_ENABLED and config.VISION_FLOOD_RELEASE_MODE == "assisted_review")
     )
 
@@ -579,6 +617,8 @@ def _process_next_job_unlocked(database_url: str, worker_id: str, lease_seconds:
                           "failed" if safety.get("flood_segmentation_supported") is False else
                           "checked" if counts.get("flood", 0) > 0 else "no_observation"),
             }
+        _add_construction_assistance(job, result, path, deadline=deadline,
+                                     cancel_check=cancellation_requested)
         annotate_candidate_associations(job, result)
         if image_deadline is not None and time.monotonic() >= image_deadline:
             raise TimeoutError("积水图片分析超过 120 秒时限")

@@ -2377,6 +2377,18 @@ def _prepare_route_context(ctx, *, route_modes=None, include_event_history=False
         except Exception:
             logger.exception("读取路况快照失败，拒绝使用可能过期或漏封路的路线数据")
             return None, {"error": "road_conditions_unavailable", "message": "当前路况暂时无法确认，无法可靠规划路线。"}
+    # Registry version and the effective route input serve different purposes:
+    # temporal routing projects events onto individual edges and live traffic
+    # contributes transient costs. Neither is the published event registry.
+    context.setdefault(
+        "_route_registry_version",
+        current_road_condition_version([
+            condition for condition in context["_route_conditions_snapshot"]
+            if not (isinstance(condition, dict)
+                    and isinstance(condition.get("source"), dict)
+                    and condition["source"].get("kind") == "amap_live_traffic")
+        ]),
+    )
     if include_event_history and "_route_event_history_snapshot" not in context:
         try:
             history = list_conditions(include_inactive=True, strict=True)
@@ -3452,6 +3464,13 @@ def _tool_plan_route(args, ctx):
     )
     if verification_error:
         return verification_error, None
+    # The verification above checks the exact projected conditions used for
+    # this route.  The public state must instead track the published event
+    # registry so later event polling and replan compare like with like.
+    registry_version = context["_route_registry_version"]
+    payload["route_state"]["road_condition_version"] = registry_version
+    payload["evidence"]["road_condition_version"] = registry_version
+    payload["route_verification"]["event_registry_version"] = registry_version
     payload["route_events"], _, payload["road_condition_overview"] = route_condition_notices(
         G_mode, context["_route_conditions_snapshot"], mode, payload["recommended_edge_ids"],
         include_overview=True,
@@ -3488,7 +3507,9 @@ def _tool_plan_route(args, ctx):
             "reverified": True,
         }
     if isinstance(payload.get("route_state"), dict):
-        if not context.get("_route_temporal_active"):
+        if (not context.get("_route_temporal_active")
+                and current_road_condition_version(context["_route_conditions_snapshot"])
+                == registry_version):
             proof_identity = context.get("_route_proof_identity")
             if reuse_assessment and reuse_assessment.get("reuse_path"):
                 proof_identity = reuse_assessment["proof_identity"]

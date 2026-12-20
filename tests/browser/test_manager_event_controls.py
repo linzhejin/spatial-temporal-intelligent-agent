@@ -853,6 +853,50 @@ class ManagerEventControlsTest(unittest.TestCase):
         self.assertIn("end_time", body)
         expect(self.page.locator("#event-ongoing-option")).to_have_js_property("disabled", False)
 
+    def test_legacy_vision_candidate_requires_manual_road_selection(self):
+        self.hold_suggestions = True
+        self.vision_jobs = [{
+            "job_id": "a6f6c6b1-d237-43fa-8ea2-b01ae48a3e8e", "status": "needs_review",
+            "media_kind": "image", "original_name": "校园道路.png", "review_status": "confirmed",
+            "anchor_gcj": {"lng": 114.363, "lat": 30.5365},
+            "result": {"candidates": [{"kind": "possible_flooding", "confidence": 0.6}]},
+        }]
+        # The mocked suggestions request stays open until after selection.
+        self.page.goto(self.url, wait_until="domcontentloaded")
+        expect(self.page.locator("#workspace")).to_be_visible()
+        self.page.locator("#vision-tab-jobs").click()
+        self.page.get_by_role("button", name="将此候选转入道路事件").click()
+        self.assertEqual(len(self.pending_suggestions), 1)
+        self.pending_suggestions.pop().fulfill(json={"data": {
+            "calibration_status": "calibrated", "basis": "pose_footprint",
+            "suggested_edges": [{"u": 1, "v": 2, "key": 0, "road_name": "整张图片的参考道路",
+                "snap_lng_gcj": 114.363, "snap_lat_gcj": 30.5365, "dist_m": 2,
+                "geometry_gcj": [[114.363, 30.5365], [114.364, 30.5365]]}],
+        }})
+        expect(self.page.get_by_text("整张图片的参考道路")).to_be_visible()
+        expect(self.page.locator("#selected-road")).to_have_text("尚未选择道路")
+        expect(self.page.locator("#publish-event")).to_be_disabled()
+        self.assertEqual(self.snap_requests, [])
+
+    def test_construction_image_candidate_is_visible_and_requires_review(self):
+        self.vision_jobs = [{
+            "job_id": "a6f6c6b1-d237-43fa-8ea2-b01ae48a3e8e", "status": "needs_review",
+            "purpose": "operational", "media_kind": "image", "original_name": "施工照片.png",
+            "result": {"media": {"width": 1000, "height": 800},
+                       "construction_assistance": {"status": "completed"},
+                       "candidates": [{"kind": "possible_construction", "confidence": 0.12,
+                           "reason": "需查看原图", "review_required": True, "auto_publish": False,
+                           "evidence": {"summary": {"region_polygon": [
+                               [0.1, 0.2], [0.5, 0.2], [0.5, 0.8], [0.1, 0.8]]}}}]},
+        }]
+        self.open_manager(open_results=True)
+        card = self.page.locator(".vision-job").filter(has_text="施工照片.png")
+        expect(card.locator(".candidate-card strong")).to_contain_text("疑似施工物体")
+        expect(card.get_by_text("不能直接判断封路", exact=False)).to_be_visible()
+        expect(card.locator('svg[aria-label="疑似施工物体位置，仅供复核"] rect')).to_have_count(1)
+        expect(card.get_by_role("button", name="确认此候选")).to_be_visible()
+        expect(self.page.locator("#publish-event")).to_be_disabled()
+
     def test_expired_incomplete_time_and_slowdown_cost_show_blocking_reason(self):
         self.open_manager()
         self.prepare_event()

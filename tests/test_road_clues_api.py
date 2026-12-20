@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import os
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -267,6 +268,11 @@ def test_official_notice_low_confidence_then_adopt_publishes_event(client, graph
     replanned_data = replanned.get_json()["data"]
     assert (replanned_data["route_state"]["road_condition_version"]
             == public.get_json()["data"]["active_event_version"])
+    verification = replanned_data["route_verification"]
+    assert verification["status"] == "pass"
+    assert verification["event_registry_version"] == replanned_data["route_state"]["road_condition_version"]
+    # The time-dependent edge projections are not the published event record.
+    assert verification["event_version"] != verification["event_registry_version"]
     replanned_edges = {tuple(edge) for edge in replanned_data["shortest_edge_ids"]}
     assert not (closed & replanned_edges)
 
@@ -280,6 +286,240 @@ def test_official_notice_low_confidence_then_adopt_publishes_event(client, graph
     assert route.status_code == 200, route.get_json()
     route_edges = {tuple(edge) for edge in route.get_json()["data"]["shortest_edge_ids"]}
     assert not (closed & route_edges)
+
+
+def test_vision_clue_road_suggestion_uses_only_selected_candidate(client, graph, monkeypatch):
+    from storage import database, vision_repository
+    import api.routes as routes
+
+    first = {"kind": "possible_flooding", "review_required": True, "auto_publish": False,
+             "reason": "第一处疑似积水", "confidence": 0.7}
+    second = {"kind": "possible_flooding", "review_required": True, "auto_publish": False,
+              "reason": "第二处疑似积水", "confidence": 0.7}
+    job = {"job_id": "a6f6c6b1-d237-43fa-8ea2-b01ae48a3e8e", "purpose": "operational",
+           "media_kind": "image", "status": "needs_review", "captured_at": datetime.now(timezone.utc),
+           "result": {"candidates": [first, second]}, "anchor_gcj": {"lng": 114.36, "lat": 30.53}}
+    monkeypatch.setattr(database, "initialize", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(vision_repository, "get_job", lambda *_args, **_kwargs: job)
+    seen = []
+    lng, lat = _point_gcj(graph, 1, 2)
+
+    def suggest(selected_job, _graph):
+        seen.extend(selected_job["result"]["candidates"])
+        return {"suggested_edges": [{"u": 1, "v": 2, "key": 0, "road_name": "自强大道",
+                "dist_m": 1.0, "snap_lng_gcj": lng, "snap_lat_gcj": lat,
+                "geometry_gcj": [[lng, lat], [lng + 0.0001, lat]], "edges": [[1, 2, 0]]}]}
+
+    monkeypatch.setattr(routes, "_vision_suggested_edges_for_job", suggest)
+    response = client.post("/api/manager/clues/from-vision", json={
+        "job_id": job["job_id"], "candidate_index": 1,
+    }, headers=HEADERS)
+    assert response.status_code == 201, response.get_json()
+    assert seen == [second]
+    assert job["result"]["candidates"] == [first, second]
+
+
+def test_vision_clue_uses_candidate_specific_projection_before_job_wide_roads(client, graph, monkeypatch):
+    from storage import database, vision_repository
+    import api.routes as routes
+
+    target_lng, target_lat = _point_gcj(graph, 4, 5)
+    other_lng, other_lat = _point_gcj(graph, 1, 2)
+    selected = {"kind": "possible_flooding", "review_required": True, "auto_publish": False,
+                "reason": "第二处影像候选", "confidence": 0.6,
+                "road_association": {"status": "matched", "ranked_edges": [{
+                    "u": 4, "v": 5, "key": 0,
+                    "snap_lng_gcj": target_lng, "snap_lat_gcj": target_lat,
+                    "road_name": "北环路", "dist_m": 40,
+                }]}}
+    job = {"job_id": "a6f6c6b1-d237-43fa-8ea2-b01ae48a3e8e", "purpose": "operational",
+           "media_kind": "image", "status": "needs_review", "captured_at": datetime.now(timezone.utc),
+           "result": {"candidates": [selected]}, "anchor_gcj": {"lng": other_lng, "lat": other_lat}}
+    monkeypatch.setattr(database, "initialize", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(vision_repository, "get_job", lambda *_args, **_kwargs: job)
+    monkeypatch.setattr(routes, "_vision_suggested_edges_for_job", lambda *_args: {
+        "suggested_edges": [{"u": 1, "v": 2, "key": 0, "road_name": "自强大道", "dist_m": 0,
+                             "snap_lng_gcj": other_lng, "snap_lat_gcj": other_lat,
+                             "geometry_gcj": [[other_lng, other_lat], [other_lng + 0.0001, other_lat]]}],
+    })
+
+    response = client.post("/api/manager/clues/from-vision", json={
+        "job_id": job["job_id"], "candidate_index": 0,
+    }, headers=HEADERS)
+    assert response.status_code == 201, response.get_json()
+    clue = response.get_json()["data"]["clues"][0]
+    assert clue["edge_candidates"][0]["road_name"] == "北环路"
+    assert clue["vision_candidate_index"] == 0
+    assert clue["edge_candidates"][0]["distance_m"] < 2
+
+
+def test_confirmed_construction_candidate_can_be_reviewed_as_construction_clue(client, graph, monkeypatch):
+    from storage import database, vision_repository
+    import api.routes as routes
+
+    candidate = {"kind": "possible_construction", "review_required": True, "auto_publish": False,
+                 "reason": "疑似施工物体，需核对", "confidence": 0.2,
+                 "evidence": {"summary": {"model_revision": "model-test", "model_label": "barrier",
+                     "region_polygon": [[0.1, 0.2], [0.5, 0.2], [0.5, 0.8], [0.1, 0.8]]}}}
+    job = {"job_id": "a6f6c6b1-d237-43fa-8ea2-b01ae48a3e8e", "purpose": "operational",
+           "media_kind": "image", "status": "needs_review", "captured_at": datetime.now(timezone.utc),
+           "result": {"candidates": [candidate]},
+           "candidate_reviews": {"0": {"status": "confirmed"}},
+           "anchor_gcj": {"lng": 114.36, "lat": 30.53}}
+    monkeypatch.setattr(database, "initialize", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(vision_repository, "get_job", lambda *_args, **_kwargs: job)
+    lng, lat = _point_gcj(graph, 1, 2)
+    monkeypatch.setattr(routes, "_vision_suggested_edges_for_job", lambda *_args: {
+        "suggested_edges": [{"u": 1, "v": 2, "key": 0, "road_name": "自强大道", "dist_m": 0,
+                             "snap_lng_gcj": lng, "snap_lat_gcj": lat,
+                             "geometry_gcj": [[lng, lat], [lng + 0.0001, lat]]}],
+    })
+    response = client.post("/api/manager/clues/from-vision", json={
+        "job_id": job["job_id"], "candidate_index": 0,
+    }, headers=HEADERS)
+    assert response.status_code == 201, response.get_json()
+    clue = response.get_json()["data"]["clues"][0]
+    assert clue["draft"]["event_type"] == "construction"
+    assert clue["source_label"] == "现场影像"
+    assert not rc.list_conditions(strict=True)
+    adopted = _adopt(client, clue["clue_id"], action="notice")
+    assert adopted.status_code == 201, adopted.get_json()
+    event = adopted.get_json()["data"]["condition"]
+    assert event["type"] == "construction"
+    evidence = event["source"]["vision_evidence"][0]
+    assert evidence["job_id"] == job["job_id"]
+    assert evidence["candidate"]["model_revision"] == "model-test"
+    assert evidence["candidate"]["region_polygon"] == candidate["evidence"]["summary"]["region_polygon"]
+
+
+@pytest.mark.skipif(os.getenv("RUN_REAL_CONSTRUCTION_WORKER") != "1", reason="explicit real-model opt-in")
+def test_historical_photo_real_model_through_isolated_clue_and_notice(client, graph, monkeypatch):
+    """Real pixels/model; repository, timestamp and road association are simulated."""
+    from pathlib import Path
+    from storage import database, vision_repository
+    from vision.construction_assist import run_construction_assist
+    import api.routes as routes
+
+    image = Path("output/experiments/scene_sources_audit/field_day4_images/image1.jpeg").resolve()
+    screened = run_construction_assist(
+        image, model_dir=r"D:\LuoJiaValidation\owlvit_base_patch32_cbc355f",
+        runtime_python=r"D:\LuoJiaValidation\flood_auto_review_20261111\segformer_env\Scripts\python.exe",
+        max_frame_pixels=12_500_000, deadline=time.monotonic()+120, cancel_check=lambda: False,
+    )
+    assert screened["candidate_count"] > 0
+    job = {"job_id": "a6f6c6b1-d237-43fa-8ea2-b01ae48a3e8e", "purpose": "operational",
+           "media_kind": "image", "status": "needs_review",
+           # This is a simulated timestamp solely to exercise the current-event gate.
+           "captured_at": datetime.now(timezone.utc),
+           "result": {"candidates": screened["candidates"]},
+           "candidate_reviews": {"0": {"status": "confirmed"}},
+           "anchor_gcj": {"lng": 114.36, "lat": 30.53}}
+    monkeypatch.setattr(database, "initialize", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(vision_repository, "get_job", lambda *_args, **_kwargs: job)
+    lng, lat = _point_gcj(graph, 1, 2)
+    monkeypatch.setattr(routes, "_vision_suggested_edges_for_job", lambda *_args: {
+        "suggested_edges": [{"u": 1, "v": 2, "key": 0, "road_name": "自强大道", "dist_m": 0,
+                             "snap_lng_gcj": lng, "snap_lat_gcj": lat,
+                             "geometry_gcj": [[lng, lat], [lng + 0.0001, lat]]}],
+    })
+    created = client.post("/api/manager/clues/from-vision", json={
+        "job_id": job["job_id"], "candidate_index": 0,
+    }, headers=HEADERS)
+    assert created.status_code == 201, created.get_json()
+    clue = created.get_json()["data"]["clues"][0]
+    assert clue["draft"]["event_type"] == "construction"
+    assert not rc.list_conditions(strict=True)
+    # This notice and its road binding are fabricated for the isolated test.
+    notice = client.post("/api/manager/clues", json={
+        "kind": "official_notice", "manual": True,
+        "raw_text": "模拟通知：自强大道局部施工，请步行人员留意。",
+        "draft": {"event_type": "construction", "road_hint": "自强大道", "action": "notice"},
+    }, headers=HEADERS)
+    assert notice.status_code == 201, notice.get_json()
+    notice_clue = notice.get_json()["data"]["clues"][0]
+    adopted = _adopt(client, clue["clue_id"], action="notice", modes=("walk",),
+                     clue_ids=[notice_clue["clue_id"]])
+    assert adopted.status_code == 201, adopted.get_json()
+    event = adopted.get_json()["data"]["condition"]
+    assert set(event["source"]["clue_kinds"].values()) == {"vision", "official_notice"}
+    request = {"start": {"type": "coord", "coordinates": {"lng": graph.nodes[0]["x"], "lat": graph.nodes[0]["y"]}},
+               "end": {"type": "coord", "coordinates": {"lng": graph.nodes[3]["x"], "lat": graph.nodes[3]["y"]}},
+               "travel_mode": "walk", "strategy": "shortest"}
+    route = client.post("/api/route", json=request)
+    assert route.status_code == 200, route.get_json()
+    assert event["id"] in [row["id"] for row in route.get_json()["data"]["route_events"]]
+
+
+@pytest.mark.skipif(os.getenv("RUN_REAL_CONSTRUCTION_DB") != "1", reason="explicit isolated database and model opt-in")
+def test_historical_photo_real_worker_database_and_simulated_event(
+    client, graph, monkeypatch, tmp_path, isolated_test_database,
+):
+    """Real upload, PostgreSQL and models; timestamp/road/notice are simulated."""
+    from io import BytesIO
+    from pathlib import Path
+    import api.routes as routes
+    import config
+    from storage import database, vision_repository
+    from vision import worker
+    from vision.engine import OnnxDetector
+
+    db_url = isolated_test_database
+    client.application.config["DATABASE_URL"] = db_url
+    monkeypatch.setattr(config, "VISION_UPLOAD_DIR", str(tmp_path / "media"))
+    monkeypatch.setattr(config, "VISION_CONSTRUCTION_ENABLED", True)
+    monkeypatch.setattr(config, "VISION_CONSTRUCTION_MODEL_DIR", r"D:\LuoJiaValidation\owlvit_base_patch32_cbc355f")
+    monkeypatch.setattr(config, "VISION_CONSTRUCTION_RUNTIME_PYTHON", r"D:\LuoJiaValidation\flood_auto_review_20261111\segformer_env\Scripts\python.exe")
+    monkeypatch.setattr(routes, "_vision_inference_readiness", lambda *_: (True, True, True, True))
+    database.initialize(db_url)
+    image = Path("output/experiments/scene_sources_audit/field_day4_images/image1.jpeg").read_bytes()
+    lng, lat = _point_gcj(graph, 1, 2)
+    uploaded = client.post("/api/manager/vision-jobs", data={
+        "media": (BytesIO(image), "historical-simulated.jpeg"),
+        "captured_at": str(time.time()), "lng": str(lng), "lat": str(lat),
+    }, headers=HEADERS, content_type="multipart/form-data")
+    assert uploaded.status_code == 202, uploaded.get_json()
+    job_id = uploaded.get_json()["data"]["job"]["job_id"]
+    detector = OnnxDetector(r"D:\LuoJiaModels\visdrone-rtdetrv4-s.onnx")
+    outcome = worker.process_next_job(db_url, "isolated-real-construction", detector=detector)
+    assert outcome == {"job_id": job_id, "status": "needs_review"}
+    job = vision_repository.get_job(db_url, job_id)
+    assert job["result"]["construction_assistance"]["status"] == "completed"
+    candidates = job["result"]["candidates"]
+    index = next(i for i, candidate in enumerate(candidates)
+                 if candidate.get("kind") == "possible_construction")
+    reviewed = client.post(f"/api/manager/vision-jobs/{job_id}/candidates/{index}/review", json={
+        "status": "confirmed", "note": "隔离测试：仅确认候选画框。",
+    }, headers=HEADERS)
+    assert reviewed.status_code == 200, reviewed.get_json()
+    monkeypatch.setattr(routes, "_vision_suggested_edges_for_job", lambda *_: {
+        "suggested_edges": [{"u": 1, "v": 2, "key": 0, "road_name": "自强大道", "dist_m": 0,
+                             "snap_lng_gcj": lng, "snap_lat_gcj": lat,
+                             "geometry_gcj": [[lng, lat], [lng + 0.0001, lat]]}],
+    })
+    created = client.post("/api/manager/clues/from-vision", json={
+        "job_id": job_id, "candidate_index": index,
+    }, headers=HEADERS)
+    assert created.status_code == 201, created.get_json()
+    clue = created.get_json()["data"]["clues"][0]
+    assert not rc.list_conditions(strict=True)
+    notice = client.post("/api/manager/clues", json={
+        "kind": "official_notice", "manual": True,
+        "raw_text": "模拟通知：自强大道局部施工，请步行人员留意。",
+        "draft": {"event_type": "construction", "road_hint": "自强大道", "action": "notice"},
+    }, headers=HEADERS)
+    assert notice.status_code == 201, notice.get_json()
+    adopted = _adopt(client, clue["clue_id"], action="notice", modes=("walk",),
+                     clue_ids=[notice.get_json()["data"]["clues"][0]["clue_id"]])
+    assert adopted.status_code == 201, adopted.get_json()
+    event = adopted.get_json()["data"]["condition"]
+    assert set(event["source"]["clue_kinds"].values()) == {"vision", "official_notice"}
+    assert event["source"]["vision_evidence"][0]["job_id"] == job_id
+    request = {"start": {"type": "coord", "coordinates": {"lng": graph.nodes[0]["x"], "lat": graph.nodes[0]["y"]}},
+               "end": {"type": "coord", "coordinates": {"lng": graph.nodes[3]["x"], "lat": graph.nodes[3]["y"]}},
+               "travel_mode": "walk", "strategy": "shortest"}
+    route = client.post("/api/route", json=request)
+    assert route.status_code == 200, route.get_json()
+    assert event["id"] in [row["id"] for row in route.get_json()["data"]["route_events"]]
 
 
 def test_vision_clue_creation_and_adoption(client, graph, monkeypatch):

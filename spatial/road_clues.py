@@ -747,7 +747,7 @@ class WebSource(ClueSource):
 
 class VisionSource(ClueSource):
     kind = "vision"
-    label = "无人机影像"
+    label = "现场影像"
     trust_level = "B"
     enabled = True
 
@@ -1389,6 +1389,46 @@ def _merge_window(targets: list) -> tuple:
     return start, end
 
 
+def _merge_conflicting_fields(targets: list) -> list:
+    """Find explicit disagreements; absent fields remain unknown, not a vote."""
+    labels = {"action": "通行影响", "direction": "方向", "affected_modes": "影响方式",
+              "blocked_modes": "禁行方式", "cost_multiplier": "缓行倍数"}
+    conflicts = []
+    for field, label in labels.items():
+        values = set()
+        for target in targets:
+            draft = target.get("draft") if isinstance(target.get("draft"), dict) else {}
+            value = draft.get(field)
+            if value is None or value == "" or value == []:
+                continue
+            if field in {"affected_modes", "blocked_modes"}:
+                value = tuple(sorted(value))
+            values.add(value)
+        if len(values) > 1:
+            conflicts.append(label)
+    # Older drafts expressed a closure only through blocked_modes. Compare it
+    # with explicit action/affected_modes drafts without treating missing data
+    # as a closure. This detects cross-schema disagreement before publication.
+    effects, closure_scopes = set(), set()
+    for target in targets:
+        draft = target.get("draft") if isinstance(target.get("draft"), dict) else {}
+        action = draft.get("action")
+        blocked = draft.get("blocked_modes") or []
+        if not action and blocked:
+            action = "closure"
+        if action:
+            effects.add(action)
+        if action == "closure":
+            modes = draft.get("affected_modes") or blocked
+            if modes:
+                closure_scopes.add(tuple(sorted(modes)))
+    if len(effects) > 1 and "通行影响" not in conflicts:
+        conflicts.append("通行影响")
+    if len(closure_scopes) > 1 and "影响方式" not in conflicts:
+        conflicts.append("影响方式")
+    return conflicts
+
+
 def _candidate_has_edge(candidate: dict, edge_ref: tuple) -> bool:
     u, v, key = edge_ref
     return (candidate["u"], candidate["v"], candidate["key"]) in {
@@ -1397,7 +1437,7 @@ def _candidate_has_edge(candidate: dict, edge_ref: tuple) -> bool:
 
 
 def _event_source(targets: list, primary_id: str, token: str) -> dict:
-    return {
+    source = {
         "kind": "clue",
         "clue_ids": [target["clue_id"] for target in targets],
         "primary_clue_id": primary_id,
@@ -1406,6 +1446,20 @@ def _event_source(targets: list, primary_id: str, token: str) -> dict:
         "source_labels": sorted({target.get("source_label", "") for target in targets
                                  if target.get("source_label")}),
     }
+    vision_evidence = []
+    for target in targets:
+        flags = target.get("vision_flags")
+        if target.get("kind") != "vision" or not isinstance(flags, dict):
+            continue
+        evidence = flags.get("evidence_reference")
+        if isinstance(evidence, dict):
+            vision_evidence.append({"clue_id": target["clue_id"],
+                                    "job_id": target.get("vision_job_id"),
+                                    "captured_at": target.get("reported_at"),
+                                    "candidate": deepcopy(evidence)})
+    if vision_evidence:
+        source["vision_evidence"] = vision_evidence
+    return source
 
 
 def _existing_condition_for(token: str, primary_id: str, clue_ids: set):
@@ -1525,6 +1579,10 @@ def adopt_clues(primary_id: str, clue_ids: list, *, edge: dict, cond_type: str,
                         if target["draft"].get("event_type")}
         if len(merged_types) > 1:
             raise ValueError("合并线索的事件类型不一致")
+        conflicts = _merge_conflicting_fields(targets)
+        if conflicts:
+            raise ValueError("线索存在冲突或范围差异（" + "、".join(conflicts)
+                             + "）；请核对原始材料后修改草稿，或分别发布。")
         for target in targets:
             if not any(_candidate_has_edge(candidate, edge_ref)
                        for candidate in target.get("edge_candidates", [])):

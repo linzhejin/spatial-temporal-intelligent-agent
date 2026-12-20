@@ -92,7 +92,7 @@ _ADMIN_POLL_PATHS = {"/api/manager/vision-status", "/api/manager/vision-jobs"}
 _ADMIN_PASSIVE_ENDPOINTS = {"api.manager_vision_media"}
 _VISION_REVIEW_CANDIDATE_KINDS = {
     "vehicle_cluster_review", "possible_congestion", "possible_crowding", "possible_accident",
-    "possible_flooding",
+    "possible_flooding", "possible_construction",
 }
 _VISION_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 _VISION_VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".webm"}
@@ -282,6 +282,18 @@ def _vision_review_evidence(candidate: dict, candidate_index: int) -> dict:
     reason = candidate.get("reason")
     if isinstance(reason, str) and reason.strip():
         result["candidate_note"] = reason.strip()[:300]
+    if candidate.get("kind") == "possible_construction":
+        for key, limit in (("model_revision", 160), ("model_label", 120)):
+            value = raw_summary.get(key)
+            if isinstance(value, str) and value.strip():
+                result[key] = value.strip()[:limit]
+        polygon = raw_summary.get("region_polygon")
+        if (isinstance(polygon, list) and len(polygon) == 4
+                and all(isinstance(point, list) and len(point) == 2
+                        and all(isinstance(value, (int, float)) and not isinstance(value, bool)
+                                and math.isfinite(value) and 0 <= value <= 1 for value in point)
+                        for point in polygon)):
+            result["region_polygon"] = polygon
     return result
 
 
@@ -3680,16 +3692,39 @@ def create_manager_vision_clue():
     G, err = _ensure_network()
     if err:
         return err
-    try:
-        suggestion = _vision_suggested_edges_for_job(job, G)
-    except _VisionSuggestionError as error:
-        return _err(error.code, error.message, error.status)
-    nearby = [item for item in (suggestion.get("suggested_edges") or [])
-              if isinstance(item, dict) and item.get("u") is not None and item.get("v") is not None]
+    # A worker may have projected this particular candidate rather than the
+    # whole photo. Re-snap those proposals against the current graph: the
+    # worker's distance was from the camera anchor, not an error at the edge.
+    association = candidate.get("road_association")
+    nearby = []
+    if isinstance(association, dict) and association.get("status") in {"matched", "ambiguous"}:
+        ranked = association.get("ranked_edges")
+        for item in ranked[:5] if isinstance(ranked, list) else []:
+            try:
+                ref = _parse_edge_ref({key: item[key] for key in ("u", "v", "key")})
+                lng = float(item["snap_lng_gcj"])
+                lat = float(item["snap_lat_gcj"])
+                if not (math.isfinite(lng) and math.isfinite(lat) and G.has_edge(*ref)):
+                    continue
+                snap = snap_to_edge(G, lng, lat, edge_ref=ref)
+                if snap is not None:
+                    nearby.append(snap)
+            except (KeyError, TypeError, ValueError):
+                continue
+    if not nearby:
+        try:
+            # Never let another candidate's outline determine this one's road.
+            selected_job = {**job, "result": {**job["result"], "candidates": [candidate]}}
+            suggestion = _vision_suggested_edges_for_job(selected_job, G)
+        except _VisionSuggestionError as error:
+            return _err(error.code, error.message, error.status)
+        nearby = [item for item in (suggestion.get("suggested_edges") or [])
+                  if isinstance(item, dict) and item.get("u") is not None and item.get("v") is not None]
     if not nearby:
         return _err("vision_road_undetermined", "影像位置或道路无法确定，不能登记可采纳的线索。", 409)
     kind_labels = {
         "possible_flooding": "疑似积水",
+        "possible_construction": "疑似施工物体",
         "possible_accident": "疑似事故或障碍",
         "possible_congestion": "疑似拥堵",
         "possible_crowding": "疑似人群聚集",
@@ -3702,6 +3737,7 @@ def create_manager_vision_clue():
     event_type = {
         "possible_flooding": "flooding",
         "possible_accident": "accident",
+        "possible_construction": "construction",
     }.get(candidate_kind, "event")
     result = job.get("result") if isinstance(job.get("result"), dict) else {}
     captured_at = job.get("captured_at")
@@ -3735,6 +3771,7 @@ def create_manager_vision_clue():
                 "replay": "research_replay" in result,
                 "stale": stale,
                 "media_kind": job.get("media_kind"),
+                "evidence_reference": _vision_review_evidence(candidate, candidate_index),
             },
         )
         created = _create_clues(clue_rows, identity)

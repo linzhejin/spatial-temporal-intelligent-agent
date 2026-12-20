@@ -27,7 +27,16 @@ logger = logging.getLogger(__name__)
 
 TRAFFIC_API = "https://restapi.amap.com/v3/traffic/status/rectangle"
 SOURCE_LABEL = "高德实时交通态势"
-STATUS_LABELS = {0: "未知", 1: "畅通", 2: "缓行", 3: "拥堵"}
+STATUS_LABELS = {0: "未知", 1: "畅通", 2: "缓行", 3: "拥堵", 4: "严重拥堵"}
+MATCH_REASON_LABELS = {
+    "matched": "道路名称、几何和方向已匹配",
+    "road_name_missing": "供应商未提供道路名称",
+    "polyline_invalid": "供应商未提供可用道路坐标",
+    "direction_missing": "供应商未提供可用方向角度",
+    "angle_geometry_inconsistent": "供应商方向与道路坐标顺序不一致，未应用",
+    "no_matching_edge": "未找到同时符合名称、几何和方向的道路",
+    "stale_snapshot": "交通快照已过期，未用于路线",
+}
 _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 _MATCH_DISTANCE_M = 12.0
 _MATCH_EDGE_COVERAGE = 0.75
@@ -344,7 +353,7 @@ def _angle_delta(left: float, right: float) -> float:
     return abs((left - right + 180.0) % 360.0 - 180.0)
 
 
-def _edge_angle_cw(G, u, v, origin) -> float | None:
+def _edge_angle_ccw(G, u, v, origin) -> float | None:
     try:
         first, last = G.nodes[u], G.nodes[v]
         lon0, lat0 = origin
@@ -352,8 +361,7 @@ def _edge_angle_cw(G, u, v, origin) -> float | None:
         dy = (float(last["y"]) - float(first["y"])) * 111_320.0
         if not math.isfinite(dx + dy) or math.hypot(dx, dy) <= 0:
             return None
-        # Amap angle is clockwise from east; y increases north in WGS-84.
-        return math.degrees(math.atan2(-dy, dx)) % 360.0
+        return math.degrees(math.atan2(dy, dx)) % 360.0
     except (KeyError, TypeError, ValueError, OverflowError):
         return None
 
@@ -367,13 +375,16 @@ def match_traffic_roads(
     Matching requires an exact normalized road name, at least 75% coverage of
     the local edge by the provider corridor, 80% overlap of the shorter line,
     and a provider-to-edge heading difference no greater than 40 degrees.
+    Published Amap documents disagree on clockwise versus counterclockwise.
+    This endpoint's observed polylines agree with counterclockwise headings;
+    reject the observation if its ordered geometry contradicts that reading.
     """
     from shapely import wkt
     from spatial.coord_transform import gcj02_to_wgs84
     from spatial.routing import MODE_SPEEDS_KMH
 
     if freshness != "fresh":
-        rows = [{**road, "matched_edge_count": 0, "route_effect": None}
+        rows = [{**road, "matched_edge_count": 0, "route_effect": None, "match_reason": "stale_snapshot"}
                 for road in roads if isinstance(road, dict)]
         return {
             "roads": rows, "matched_roads": [], "conditions": [],
@@ -398,6 +409,9 @@ def match_traffic_roads(
         road_name = normalize_road_name(road.get("name"))
         raw_points = parse_polyline(road.get("polyline"))
         angle = _number(road.get("angle"), minimum=0, maximum=360)
+        row["match_reason"] = ("road_name_missing" if not road_name else
+                               "polyline_invalid" if len(raw_points) < 2 else
+                               "direction_missing" if angle is None else "no_matching_edge")
         if road_name and len(raw_points) >= 2 and angle is not None:
             points_wgs = [gcj02_to_wgs84(lng, lat) for lng, lat in raw_points]
             origin = (sum(p[0] for p in points_wgs) / len(points_wgs),
@@ -405,6 +419,16 @@ def match_traffic_roads(
             provider_line = _metric_line(points_wgs, origin)
             directed_edges = []
             if provider_line is not None:
+                first, last = provider_line.coords[0], provider_line.coords[-1]
+                dx, dy = last[0] - first[0], last[1] - first[1]
+                if (math.hypot(dx, dy) < 1.0
+                        or _angle_delta(math.degrees(math.atan2(dy, dx)) % 360.0, angle)
+                        > _MAX_DIRECTION_DELTA_DEG):
+                    row["direction_check"] = "angle_geometry_inconsistent"
+                    row["match_reason"] = "angle_geometry_inconsistent"
+                    road_results.append(row)
+                    continue
+                row["direction_check"] = "consistent_with_ordered_geometry"
                 provider_buffer = provider_line.buffer(_MATCH_DISTANCE_M)
                 for u, v, key, data in candidates_by_name.get(road_name, []):
                     geom = data.get("geometry")
@@ -430,7 +454,7 @@ def match_traffic_roads(
                             or edge_coverage < _MATCH_EDGE_COVERAGE
                             or comparable_coverage < _MATCH_COMPARABLE_COVERAGE):
                         continue
-                    local_angle = _edge_angle_cw(graph, u, v, origin)
+                    local_angle = _edge_angle_ccw(graph, u, v, origin)
                     if (local_angle is None
                             or _angle_delta(local_angle, angle) > _MAX_DIRECTION_DELTA_DEG):
                         continue
@@ -444,17 +468,19 @@ def match_traffic_roads(
             directed_edges = [list(edge) for edge in directed_edges]
             row["matched_edge_count"] = len(directed_edges)
             if directed_edges:
-                row["route_effect"] = "drive_slowdown" if road.get("status") in (2, 3) else None
+                row["match_reason"] = "matched"
+                row["route_effect"] = "drive_slowdown" if road.get("status") in (2, 3, 4) else None
                 matched_roads.append({
                     "name": str(road.get("name") or ""),
                     "status": road.get("status"),
                     "matched_edge_count": len(directed_edges),
                 })
-                if road.get("status") in (2, 3):
+                if road.get("status") in (2, 3, 4):
                     speed = _number(road.get("speed_kmh"), minimum=0, maximum=300)
                     reference_speed = float(MODE_SPEEDS_KMH["drive"])
                     status_floor = 1.15 if road["status"] == 2 else 1.35
-                    factor = status_floor if not speed else max(status_floor, reference_speed / max(speed, 1.0))
+                    factor = (status_floor if speed is None
+                              else max(status_floor, reference_speed / max(speed, 1.0)))
                     factor = round(min(_MAX_ROUTE_PENALTY, factor), 3)
                     geometry_gcj = [list(point) for point in raw_points]
                     material = json.dumps(
@@ -472,7 +498,7 @@ def match_traffic_roads(
                         "end_time": captured_at + 120,
                         "description": (
                             f"高德交通态势为{STATUS_LABELS.get(road.get('status'), '未知')}"
-                            + (f"，平均速度约 {speed:g} km/h" if speed else "")
+                            + (f"，平均速度约 {speed:g} km/h" if speed is not None else "")
                         ),
                         "action": "slowdown",
                         "affected_modes": ["drive"],
@@ -525,6 +551,7 @@ def public_snapshot(snapshot: dict, matched: dict | None = None, *, limit: int =
         "speed_kmh": row.get("speed_kmh"),
         "matched_edge_count": int(row.get("matched_edge_count", 0) or 0),
         "route_effect": row.get("route_effect"),
+        "match_reason": MATCH_REASON_LABELS.get(row.get("match_reason")),
     } for row in rows[:max(1, min(30, int(limit)))] if isinstance(row, dict)]
     result = {
         key: snapshot.get(key) for key in (

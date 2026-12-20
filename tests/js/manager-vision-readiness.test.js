@@ -329,7 +329,7 @@ test('manager media summary has responsive preview styling and no rough-location
   assert.match(managerCss, /\.selected-media-preview\{[^}]*object-fit:contain/);
   assert.match(managerCss, /\.selected-media-copy strong\{[^}]*overflow-wrap:anywhere/);
   assert.match(managerHtml, /manager\.css\?v=20261204-event-review-deadline-v1/);
-  assert.match(managerHtml, /manager\.js\?v=20261204-event-review-deadline-v1/);
+  assert.match(managerHtml, /manager\.js\?v=20261220-construction-review-v1/);
   assert.match(managerHtml, /class="brand-mark" aria-hidden="true"/);
   assert.match(managerHtml, /<svg viewBox="0 0 24 24" focusable="false">/);
   assert.doesNotMatch(managerHtml, /id="event-name"/);
@@ -937,6 +937,46 @@ test('public flood image submits without drawing a road when automatic proposals
   assert.doesNotMatch(elements.get('vision-purpose-note').textContent, /请圈选/);
   harness.releaseVisionUploads();
   await upload;
+});
+
+test('construction proposals show their image boxes and the need for review', async () => {
+  const harness = managerHarness();
+  await flush();
+  harness.setVisionJobs([{
+    job_id: 'construction-image', status: 'needs_review', purpose: 'operational',
+    media_kind: 'image', media_url: '/private/image', original_name: 'road.jpg',
+    result: { media: { width: 100, height: 100 }, construction_assistance: { status: 'completed' },
+      candidates: [{ kind: 'possible_construction', reason: '需要核查', confidence: 0.2,
+        evidence: { summary: { region_polygon: [[0.1, 0.2], [0.5, 0.2], [0.5, 0.8], [0.1, 0.8]] } } }] },
+  }]);
+  harness.intervalCallbacks[0]();
+  await flush();
+  const card = harness.elements.get('vision-jobs').children[0];
+  const text = descendants(card).map((node) => node.textContent || '').join(' ');
+  assert.match(text, /疑似施工物体/);
+  assert.match(text, /不能直接判断封路/);
+  const proposalCard = descendants(card).find((node) => node.className === 'candidate-card');
+  assert.match(descendants(proposalCard).map((node) => node.textContent || '').join(' '), /施工候选 1/);
+  const stage = card.children.find((node) => node.className === 'vision-image-stage');
+  const overlay = stage.children.find((node) => node.attributes['aria-label'] === '疑似施工物体位置，仅供复核');
+  assert.ok(overlay);
+  assert.equal(overlay.children.filter((node) => node.tagName === 'rect').length, 1);
+});
+
+test('construction inference failure is shown instead of claiming an absence of construction', async () => {
+  const harness = managerHarness();
+  await flush();
+  harness.setVisionJobs([{
+    job_id: 'construction-failed', status: 'completed', purpose: 'operational',
+    media_kind: 'image', original_name: 'road.jpg',
+    result: { media: { width: 100, height: 100 }, candidates: [],
+      construction_assistance: { status: 'failed' } },
+  }]);
+  harness.intervalCallbacks[0]();
+  await flush();
+  const card = harness.elements.get('vision-jobs').children[0];
+  const text = descendants(card).map((node) => node.textContent || '').join(' ');
+  assert.match(text, /施工辅助识别未完成/);
 });
 
 test('automatic flood outlines match numbered review cards without invented area percentages', async () => {
@@ -2258,6 +2298,35 @@ test('an ambiguous candidate road association is shown without preselecting eith
   await flush();
   assert.equal(harness.elements.get('confirm-picked-road').hidden, true);
   assert.equal(harness.calls.some((call) => call.url.startsWith('/api/road-conditions/snap')), false);
+});
+
+test('a legacy candidate without its own road association is never auto-selected from job-wide suggestions', async () => {
+  const harness = managerHarness();
+  await flush();
+  harness.deferVisionSuggestionRequests();
+  harness.setVisionJobs([{
+    job_id: 'legacy-candidate-road', status: 'needs_review', media_kind: 'image',
+    review_status: 'confirmed', original_name: '旧影像.png',
+    anchor_gcj: { lng: 114.36, lat: 30.53 },
+    result: { candidates: [{ kind: 'possible_flooding' }] },
+  }]);
+  harness.intervalCallbacks[0]();
+  await flush();
+  const card = harness.elements.get('vision-jobs').children[0];
+  const transfer = descendants(card).find((node) => node.tagName === 'button'
+    && node.textContent === '将此候选转入道路事件');
+  transfer.listeners.click();
+  await flush();
+  harness.resolveVisionSuggestion('legacy-candidate-road', {
+    calibration_status: 'calibrated', basis: 'pose_footprint', suggested_edges: [{
+      u: 9, v: 10, key: 0, edges: [[9, 10, 0]], road_name: '整张影像的参考道路',
+      snap_lng_gcj: 114.3601, snap_lat_gcj: 30.5301, dist_m: 2,
+      geometry_gcj: [[114.36, 30.53], [114.361, 30.53]],
+    }],
+  });
+  await flush();
+  assert.equal(harness.calls.some((call) => call.url.startsWith('/api/road-conditions/snap')), false);
+  assert.equal(harness.elements.get('confirm-picked-road').hidden, true);
 });
 
 test('a job with no suggested edges renders no affected-roads section', async () => {

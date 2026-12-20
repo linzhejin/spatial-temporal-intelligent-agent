@@ -131,8 +131,84 @@ def test_name_geometry_and_heading_match_only_the_live_drive_direction():
     reverse_road = live_traffic._normalize_provider_response(
         _provider_payload(angle=180), 1_800_000_000.0,
     )["roads"][0]
+    reverse_road["polyline"] = ";".join(reversed(reverse_road["polyline"].split(";")))
     reverse = live_traffic.match_traffic_roads(graph, [reverse_road])
     assert reverse["conditions"][0]["edge"]["directed_edges"] == [[2, 1, 0]]
+
+
+def test_northbound_angle_matches_northbound_edge_and_rejects_contradictory_polyline():
+    graph = nx.MultiDiGraph()
+    south, north = (114.36, 30.53), (114.36, 30.531)
+    graph.add_node(1, x=south[0], y=south[1])
+    graph.add_node(2, x=north[0], y=north[1])
+    graph.add_edge(1, 2, key=0, name="示例路", geometry=LineString([south, north]), length=111)
+    graph.add_edge(2, 1, key=0, name="示例路", geometry=LineString([north, south]), length=111)
+    first, last = wgs84_to_gcj02(*south), wgs84_to_gcj02(*north)
+    raw = _provider_payload(status=3, angle=90)
+    raw["trafficinfo"]["roads"][0]["polyline"] = f"{first[0]},{first[1]};{last[0]},{last[1]}"
+    road = live_traffic._normalize_provider_response(raw, 1_800_000_000.0)["roads"][0]
+    matched = live_traffic.match_traffic_roads(graph, [road])
+    assert matched["conditions"][0]["edge"]["directed_edges"] == [[1, 2, 0]]
+
+    # Ambiguous provider direction must not silently become a reverse edge.
+    road["angle"] = 270
+    rejected = live_traffic.match_traffic_roads(graph, [road])
+    assert rejected["conditions"] == []
+    assert rejected["roads"][0]["match_reason"] == "angle_geometry_inconsistent"
+    public = live_traffic.public_snapshot({"roads": [road]}, rejected)
+    assert public["roads"][0]["match_reason"] == "供应商方向与道路坐标顺序不一致，未应用"
+
+
+def test_severe_congestion_is_not_silently_discarded():
+    graph = _graph_with_named_two_way_road()
+    snapshot = live_traffic._normalize_provider_response(
+        _provider_payload(status=4, angle=0), 1_800_000_000.0,
+    )
+    matched = live_traffic.match_traffic_roads(graph, snapshot["roads"])
+    assert matched["conditions_count"] == 1
+    assert matched["conditions"][0]["action"] == "slowdown"
+    assert matched["conditions"][0]["edge"]["directed_edges"] == [[1, 2, 0]]
+
+
+def test_zero_speed_is_distinct_from_missing_speed():
+    graph = _graph_with_named_two_way_road()
+    zero = live_traffic._normalize_provider_response(_provider_payload(status=3, speed=0), 1_800_000_000.0)
+    missing = live_traffic._normalize_provider_response(_provider_payload(status=3, speed=None), 1_800_000_000.0)
+    zero_condition = live_traffic.match_traffic_roads(graph, zero["roads"])["conditions"][0]
+    missing_condition = live_traffic.match_traffic_roads(graph, missing["roads"])["conditions"][0]
+    assert zero_condition["cost_multiplier"] == 4.0
+    assert "0 km/h" in zero_condition["description"]
+    assert missing_condition["cost_multiplier"] == 1.35
+    assert "平均速度" not in missing_condition["description"]
+
+
+def test_northbound_realistic_traffic_penalty_changes_recommended_drive_route():
+    from spatial.routing import compute_route
+
+    graph = nx.MultiDiGraph()
+    points = {1: (114.36, 30.53), 2: (114.36, 30.531),
+              3: (114.361, 30.53), 4: (114.361, 30.531)}
+    for node, (x, y) in points.items():
+        graph.add_node(node, x=x, y=y)
+    for u, v, length, name in ((1, 2, 100, "示例路"), (2, 4, 100, "其他路"),
+                               (1, 3, 110, "其他路"), (3, 4, 110, "其他路")):
+        for a, b in ((u, v), (v, u)):
+            graph.add_edge(a, b, key=0, name=name, highway="residential", length=length,
+                           geometry=LineString([points[a], points[b]]))
+    first, last = wgs84_to_gcj02(*points[1]), wgs84_to_gcj02(*points[2])
+    raw = _provider_payload(status=3, angle=90, speed=0)
+    raw["trafficinfo"]["roads"][0]["polyline"] = f"{first[0]},{first[1]};{last[0]},{last[1]}"
+    road = live_traffic._normalize_provider_response(raw, 1_800_000_000.0)["roads"][0]
+    conditions = live_traffic.match_traffic_roads(graph, [road])["conditions"]
+    options = {"G": graph, "start_node": 1, "end_node": 4, "mode": "drive",
+               "strategy_name": "recommended", "weights": {"distance": 1, "slope": 0, "scenery": 0},
+               "use_pareto_decision": False}
+    baseline = compute_route(**options, road_conditions=[])
+    result = compute_route(**options, road_conditions=conditions)
+    assert (1, 2, 0) in baseline["recommended_edges"]
+    assert (1, 2, 0) not in result["recommended_edges"]
+    # Distance-shortest remains a physical-distance baseline, not the traffic-aware recommendation.
+    assert (1, 2, 0) in result["shortest_edges"]
 
 
 def test_name_mismatch_does_not_bind_by_geometry_alone():
@@ -185,6 +261,18 @@ def test_drive_route_context_adds_fresh_provider_effects_only(monkeypatch):
     assert context["_route_live_traffic_summary"]["slowdown_segments_available"] == 1
     assert len(context["_route_conditions_snapshot"]) == 1
     assert context["_route_conditions_snapshot"][0]["direction"] == "provider"
+
+    # Reusing a context containing a transient traffic observation must not
+    # change the version of the separately maintained published event registry.
+    repeated, error = tools._prepare_route_context(context, route_modes="drive")
+    assert error is None
+    assert repeated["_route_registry_version"] == tools.current_road_condition_version([])
+
+    reconstructed, error = tools._prepare_route_context({
+        "_route_conditions_snapshot": context["_route_conditions_snapshot"],
+    }, route_modes="drive")
+    assert error is None
+    assert reconstructed["_route_registry_version"] == tools.current_road_condition_version([])
 
 
 def test_drive_route_context_does_not_apply_stale_provider_snapshot(monkeypatch):

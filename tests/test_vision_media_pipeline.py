@@ -268,6 +268,22 @@ def test_single_image_pipeline_explains_when_no_location_was_supplied(tmp_path):
     assert "管理员标注" not in result["review_guidance"]
 
 
+def test_image_pipeline_reads_unicode_paths(tmp_path):
+    from PIL import Image
+
+    folder = tmp_path / "校园巡查"
+    folder.mkdir()
+    source = folder / "道路照片.png"
+    Image.new("RGB", (100, 80), (40, 50, 60)).save(source)
+
+    detector = FakeDetector()
+    result = analyze_media(source, "image", None, detector=detector)
+
+    assert detector.calls == 1
+    assert result["media"]["width"] == 100
+    assert result["media"]["height"] == 80
+
+
 def test_optional_accident_inference_failure_does_not_fail_basic_image_analysis(tmp_path):
     class BrokenAccidentModel:
         model_id = "broken-aider"

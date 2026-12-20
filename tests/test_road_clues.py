@@ -228,6 +228,34 @@ def test_adoption_merges_same_road_and_marks_all_clues():
     assert all(row["condition_ids"] == [condition["id"]] for row in rows)
 
 
+@pytest.mark.parametrize("field,first_value,second_value", [
+    ("action", "closure", "slowdown"),
+    ("direction", "forward", "reverse"),
+    ("affected_modes", ["walk"], ["drive"]),
+])
+def test_conflicting_sources_require_review_before_merge(field, first_value, second_value):
+    first = reviewing(draft={"event_type": "construction", field: first_value})
+    second = reviewing(draft={"event_type": "construction", field: second_value})
+    with pytest.raises(ValueError, match="线索存在冲突"):
+        clues.adopt_clues(
+            first["clue_id"], [second["clue_id"]], edge=edge_payload(),
+            cond_type="construction", name="冲突施工", end_time=time.time()+1800,
+            action="notice", affected_modes=["walk"], review_note="核对两个来源的施工信息。",
+        )
+    assert rc.list_conditions(strict=True) == []
+
+
+def test_unknown_source_fields_are_not_misrepresented_as_conflicts():
+    first = reviewing(draft={"event_type": "construction", "action": "notice"})
+    second = reviewing(draft={"event_type": "construction"})
+    condition, _, _ = clues.adopt_clues(
+        first["clue_id"], [second["clue_id"]], edge=edge_payload(),
+        cond_type="construction", name="施工提示", end_time=time.time()+1800,
+        action="notice", affected_modes=["walk"], review_note="核对现场图片与通知后发布提示。",
+    )
+    assert condition["action"] == "notice"
+
+
 def test_adoption_rejects_unreviewed_clue_and_foreign_edge():
     pending = clues.create_clue(sample(valid_from=time.time() - 60,
                                        valid_to=time.time() + 7200))
@@ -335,6 +363,20 @@ def test_reconcile_restores_adopted_clue_when_event_disappears():
     restored = clues.get_clue(clue["clue_id"])
     assert restored["status"] == "reviewing"
     assert restored["condition_ids"] == []
+
+
+def test_merge_detects_legacy_blocked_modes_against_explicit_notice():
+    rows = [{"draft": {"blocked_modes": ["walk"]}},
+            {"draft": {"action": "notice", "affected_modes": ["walk"]}}]
+    assert "通行影响" in clues._merge_conflicting_fields(rows)
+
+
+def test_merge_compares_legacy_and_current_closure_scopes():
+    rows = [{"draft": {"blocked_modes": ["walk"]}},
+            {"draft": {"action": "closure", "affected_modes": ["drive"]}}]
+    assert "影响方式" in clues._merge_conflicting_fields(rows)
+    rows[1]["draft"]["affected_modes"] = ["walk"]
+    assert clues._merge_conflicting_fields(rows) == []
 
 
 def test_near_query_excludes_unbound_candidates():

@@ -2340,6 +2340,7 @@
       possible_crowding: '人行区域人群聚集候选',
       possible_accident: '疑似事故场景（位置待复核）',
       possible_flooding: '疑似道路积水',
+      possible_construction: '疑似施工物体',
       vehicle_cluster_review: '车辆密集观察',
     }[kind] || '影像候选';
   }
@@ -2502,6 +2503,35 @@
         stage._focusFloodCandidate(automaticGroups[0].number);
       }
       if (overlay.childNodes && overlay.childNodes.length) stage.appendChild(overlay);
+    }
+    var construction = (Array.isArray(result.candidates) ? result.candidates : [])
+      .map(function (item, index) { return { item: item, number: index + 1 }; })
+      .filter(function (entry) { return entry.item && entry.item.kind === 'possible_construction'; });
+    if (construction.length && width > 0 && height > 0) {
+      var constructionOverlay = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      constructionOverlay.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+      constructionOverlay.setAttribute('preserveAspectRatio', 'none');
+      constructionOverlay.setAttribute('aria-label', '疑似施工物体位置，仅供复核');
+      construction.slice(0, 12).forEach(function (entry) {
+        var summary = entry.item.evidence && entry.item.evidence.summary || {};
+        var polygon = summary.region_polygon;
+        if (!Array.isArray(polygon) || polygon.length !== 4 || polygon.some(function (point) {
+          return !Array.isArray(point) || point.length !== 2 || point.some(function (value) {
+            return typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1;
+          });
+        })) return;
+        var x1 = polygon[0][0] * width, y1 = polygon[0][1] * height;
+        var x2 = polygon[2][0] * width, y2 = polygon[2][1] * height;
+        if (x2 <= x1 || y2 <= y1) return;
+        var rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        rect.setAttribute('x', x1); rect.setAttribute('y', y1);
+        rect.setAttribute('width', x2 - x1); rect.setAttribute('height', y2 - y1);
+        var label = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+        label.setAttribute('x', x1); label.setAttribute('y', Math.max(18, y1 - 3));
+        label.textContent = '施工候选 ' + entry.number;
+        constructionOverlay.append(rect, label);
+      });
+      if (constructionOverlay.childNodes.length) stage.appendChild(constructionOverlay);
     }
     card.appendChild(stage);
     return stage;
@@ -2720,6 +2750,8 @@
       line += '模型在 ' + Number(summary.supporting_frames || 0) + ' 帧中给出事故场景线索' +
         (Number.isFinite(accidentScore) ? '，最高分 ' + Math.round(accidentScore * 100) + '%' : '') +
         '；此模型不能定位事故车辆。';
+    } else if (candidate.kind === 'possible_construction') {
+      line = '框内为疑似施工物体，不能直接判断封路、方向或时段，请核对现场。';
     } else if (candidate.kind === 'possible_flooding') {
       if (automatic) {
         line = '轮廓只表示画面位置，请确认是否为道路积水。';
@@ -3149,6 +3181,12 @@
     if (job.result && (job.status === 'needs_review' || job.status === 'completed' || job.review_status)) {
       var previewMedia = appendVisionPreview(card, job, result);
       appendVisionMetrics(card, result, job.media_kind, job);
+      if (result.construction_assistance && result.construction_assistance.status === 'failed') {
+        var constructionFailure = document.createElement('p');
+        constructionFailure.className = 'vision-job-meta';
+        constructionFailure.textContent = '施工辅助识别未完成，请重试或人工核对原图。';
+        card.appendChild(constructionFailure);
+      }
       var reviewNote = null;
       var reviewFeedback = null;
       if (job.status === 'needs_review' && !job.review_status && (result.candidates || []).length) {
@@ -3193,7 +3231,7 @@
         if (item.kind === 'possible_accident' && item.evidence && item.evidence.summary &&
             item.evidence.summary.model_scope === 'temporal_window') {
           titleStatus = ' · 视频筛查 · 需复核';
-        } else if (item.kind === 'possible_flooding') {
+        } else if (item.kind === 'possible_flooding' || item.kind === 'possible_construction') {
           titleStatus = ' · 需人工核对';
         } else if (['vehicle_cluster_review', 'possible_congestion', 'possible_crowding'].indexOf(item.kind) >= 0) {
           titleStatus = ' · 规则筛查 · 需复核';
@@ -3201,7 +3239,8 @@
           titleStatus = ' · 模型分数 ' + Math.round((item.confidence || 0) * 100) + '% · 需复核';
         }
         var automaticSummary = item.evidence && item.evidence.summary || {};
-        titleNode.textContent = (automaticSummary.region_origin === 'automatic_model' ? '候选 ' + (index + 1) + ' · ' : '') +
+        titleNode.textContent = (item.kind === 'possible_construction' ? '施工候选 ' + (index + 1) + ' · ' :
+          automaticSummary.region_origin === 'automatic_model' ? '候选 ' + (index + 1) + ' · ' : '') +
           candidateName(item.kind, item) + titleStatus;
         if (candidateReview) titleNode.textContent += candidateReview.status === 'confirmed' ? ' · 已确认' : ' · 已排除';
         else if (legacyReview) titleNode.textContent += job.review_status === 'confirmed' ? ' · 已确认' : ' · 已排除';
@@ -3509,7 +3548,7 @@
     if (section.children.length > 1) card.appendChild(section);
   }
 
-  function maybeAutoPickRecommended(job, payload) {
+  function maybeAutoPickRecommended(job) {
     if (state.sourceJobId !== job.job_id || state.sourceMode !== 'candidate') return;
     if (!isConfirmedVisionCandidate(job, state.sourceCandidateIndex)) return;
     if (state.picked) return;
@@ -3524,12 +3563,9 @@
       }
       return;
     }
-    if (!payload || payload.calibration_status !== 'calibrated') return;
-    var edge = (payload.suggested_edges || [])[0];
-    if (!edge) return;
-    var feedback = document.createElement('p');
-    feedback.className = 'vision-job-meta';
-    pickSuggestedEdge(job, edge, feedback);
+    // Older jobs may have only a whole-image footprint or proximity list.
+    // Those suggestions remain available for manual review, but do not belong
+    // to a specific candidate and must not be preselected for it.
   }
 
   function loadSuggestedEdges(card, job, cacheKey) {
@@ -3990,7 +4026,7 @@
   byId('vision-tab-jobs').addEventListener('keydown', visionTabKeydown);
   // ===== 线索复核 =====
   var CLUE_KIND_LABELS = {
-    official_notice: '官方通知', web: '网页检索', vision: '无人机影像', ugc_report: '用户现场上报',
+    official_notice: '官方通知', web: '网页检索', vision: '现场影像', ugc_report: '用户现场上报',
   };
   var CLUE_STATUS_LABELS = {
     pending: '待复核', reviewing: '复核中', adopted: '已采纳', rejected: '已驳回', expired: '已过期',
