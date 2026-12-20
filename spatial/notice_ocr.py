@@ -147,6 +147,41 @@ def recognize_notice_image(data_url: str) -> NoticeOCRResult:
     return recognize_notice_pixels(pixels)
 
 
+def recognize_notice_file(image_path: str | Path) -> NoticeOCRResult:
+    """Read text from one already-authorized local image file."""
+    path = Path(image_path)
+    try:
+        size = path.stat().st_size
+        if size <= 0 or size > MAX_IMAGE_BYTES:
+            raise NoticeImageInvalid("图片为空或超过 8MB，无法读取现场文字。")
+        raw = path.read_bytes()
+    except NoticeImageInvalid:
+        raise
+    except OSError as error:
+        raise NoticeImageInvalid("现场图片暂时无法读取。") from error
+
+    try:
+        import numpy as np
+        from PIL import Image, ImageOps, UnidentifiedImageError
+
+        with Image.open(io.BytesIO(raw)) as opened:
+            if str(opened.format or "").upper() not in _FORMAT_MIME:
+                raise NoticeImageInvalid("现场图片格式不支持。")
+            width, height = opened.size
+            if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
+                raise NoticeImageInvalid("现场图片尺寸过大。")
+            opened.seek(0)
+            opened.load()
+            pixels = np.asarray(ImageOps.exif_transpose(opened).convert("RGB"), dtype=np.uint8)
+    except NoticeImageInvalid:
+        raise
+    except Image.DecompressionBombError as error:
+        raise NoticeImageInvalid("现场图片尺寸过大。") from error
+    except (OSError, ValueError, UnidentifiedImageError) as error:
+        raise NoticeImageInvalid("现场图片无法解码。") from error
+    return recognize_notice_pixels(pixels)
+
+
 def recognize_notice_pixels(pixels) -> NoticeOCRResult:
     """Run the local OCR model on already validated RGB pixels."""
     import config

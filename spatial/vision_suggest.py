@@ -24,6 +24,7 @@ _M_PER_DEG = 111320.0
 _MAX_SUGGESTED = 5
 _MAX_OUTLINES = 8
 _DEFAULT_ALT_M = 50.0
+_CONSTRUCTION_CONTACT_BAND_RATIO = 0.12
 _MAX_POSE_TIME_DIFFERENCE_S = 0.5
 
 
@@ -341,35 +342,64 @@ def score_candidate_road_association(candidate, G, anchor=None, *, observation_r
         pool_index = _pool_index(pool)
         if not pool:
             return {**base, "status": "no_match", "reason_code": "no_roads_near_candidate"}
-        merged = {}
-        for outline in polygons:
-            polygon = _outline_polygon(outline, width, height)
-            if polygon is None:
-                continue
+        region_scores = {}
+        contact_scores = {}
+        is_construction = candidate.get("kind") == "possible_construction"
+
+        def merge_projected_scores(mask_polygon, target):
             for hit in registration.project_mask_to_edges(
-                    polygon, transform, G, pool,
+                    mask_polygon, transform, G, pool,
                     image_w_px=int(width), image_h_px=int(height)):
                 ratio = float(hit.get("overlap_ratio", 0.0))
                 if not math.isfinite(ratio) or ratio <= 0:
                     continue
                 key = (int(hit["u"]), int(hit["v"]), int(hit.get("k", hit.get("key", 0))))
-                merged[key] = max(merged.get(key, 0.0), ratio)
+                target[key] = max(target.get(key, 0.0), ratio)
+
+        for outline in polygons:
+            polygon = _outline_polygon(outline, width, height)
+            if polygon is None:
+                continue
+            merge_projected_scores(polygon, region_scores)
+            if is_construction:
+                contact_polygon = _construction_ground_contact_polygon(polygon)
+                if contact_polygon is not None:
+                    merge_projected_scores(contact_polygon, contact_scores)
     except Exception as error:
         logger.warning("candidate road association projection skipped: %s", error)
         return {**base, "status": "unavailable", "reason_code": "projection_failed"}
 
-    ranked = _relay(merged, pool_index, basis="candidate_region_projection")["suggested_edges"]
+    use_contact = is_construction and max(contact_scores.values(), default=0.0) >= 0.05
+    selected_scores = contact_scores if use_contact else region_scores
+    association_basis = ("candidate_ground_contact_projection" if use_contact
+                         else "candidate_region_projection")
+    all_keys = set(selected_scores) | (set(region_scores) if use_contact else set())
+    ranked = _relay({key: selected_scores.get(key, 0.0) for key in all_keys}, pool_index,
+                    basis=association_basis)["suggested_edges"]
+    for item in ranked:
+        key = (int(item["u"]), int(item["v"]), int(item.get("key", 0)))
+        item["region_overlap_ratio"] = round(float(region_scores.get(key, 0.0)), 4)
+        if is_construction:
+            item["ground_contact_overlap_ratio"] = round(float(contact_scores.get(key, 0.0)), 4)
     if not ranked or ranked[0]["score"] < 0.05:
         return {**base, "status": "no_match", "ranked_edges": ranked,
                 "reason_code": "candidate_region_has_no_clear_road_overlap"}
     second_score = ranked[1]["score"] if len(ranked) > 1 else 0.0
     margin = round(ranked[0]["score"] - second_score, 4)
-    enriched = {**base, "ranked_edges": ranked, "score_margin": margin}
+    score_semantics = ("ground_contact_region_overlap_ratio_not_probability" if use_contact
+                       else "road_buffer_overlap_ratio_not_probability")
+    enriched = {**base, "basis": association_basis, "score_semantics": score_semantics,
+                "ranked_edges": ranked, "score_margin": margin}
     if margin < 0.05:
         return {**enriched, "status": "ambiguous", "reason_code": "road_overlap_not_distinct"}
-    reason_code = ("calibrated_candidate_region_unique_overlap"
-                   if calibration_status == "calibrated"
-                   else "nominal_candidate_region_unique_overlap")
+    if use_contact:
+        reason_code = ("calibrated_construction_contact_unique_overlap"
+                       if calibration_status == "calibrated"
+                       else "nominal_construction_contact_unique_overlap")
+    else:
+        reason_code = ("calibrated_candidate_region_unique_overlap"
+                       if calibration_status == "calibrated"
+                       else "nominal_candidate_region_unique_overlap")
     return {**enriched, "status": "matched", "selected_edge": ranked[0],
             "manual_confirmation_required": True, "reason_code": reason_code}
 
@@ -400,6 +430,25 @@ def _outline_polygon(outline, width, height):
     if polygon.is_empty or not polygon.is_valid or polygon.area <= 0:
         return None
     return polygon
+
+
+def _construction_ground_contact_polygon(polygon):
+    """Use the lower strip of a construction box as an image-space ground-contact cue."""
+    if polygon is None or polygon.is_empty or not polygon.is_valid:
+        return None
+    left, top, right, bottom = polygon.bounds
+    height = bottom - top
+    if not math.isfinite(height) or height <= 1:
+        return None
+    band_height = max(1.0, height * _CONSTRUCTION_CONTACT_BAND_RATIO)
+    try:
+        contact = Polygon([
+            (left, bottom - band_height), (right, bottom - band_height),
+            (right, bottom), (left, bottom),
+        ])
+    except Exception:
+        return None
+    return contact if not contact.is_empty and contact.is_valid and contact.area > 0 else None
 
 
 def _pool_index(pool):

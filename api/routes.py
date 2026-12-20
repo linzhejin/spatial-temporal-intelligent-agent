@@ -247,7 +247,9 @@ def _valid_review_only_candidate(candidate) -> bool:
     )
 
 
-def _vision_review_evidence(candidate: dict, candidate_index: int) -> dict:
+def _vision_review_evidence(candidate: dict, candidate_index: int,
+                            *, onsite_notice_ocr: dict | None = None,
+                            field_notice_extraction: dict | None = None) -> dict:
     """Keep a small, privacy-safe evidence pointer when an image candidate is published."""
     evidence = candidate.get("evidence") if isinstance(candidate.get("evidence"), dict) else {}
     segments = []
@@ -295,6 +297,87 @@ def _vision_review_evidence(candidate: dict, candidate_index: int) -> dict:
                                 and math.isfinite(value) and 0 <= value <= 1 for value in point)
                         for point in polygon)):
             result["region_polygon"] = polygon
+    raw_association = candidate.get("road_association")
+    if isinstance(raw_association, dict):
+        association = {
+            "status": str(raw_association.get("status") or "unknown")[:32],
+            "basis": str(raw_association.get("basis") or "unknown")[:64],
+            "calibration_status": str(raw_association.get("calibration_status") or "unknown")[:32],
+            "score_semantics": str(raw_association.get("score_semantics") or "")[:96],
+        }
+        margin = raw_association.get("score_margin")
+        if (isinstance(margin, (int, float)) and not isinstance(margin, bool)
+                and math.isfinite(float(margin)) and 0 <= float(margin) <= 1):
+            association["score_margin"] = round(float(margin), 4)
+        ranked = []
+        for item in (raw_association.get("ranked_edges") or [])[:5]:
+            if not isinstance(item, dict):
+                continue
+            edge = {}
+            valid = True
+            for key in ("u", "v", "key"):
+                value = item.get(key, 0 if key == "key" else None)
+                if isinstance(value, bool) or not isinstance(value, int):
+                    valid = False
+                    break
+                edge[key] = value
+            score = item.get("score")
+            if (not valid or isinstance(score, bool) or not isinstance(score, (int, float))
+                    or not math.isfinite(float(score)) or not 0 <= float(score) <= 1):
+                continue
+            edge["score"] = round(float(score), 4)
+            for field in ("ground_contact_overlap_ratio", "region_overlap_ratio"):
+                value = item.get(field)
+                if (isinstance(value, (int, float)) and not isinstance(value, bool)
+                        and math.isfinite(float(value)) and 0 <= float(value) <= 1):
+                    edge[field] = round(float(value), 4)
+            road_name = item.get("road_name")
+            if isinstance(road_name, str) and road_name.strip():
+                edge["road_name"] = road_name.strip()[:120]
+            ranked.append(edge)
+        association["ranked_edges"] = ranked
+        selected = raw_association.get("selected_edge")
+        if isinstance(selected, dict):
+            selected_ref = {}
+            for key in ("u", "v", "key"):
+                value = selected.get(key, 0 if key == "key" else None)
+                if isinstance(value, bool) or not isinstance(value, int):
+                    selected_ref = {}
+                    break
+                selected_ref[key] = value
+            score = selected.get("score")
+            if (selected_ref and isinstance(score, (int, float)) and not isinstance(score, bool)
+                    and math.isfinite(float(score)) and 0 <= float(score) <= 1):
+                selected_ref["score"] = round(float(score), 4)
+                for field in ("ground_contact_overlap_ratio", "region_overlap_ratio"):
+                    value = selected.get(field)
+                    if (isinstance(value, (int, float)) and not isinstance(value, bool)
+                            and math.isfinite(float(value)) and 0 <= float(value) <= 1):
+                        selected_ref[field] = round(float(value), 4)
+                road_name = selected.get("road_name")
+                if isinstance(road_name, str) and road_name.strip():
+                    selected_ref["road_name"] = road_name.strip()[:120]
+                association["selected_edge"] = selected_ref
+        result["road_association"] = association
+    if isinstance(onsite_notice_ocr, dict):
+        status = onsite_notice_ocr.get("status")
+        line_count = onsite_notice_ocr.get("line_count")
+        if (status in {"recognized", "no_text", "unavailable", "not_applicable"}
+                and isinstance(line_count, int) and not isinstance(line_count, bool)
+                and 0 <= line_count <= 100):
+            result["onsite_notice_ocr"] = {"status": status, "line_count": line_count}
+    if isinstance(field_notice_extraction, dict):
+        status = field_notice_extraction.get("status")
+        fields = field_notice_extraction.get("fields")
+        allowed_fields = {
+            "event_type", "name", "description", "place", "road_hint", "direction",
+            "action", "blocked_modes", "affected_modes", "cost_multiplier",
+            "valid_from", "valid_to", "evidence",
+        }
+        if (status in {"draft_ready", "no_fields", "unavailable", "not_run", "not_applicable"}
+                and isinstance(fields, list) and len(fields) <= len(allowed_fields)
+                and all(isinstance(field, str) and field in allowed_fields for field in fields)):
+            result["field_notice_extraction"] = {"status": status, "fields": fields}
     return result
 
 
@@ -3806,6 +3889,7 @@ def create_manager_vision_clue():
     auth_error = _require_admin()
     if auth_error:
         return auth_error
+    from spatial import notice_ocr
     identity = _admin_identity() or "unknown"
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
@@ -3893,12 +3977,77 @@ def create_manager_vision_clue():
         stale = age < -300 or age > config.VISION_MAX_EVENT_AGE_SECONDS
     evidence = candidate.get("evidence") if isinstance(candidate.get("evidence"), dict) else {}
     reason = str(candidate.get("reason") or "").strip()
+    onsite_ocr = {"status": "not_applicable", "line_count": 0}
+    onsite_text = ""
+    field_extraction = {"status": "not_applicable", "fields": []}
+    if (candidate_kind == "possible_construction" and job.get("media_kind") == "image"
+            and job.get("purpose") == "operational" and not stale
+            and "research_replay" not in result):
+        onsite_ocr = {"status": "unavailable", "line_count": 0}
+        field_extraction = {"status": "not_run", "fields": []}
+        stored_name = str(job.get("media_path") or "")
+        upload_root = Path(config.VISION_UPLOAD_DIR).resolve()
+        if stored_name and Path(stored_name).name == stored_name and stored_name not in {".", ".."}:
+            image_path = upload_root / stored_name
+            try:
+                resolved_image = image_path.resolve(strict=True)
+                if (resolved_image.parent == upload_root and not image_path.is_symlink()
+                        and resolved_image.is_file()):
+                    ocr_result = notice_ocr.recognize_notice_file(resolved_image)
+                    onsite_text = ocr_result.text.strip()[:road_clues.MAX_RAW_TEXT_CHARS]
+                    onsite_ocr = {
+                        "status": "recognized" if onsite_text else "no_text",
+                        "line_count": len(ocr_result.lines),
+                    }
+            except (OSError, notice_ocr.NoticeOCRUnavailable,
+                    notice_ocr.NoticeOCRFailed, notice_ocr.NoticeImageInvalid):
+                onsite_ocr = {"status": "unavailable", "line_count": 0}
+            except Exception:
+                logger.exception("施工现场图片文字识读失败")
+                onsite_ocr = {"status": "unavailable", "line_count": 0}
     draft = {
         "event_type": event_type,
         "description": reason[:200],
-        "source_excerpt": str(evidence.get("summary") or "")[:300],
+        "source_excerpt": (onsite_text or reason)[:300],
         "evidence": [reason[:300]] if reason else [],
     }
+    if onsite_ocr["status"] == "recognized":
+        field_extraction = {"status": "unavailable", "fields": []}
+        try:
+            extracted = road_clues.extract_notice_draft(onsite_text)
+            extracted_draft = extracted.get("draft") if isinstance(extracted, dict) else None
+            extracted_draft = extracted_draft if isinstance(extracted_draft, dict) else {}
+            field_names = (
+                "event_type", "name", "description", "place", "road_hint", "direction",
+                "action", "blocked_modes", "affected_modes", "cost_multiplier",
+                "valid_from", "valid_to", "evidence",
+            )
+            confirmed_fields = []
+            for field in field_names:
+                value = extracted_draft.get(field)
+                has_value = (bool(value) if field in {"blocked_modes", "affected_modes", "evidence"}
+                             else value is not None and value != "")
+                if has_value:
+                    draft[field] = value
+                    confirmed_fields.append(field)
+            field_extraction = {
+                "status": "draft_ready" if confirmed_fields else "no_fields",
+                "fields": confirmed_fields,
+            }
+        except Exception:
+            logger.info("现场告示字段抽取未完成，保留原始识字文本供人工核对", exc_info=True)
+    source_tags = ["vision", "human_review_required"]
+    if onsite_ocr["status"] == "recognized":
+        source_tags.append("local_onsite_ocr")
+        source_tags.append({
+            "draft_ready": "onsite_notice_fields_drafted",
+            "no_fields": "onsite_notice_fields_not_found",
+            "unavailable": "onsite_notice_fields_unavailable",
+        }[field_extraction["status"]])
+    elif onsite_ocr["status"] == "no_text":
+        source_tags.append("local_onsite_ocr_no_text")
+    elif onsite_ocr["status"] == "unavailable" and candidate_kind == "possible_construction":
+        source_tags.append("onsite_ocr_unavailable")
     media_ref = f"/api/manager/vision-jobs/{job_id}/media"
     try:
         clue_rows = road_clues.registry["vision"].fetch(
@@ -3909,12 +4058,18 @@ def create_manager_vision_clue():
             captured_at=captured_ts,
             job_id=job_id,
             candidate_index=candidate_index,
+            raw_text=onsite_text,
+            source_tags=source_tags,
             vision_flags={
                 "trial": job.get("purpose") == "trial",
                 "replay": "research_replay" in result,
                 "stale": stale,
                 "media_kind": job.get("media_kind"),
-                "evidence_reference": _vision_review_evidence(candidate, candidate_index),
+                "onsite_notice_ocr": onsite_ocr,
+                "field_notice_extraction": field_extraction,
+                "evidence_reference": _vision_review_evidence(
+                    candidate, candidate_index, onsite_notice_ocr=onsite_ocr,
+                    field_notice_extraction=field_extraction),
             },
         )
         created = _create_clues(clue_rows, identity)

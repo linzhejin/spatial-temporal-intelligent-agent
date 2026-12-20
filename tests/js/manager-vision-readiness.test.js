@@ -28,6 +28,7 @@ function managerHarness(sessionSeed = []) {
   let videoChunkResponseDrops = true;
   const videoChunkSizes = [];
   let visionJobs = [];
+  let visionClueResponse = { clues: [], publishable: false, publish_blockers: [] };
   const visionPreviewFrames = new Map();
   const visionSuggestedEdges = new Map();
   let visionSuggestedFailures = 0;
@@ -180,6 +181,9 @@ function managerHarness(sessionSeed = []) {
         visionPostCount += 1;
         return new Promise((resolve) => uploadResolvers.push(resolve));
       }
+      if (url === '/api/manager/clues/from-vision' && options.method === 'POST') {
+        return { ok: true, json: async () => ({ data: visionClueResponse }) };
+      }
       if (url === '/api/road-conditions' && options.method === 'POST' && visionPublicationAlreadyExists) {
         return { ok: true, json: async () => ({ data: { already_published: true, event: { id: 'existing-event' } } }) };
       }
@@ -275,6 +279,7 @@ function managerHarness(sessionSeed = []) {
     setFloodAssistance: (value) => { floodAssistance = value; },
     setOptionalModelStatus: (value) => { optionalModelStatus = value; },
     setVisionJobs: (items) => { visionJobs = items; },
+    setVisionClueResponse: (value) => { visionClueResponse = value; },
     setVisionPreviewFrames: (jobId, value) => { visionPreviewFrames.set(jobId, value); },
     setVisionSuggestedEdges: (jobId, edges) => { visionSuggestedEdges.set(jobId, edges); },
     failVisionSuggestionRequests: (count) => { visionSuggestedFailures = count; },
@@ -329,7 +334,7 @@ test('manager media summary has responsive preview styling and no rough-location
   assert.match(managerCss, /\.selected-media-preview\{[^}]*object-fit:contain/);
   assert.match(managerCss, /\.selected-media-copy strong\{[^}]*overflow-wrap:anywhere/);
   assert.match(managerHtml, /manager\.css\?v=20261220-notice-local-ocr-v1/);
-  assert.match(managerHtml, /manager\.js\?v=20261220-notice-local-ocr-v1/);
+  assert.match(managerHtml, /manager\.js\?v=20261221-onsite-structured-draft-v1/);
   assert.match(managerHtml, /class="brand-mark" aria-hidden="true"/);
   assert.match(managerHtml, /<svg viewBox="0 0 24 24" focusable="false">/);
   assert.doesNotMatch(managerHtml, /id="event-name"/);
@@ -1993,6 +1998,37 @@ test('flood candidates show their limits and expose per-candidate review', async
   assert.equal(descendants(card).filter((node) => node.tagName === 'button' && node.textContent === '确认此候选').length, 1);
 });
 
+test('construction clue registration reports saved onsite OCR for manual checking', async () => {
+  const harness = managerHarness();
+  await flush();
+  harness.setVisionClueResponse({
+    clues: [{ clue_id: 'clue-ocr', vision_flags: {
+      onsite_notice_ocr: { status: 'recognized', line_count: 2 },
+      field_notice_extraction: { status: 'draft_ready', fields: ['road_hint', 'action', 'valid_to'] },
+    } }],
+    publishable: false, publish_blockers: ['候选尚未单独确认'],
+  });
+  harness.setVisionJobs([{
+    job_id: 'job-construction-ocr', status: 'needs_review', media_kind: 'image',
+    original_name: '施工现场.jpg',
+    result: { candidates: [{ kind: 'possible_construction', reason: '疑似施工物体' }] },
+  }]);
+  harness.intervalCallbacks[0]();
+  await flush();
+
+  const card = harness.elements.get('vision-jobs').children[0];
+  const register = descendants(card).find((node) =>
+    node.tagName === 'button' && node.textContent === '登记为待复核线索');
+  assert.ok(register);
+  register.listeners.click();
+  await flush();
+
+  const text = descendants(card).map((node) => node.textContent || '').join(' ');
+  assert.match(text, /已识读到 2 行现场文字，已保存为待核对原文/);
+  assert.match(text, /已整理 3 项通知字段草稿，待核对/);
+  assert.match(text, /候选尚未单独确认/);
+});
+
 test('visible-water candidates do not present the prediction as a confirmed flood', async () => {
   const harness = managerHarness();
   await flush();
@@ -2233,19 +2269,20 @@ test('a clear candidate road match is preselected after transfer before calibrat
     job_id: 'candidate-road-match', status: 'needs_review', media_kind: 'image',
     review_status: 'confirmed', original_name: '候选匹配.png',
     anchor_gcj: { lng: 114.36, lat: 30.53 },
-    result: { candidates: [{ kind: 'possible_flooding', road_association: {
+    result: { candidates: [{ kind: 'possible_construction', road_association: {
       status: 'matched', selected_edge: edge, ranked_edges: [edge],
+      basis: 'candidate_ground_contact_projection',
       calibration_status: 'nominal',
-      score_semantics: 'road_buffer_overlap_ratio_not_probability',
+      score_semantics: 'ground_contact_region_overlap_ratio_not_probability',
     } }] },
   }]);
   harness.intervalCallbacks[0]();
   await flush();
   const card = harness.elements.get('vision-jobs').children[0];
   const cardText = descendants(card).map((node) => node.textContent || '').join(' ');
-  assert.match(cardText, /智能体已将候选区域匹配到 候选匹配道路/);
-  assert.match(cardText, /道路缓冲覆盖率约 31%/);
-  assert.match(cardText, /转入道路事件时会自动预选此路段/);
+  assert.match(cardText, /先将疑似物体框的下沿投到地面/);
+  assert.match(cardText, /接触区域与道路缓冲区重合约 31%/);
+  assert.match(cardText, /整框结果只作补充，仍需核对原图和地图/);
 
   const transfer = descendants(card).find((node) => node.tagName === 'button'
     && node.textContent === '将此候选转入道路事件');

@@ -173,6 +173,63 @@ def test_candidate_association_keeps_a_clear_nominal_match_for_human_confirmatio
     assert result["ranked_edges"][0]["road_name"] == "正下方"
 
 
+def test_construction_association_uses_projected_box_contact_before_full_box(monkeypatch):
+    from spatial import vision_suggest
+
+    graph = _road_graph()
+    pool = [
+        {"u": 1, "v": 2, "key": 0, "road_name": "接地点道路", "edges": [[1, 2, 0]],
+         "chain_length_m": 100, "snap_lng_gcj": ANCHOR["lng"], "snap_lat_gcj": ANCHOR["lat"],
+         "dist_m": 1, "geometry_gcj": [[ANCHOR["lng"], ANCHOR["lat"]],
+                                          [ANCHOR["lng"] + 0.001, ANCHOR["lat"]]]},
+        {"u": 3, "v": 4, "key": 0, "road_name": "框体覆盖道路", "edges": [[3, 4, 0]],
+         "chain_length_m": 100, "snap_lng_gcj": ANCHOR["lng"], "snap_lat_gcj": ANCHOR["lat"],
+         "dist_m": 1, "geometry_gcj": [[ANCHOR["lng"], ANCHOR["lat"]],
+                                          [ANCHOR["lng"] + 0.001, ANCHOR["lat"]]]},
+    ]
+    monkeypatch.setattr(vision_suggest, "nearest_edges", lambda *_args, **_kwargs: pool)
+
+    class Projector:
+        @staticmethod
+        def pose_to_homography_init(*_args):
+            return {"homography": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "origin": {
+                "lng_wgs": ORIGIN_LNG_WGS, "lat_wgs": ORIGIN_LAT_WGS,
+            }}
+
+        @staticmethod
+        def project_mask_to_edges(polygon, *_args, **_kwargs):
+            is_contact_strip = polygon.bounds[1] > 700
+            if is_contact_strip:
+                return [
+                    {"u": 1, "v": 2, "k": 0, "overlap_ratio": 0.72},
+                    {"u": 3, "v": 4, "k": 0, "overlap_ratio": 0.02},
+                ]
+            return [
+                {"u": 1, "v": 2, "k": 0, "overlap_ratio": 0.20},
+                {"u": 3, "v": 4, "k": 0, "overlap_ratio": 0.88},
+            ]
+
+    candidate = {
+        "kind": "possible_construction",
+        "evidence": {"summary": {"region_polygon": [
+            [0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8],
+        ]}},
+    }
+    result = score_candidate_road_association(
+        candidate, graph, ANCHOR, camera_pose=_nadir_camera_pose(),
+        media={"kind": "image", "width": 1000, "height": 1000},
+        registration=Projector,
+        camera_profile={"fx_px": 2000 / 3, "fy_px": 2000 / 3},
+        calibration={"status": "calibrated"},
+    )
+
+    assert result["basis"] == "candidate_ground_contact_projection"
+    assert result["status"] == "matched"
+    assert result["selected_edge"]["road_name"] == "接地点道路"
+    assert result["selected_edge"]["ground_contact_overlap_ratio"] == 0.72
+    assert result["selected_edge"]["region_overlap_ratio"] == 0.20
+
+
 # ---- L1 footprint ----
 
 def test_nadir_pose_without_mask_uses_footprint():

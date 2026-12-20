@@ -2813,9 +2813,14 @@
     var line = document.createElement('p'); line.className = 'vision-job-meta candidate-road-association';
     if (association.status === 'matched' && selected) {
       var overlap = Number(selected.score);
-      line.textContent = '智能体已将候选区域匹配到 ' + (selected.road_name || '未命名道路') +
-        (Number.isFinite(overlap) ? '（道路缓冲覆盖率约 ' + Math.round(overlap * 100) + '%）' : '') +
-        '。转入道路事件时会自动预选此路段；请核对地图高亮和现场依据，再确认发布。';
+      var contactFirst = association.basis === 'candidate_ground_contact_projection';
+      line.textContent = contactFirst
+        ? '系统先将疑似物体框的下沿投到地面，再把该位置关联到 ' + (selected.road_name || '未命名道路')
+          + (Number.isFinite(overlap) ? '（接触区域与道路缓冲区重合约 ' + Math.round(overlap * 100) + '%）' : '')
+          + '。整框结果只作补充，仍需核对原图和地图。'
+        : '系统根据候选区域与道路的几何重合情况，将其关联到 ' + (selected.road_name || '未命名道路') +
+          (Number.isFinite(overlap) ? '（道路缓冲区重合约 ' + Math.round(overlap * 100) + '%）' : '') +
+          '。转入道路事件时会自动预选此路段；请核对地图高亮和现场依据，再确认发布。';
     } else if (association.status === 'ambiguous') {
       line.textContent = '候选区域覆盖不止一条可能道路' + (names.length ? '（' + names.join('、') + '）' : '') +
         '；系统不自动选路，请在地图上确认。';
@@ -4271,6 +4276,11 @@
     var evidence = document.createElement('section'); evidence.className = 'clue-evidence';
     var evidenceTitle = document.createElement('h4'); evidenceTitle.textContent = '原始证据';
     evidence.appendChild(evidenceTitle);
+    if (Array.isArray(row.source_tags) && row.source_tags.indexOf('local_onsite_ocr') >= 0) {
+      var ocrNote = document.createElement('p'); ocrNote.className = 'vision-job-meta';
+      ocrNote.textContent = '以下文字由现场图片本地识读生成，仅作核对草稿，请逐字对照原图。';
+      evidence.appendChild(ocrNote);
+    }
     if (row.raw_text) {
       var pre = document.createElement('pre'); pre.className = 'clue-raw-text'; pre.textContent = row.raw_text;
       evidence.appendChild(pre);
@@ -4950,7 +4960,19 @@
       button.textContent = '已登记，待复核';
       var note = document.createElement('p');
       note.className = 'vision-job-meta';
-      note.textContent = '线索已登记：' + (clue ? clue.clue_id : '')
+      var ocr = clue && clue.vision_flags && clue.vision_flags.onsite_notice_ocr;
+      var fieldDraft = clue && clue.vision_flags && clue.vision_flags.field_notice_extraction;
+      var ocrMessage = ocr && ocr.status === 'recognized'
+        ? ' · 已识读到 ' + Number(ocr.line_count || 0) + ' 行现场文字，已保存为待核对原文'
+        : ocr && ocr.status === 'no_text' ? ' · 图片中未识读到现场文字'
+          : ocr && ocr.status === 'unavailable' ? ' · 现场文字识读不可用，请查看原图'
+            : '';
+      var fieldMessage = fieldDraft && fieldDraft.status === 'draft_ready'
+        ? ' · 已整理 ' + (Array.isArray(fieldDraft.fields) ? fieldDraft.fields.length : 0) + ' 项通知字段草稿，待核对'
+        : fieldDraft && fieldDraft.status === 'no_fields' ? ' · 未整理出明确通知字段，需人工填写'
+          : fieldDraft && fieldDraft.status === 'unavailable' ? ' · 通知字段抽取不可用，可根据原文手动填写'
+            : '';
+      note.textContent = '线索已登记：' + (clue ? clue.clue_id : '') + ocrMessage + fieldMessage
         + (data.publishable ? '' : ' · ' + (data.publish_blockers || []).join('、') + '，不能发布');
       button.parentNode.appendChild(note);
       if (clue) {

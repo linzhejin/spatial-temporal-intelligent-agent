@@ -79,6 +79,35 @@ def test_recognize_returns_text_lines_without_presenting_scores_as_accuracy(monk
     assert result.scores == (0.98, 0.92)
 
 
+def test_recognize_file_reads_a_validated_local_image(monkeypatch, tmp_path):
+    import config
+
+    image_path = tmp_path / "field.jpg"
+    Image.new("RGB", (320, 120), "white").save(image_path, format="JPEG")
+
+    class FakeEngine:
+        def __call__(self, image):
+            assert image.shape == (120, 320, 3)
+            return SimpleNamespace(txts=("道路施工告示",), scores=(0.81,))
+
+    monkeypatch.setattr(config, "NOTICE_OCR_ENABLED", True, raising=False)
+    monkeypatch.setattr(notice_ocr, "_get_engine", lambda: FakeEngine())
+
+    result = notice_ocr.recognize_notice_file(image_path)
+
+    assert result.text == "道路施工告示"
+    assert result.lines == ("道路施工告示",)
+
+
+@pytest.mark.parametrize("payload", [b"not an image", b""])
+def test_recognize_file_rejects_invalid_local_images(tmp_path, payload):
+    image_path = tmp_path / "bad.png"
+    image_path.write_bytes(payload)
+
+    with pytest.raises(notice_ocr.NoticeImageInvalid):
+        notice_ocr.recognize_notice_file(image_path)
+
+
 def test_recognize_rejects_disabled_ocr(monkeypatch):
     import config
 

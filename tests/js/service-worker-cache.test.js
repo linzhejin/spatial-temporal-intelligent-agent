@@ -32,7 +32,7 @@ test('deployed app bundle uses a fresh and consistent service-worker cache key',
   assert.ok(cacheVersion, 'the service worker must declare its cache version');
   assert.ok(managerScript, 'manager.html must version manager.js');
   assert.ok(managerStylesheet, 'manager.html must version manager.css');
-  assert.equal(managerScript[2], '20261220-notice-local-ocr-v1');
+  assert.equal(managerScript[2], '20261221-onsite-structured-draft-v1');
   assert.equal(managerStylesheet[2], '20261220-notice-local-ocr-v1');
   assert.equal(htmlAsset[1], workerAsset[1]);
   assert.equal(htmlStylesheet[1], workerStylesheet[1]);
@@ -49,7 +49,7 @@ test('deployed app bundle uses a fresh and consistent service-worker cache key',
   assert.equal(htmlVoice[2], '20261205-priority-voice-v1');
   assert.equal(htmlNavigation[1], workerNavigation[1]);
   assert.equal(htmlNavigation[2], '20261220-live-traffic-monitor-v1');
-  assert.equal(cacheVersion[1], '157');
+  assert.equal(cacheVersion[1], '158');
   assert.ok(Number(cacheVersion[1]) > 149);
 });
 

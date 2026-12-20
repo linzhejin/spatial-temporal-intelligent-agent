@@ -8,9 +8,9 @@
 
 <!-- FACTS:BEGIN -->
 （以下为自动生成区，勿手改；更新：python scripts/docs/gen_facts.py）
-- 版本：main @ 41c9135 ｜ origin/main 同步 ｜ gitee/main 同步 ｜ 生成于 2026-12-21 02:33
+- 版本：main @ 55ba29c ｜ origin/main 同步 ｜ gitee/main 同步 ｜ 生成于 2026-12-21 05:34
 - Agent 工具 18 ｜ POI 443（含校门 17） ｜ 路网 5,087 节点 / 14,622 有向边 ｜ 人工边覆盖 208
-- 前端 SW whu-walker-v157 ｜ Android 1.5.0 (versionCode 9) ｜ 数据库迁移 19（最新 019）
+- 前端 SW whu-walker-v158 ｜ Android 1.5.0 (versionCode 9) ｜ 数据库迁移 19（最新 019）
 <!-- FACTS:END -->
 
 - 后端 Flask；Agent 工作流位于 `agents/`，LangGraph 编排，工具注册表 `agents/tools.py`（数量见上方自动事实块）。持久会话与任务在 `storage/`，后台执行由 Agent worker 承担。

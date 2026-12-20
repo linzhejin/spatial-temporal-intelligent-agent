@@ -487,6 +487,9 @@ def test_confirmed_construction_candidate_can_be_reviewed_as_construction_clue(c
     clue = response.get_json()["data"]["clues"][0]
     assert clue["draft"]["event_type"] == "construction"
     assert clue["source_label"] == "现场影像"
+    assert clue["vision_flags"]["onsite_notice_ocr"]["status"] == "unavailable"
+    assert clue["vision_flags"]["field_notice_extraction"] == {"status": "not_run", "fields": []}
+    assert "onsite_ocr_unavailable" in clue["source_tags"]
     assert not rc.list_conditions(strict=True)
     adopted = _adopt(client, clue["clue_id"], action="notice")
     assert adopted.status_code == 201, adopted.get_json()
@@ -496,6 +499,90 @@ def test_confirmed_construction_candidate_can_be_reviewed_as_construction_clue(c
     assert evidence["job_id"] == job["job_id"]
     assert evidence["candidate"]["model_revision"] == "model-test"
     assert evidence["candidate"]["region_polygon"] == candidate["evidence"]["summary"]["region_polygon"]
+
+
+def test_construction_vision_clue_keeps_onsite_ocr_and_projected_road_evidence(
+        client, graph, monkeypatch, tmp_path):
+    from storage import database, vision_repository
+    from spatial import notice_ocr
+    import config
+    import api.routes as routes
+
+    image_path = tmp_path / "field.jpg"
+    image_path.write_bytes(b"validated by mocked OCR")
+    monkeypatch.setattr(config, "VISION_UPLOAD_DIR", str(tmp_path))
+    monkeypatch.setattr(database, "initialize", lambda *_args: None)
+    lng, lat = _point_gcj(graph, 1, 2)
+    candidate = {
+        "kind": "possible_construction", "review_required": True, "auto_publish": False,
+        "reason": "疑似施工物体，需核对", "confidence": 0.42,
+        "evidence": {"summary": {"model_revision": "model-test", "model_label": "barrier",
+            "region_polygon": [[0.1, 0.2], [0.5, 0.2], [0.5, 0.8], [0.1, 0.8]]}},
+        "road_association": {"status": "matched", "basis": "candidate_region_projection",
+            "calibration_status": "calibrated", "score_semantics": "overlap_ratio_not_probability",
+            "selected_edge": {"u": 1, "v": 2, "key": 0, "road_name": "自强大道", "score": 0.62},
+            "ranked_edges": [{"u": 1, "v": 2, "key": 0, "road_name": "自强大道", "score": 0.62,
+                               "snap_lng_gcj": lng, "snap_lat_gcj": lat}]},
+    }
+    job = {
+        "job_id": "a6f6c6b1-d237-43fa-8ea2-b01ae48a3e8e", "purpose": "operational",
+        "media_kind": "image", "media_path": image_path.name, "status": "needs_review",
+        "captured_at": datetime.now(timezone.utc), "result": {"candidates": [candidate]},
+        "candidate_reviews": {"0": {"status": "confirmed", "reviewed_by": "tester",
+                                      "reviewed_at": datetime.now(timezone.utc).isoformat()}},
+    }
+    monkeypatch.setattr(vision_repository, "get_job", lambda *_args: job)
+    monkeypatch.setattr(notice_ocr, "recognize_notice_file", lambda path: notice_ocr.NoticeOCRResult(
+        text="自强大道施工，步行通道临时调整", lines=("自强大道施工，步行通道临时调整",), scores=(0.9,)))
+    monkeypatch.setattr(road_clues, "extract_notice_draft", lambda text: {
+        "summary": "自强大道施工，步行通道临时调整",
+        "confidence": 0.84,
+        "draft": {"event_type": "construction", "road_hint": "自强大道",
+                  "action": "notice", "affected_modes": ["walk"],
+                  "valid_to": "2026-12-31T18:00:00+08:00",
+                  "evidence": ["步行通道临时调整"]},
+    })
+
+    created = client.post("/api/manager/clues/from-vision", json={
+        "job_id": job["job_id"], "candidate_index": 0,
+    }, headers=HEADERS)
+
+    assert created.status_code == 201, created.get_json()
+    clue = created.get_json()["data"]["clues"][0]
+    assert clue["raw_text"] == "自强大道施工，步行通道临时调整"
+    assert "local_onsite_ocr" in clue["source_tags"]
+    assert clue["vision_flags"]["onsite_notice_ocr"] == {"status": "recognized", "line_count": 1}
+    assert clue["vision_flags"]["field_notice_extraction"] == {
+        "status": "draft_ready",
+        "fields": ["event_type", "road_hint", "action", "affected_modes", "valid_to", "evidence"],
+    }
+    assert clue["draft"]["road_hint"] == "自强大道"
+    assert clue["draft"]["action"] == "notice"
+    assert clue["draft"]["affected_modes"] == ["walk"]
+    assert "onsite_notice_fields_drafted" in clue["source_tags"]
+    assert clue["draft"]["source_excerpt"] == "自强大道施工，步行通道临时调整"
+    assert clue["edge_candidates"][0]["road_name"] == "自强大道"
+
+    adopted = _adopt(client, clue["clue_id"], action="notice")
+    assert adopted.status_code == 201, adopted.get_json()
+    event_evidence = adopted.get_json()["data"]["condition"]["source"]["vision_evidence"][0]["candidate"]
+    assert event_evidence["region_polygon"] == candidate["evidence"]["summary"]["region_polygon"]
+    assert event_evidence["road_association"]["selected_edge"]["road_name"] == "自强大道"
+    assert event_evidence["onsite_notice_ocr"] == {"status": "recognized", "line_count": 1}
+    assert event_evidence["field_notice_extraction"]["status"] == "draft_ready"
+
+    monkeypatch.setattr(road_clues, "extract_notice_draft", lambda _text: (_ for _ in ()).throw(
+        road_clues.ClueExtractionError("model unavailable")))
+    fallback = client.post("/api/manager/clues/from-vision", json={
+        "job_id": job["job_id"], "candidate_index": 0,
+    }, headers=HEADERS)
+    assert fallback.status_code == 201, fallback.get_json()
+    fallback_clue = fallback.get_json()["data"]["clues"][0]
+    assert fallback_clue["raw_text"] == "自强大道施工，步行通道临时调整"
+    assert fallback_clue["vision_flags"]["field_notice_extraction"] == {
+        "status": "unavailable", "fields": [],
+    }
+    assert "onsite_notice_fields_unavailable" in fallback_clue["source_tags"]
 
 
 @pytest.mark.skipif(os.getenv("RUN_REAL_CONSTRUCTION_WORKER") != "1", reason="explicit real-model opt-in")

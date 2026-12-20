@@ -833,26 +833,29 @@ class VisionSource(ClueSource):
 
     def fetch(self, *, summary, draft=None, edge_candidates=None, media_ref=None,
               captured_at=None, job_id=None, candidate_index=None,
-              vision_flags=None, source_tags=None, **params) -> list[dict]:
+              vision_flags=None, source_tags=None, raw_text=None, **params) -> list[dict]:
         if not job_id or isinstance(candidate_index, bool) or not isinstance(candidate_index, int):
             raise ValueError("影像线索缺少任务或候选编号")
         candidates = [_clean_edge_candidate(item) for item in (edge_candidates or [])]
         if not candidates:
             raise ClueSourceUnavailable("影像位置或道路无法确定，不能登记可采纳的线索")
+        clean_draft = _clean_draft(draft)
         return [{
             "kind": self.kind,
             "summary": str(summary or "影像候选待复核")[:MAX_SUMMARY_CHARS],
-            "raw_text": "",
+            "raw_text": str(raw_text or "").strip()[:MAX_RAW_TEXT_CHARS],
             "source_url": None,
             "media_ref": media_ref,
             "source_label": self.label,
             "source_tags": source_tags or ["vision"],
             "reported_at": normalize_time(captured_at) if captured_at else None,
-            "valid_from": None,
-            "valid_to": None,
-            "draft": _clean_draft(draft),
+            "valid_from": clean_draft.get("valid_from"),
+            "valid_to": clean_draft.get("valid_to"),
+            "draft": clean_draft,
             "edge_candidates": candidates[:MAX_EDGE_CANDIDATES],
             "confidence": None,
+            "need_human": True,
+            "status": "pending",
             "vision_flags": vision_flags or {},
             "vision_job_id": str(job_id),
             "vision_candidate_index": candidate_index,
