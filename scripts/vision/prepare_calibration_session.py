@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT))
 from vision.pose_metadata import parse_image_pose  # noqa: E402
 
 SCHEMA = "whu-vision-calibration-session-v1"
+MIN_CALIBRATION_POINTS = 6
 
 
 def _number(value) -> float | None:
@@ -141,8 +142,9 @@ def _coverage_warnings(points: list, width: float, height: float) -> list[str]:
 
 
 def build_session(image_path: Path, points: list, pose: dict | None = None,
-                  *, min_points: int = 4) -> dict:
+                  *, min_points: int = MIN_CALIBRATION_POINTS) -> dict:
     """校验影像、点位与姿态，返回会话报告（不写文件）。"""
+    min_points = max(MIN_CALIBRATION_POINTS, int(min_points))
     image_path = Path(image_path)
     blockers: list[str] = []
     warnings: list[str] = []
@@ -201,7 +203,7 @@ def main() -> None:
     parser.add_argument("--points", required=True, type=Path)
     parser.add_argument("--pose", type=Path)
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--min-points", type=int, default=4)
+    parser.add_argument("--min-points", type=int, default=MIN_CALIBRATION_POINTS)
     args = parser.parse_args()
 
     points = _load_points(args.points)

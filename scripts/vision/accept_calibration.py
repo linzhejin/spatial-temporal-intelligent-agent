@@ -22,9 +22,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts" / "vision"))
 
-from evaluate_footprint import evaluate_manifest  # noqa: E402
+from evaluate_footprint import MIN_INDEPENDENT_IMAGES, evaluate_manifest  # noqa: E402
 
 SCHEMA = "whu-vision-calibration-acceptance-v1"
+MIN_CALIBRATION_POINTS = 6
 
 
 def _number(value):
@@ -38,10 +39,10 @@ def _number(value):
 
 
 def apply_gates(profile_report: dict, evaluation: dict, *,
-                min_calibration_points: int = 4,
+                min_calibration_points: int = MIN_CALIBRATION_POINTS,
                 max_calibration_rms_m: float = 10.0,
                 max_calibration_point_m: float = 15.0,
-                min_cases: int = 6,
+                min_cases: int = MIN_INDEPENDENT_IMAGES,
                 max_mean_center_m: float = 10.0,
                 max_center_m: float = 20.0,
                 min_top1: float = 0.8,
@@ -54,6 +55,8 @@ def apply_gates(profile_report: dict, evaluation: dict, *,
     gates: dict[str, bool | None] = {}
 
     profile_report = profile_report if isinstance(profile_report, dict) else {}
+    min_calibration_points = max(MIN_CALIBRATION_POINTS, int(min_calibration_points))
+    min_cases = max(MIN_INDEPENDENT_IMAGES, int(min_cases))
     calibrated = profile_report.get("calibrated") is True
     gates["profile_calibrated"] = calibrated
     if require_calibrated and not calibrated:
@@ -87,6 +90,26 @@ def apply_gates(profile_report: dict, evaluation: dict, *,
     gates["acceptance_case_count"] = case_count >= min_cases
     if case_count < min_cases:
         blockers.append(f"验收案例不足：{case_count} < {min_cases}")
+
+    image_hashes = []
+    for row in cases:
+        value = row.get("image_sha256") if isinstance(row, dict) else None
+        value = value.strip().lower() if isinstance(value, str) else ""
+        if len(value) == 64 and all(char in "0123456789abcdef" for char in value):
+            image_hashes.append(value)
+        else:
+            image_hashes.append(None)
+    valid_hashes = [value for value in image_hashes if value is not None]
+    unique_image_count = len(set(valid_hashes))
+    gates["independent_image_count"] = (
+        len(valid_hashes) == case_count and unique_image_count >= min_cases
+    )
+    if len(valid_hashes) != case_count:
+        blockers.append("验收案例缺少有效影像指纹，无法核实独立性")
+    elif unique_image_count < min_cases:
+        blockers.append(f"独立验收影像不足：{unique_image_count} < {min_cases}")
+    if len(valid_hashes) == case_count and unique_image_count < case_count:
+        blockers.append("验收清单包含重复影像，不能重复计入独立案例")
 
     failed_cases = [row.get("name") or row.get("image") for row in cases if row.get("error")]
     gates["no_case_errors"] = not failed_cases
@@ -146,10 +169,10 @@ def main() -> None:
     parser.add_argument("--manifest", required=True, type=Path)
     parser.add_argument("--graph", type=Path)
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--min-calibration-points", type=int, default=4)
+    parser.add_argument("--min-calibration-points", type=int, default=MIN_CALIBRATION_POINTS)
     parser.add_argument("--max-calibration-rms-m", type=float, default=10.0)
     parser.add_argument("--max-calibration-point-m", type=float, default=15.0)
-    parser.add_argument("--min-cases", type=int, default=6)
+    parser.add_argument("--min-cases", type=int, default=MIN_INDEPENDENT_IMAGES)
     parser.add_argument("--max-mean-center-m", type=float, default=10.0)
     parser.add_argument("--max-center-m", type=float, default=20.0)
     parser.add_argument("--min-top1", type=float, default=0.8)

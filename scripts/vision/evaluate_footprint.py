@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import sys
@@ -35,6 +36,15 @@ from vision.camera_profile import calibration_status, intrinsics_for, resolve_pr
 from vision.pose_metadata import parse_image_pose, with_height_agl  # noqa: E402
 
 _M_PER_DEG = 111320.0
+MIN_INDEPENDENT_IMAGES = 6
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _distance_m(lng1: float, lat1: float, lng2: float, lat2: float) -> float:
@@ -79,6 +89,7 @@ def evaluate_manifest(manifest_path: Path, *, graph_path: Path | None = None,
         name = str(case.get("name") or "case")
         image_path = Path(case["image"])
         try:
+            image_sha256 = _sha256_file(image_path)
             with Image.open(image_path) as image:
                 width, height = image.size
                 image_format = (image.format or "").upper()
@@ -108,7 +119,8 @@ def evaluate_manifest(manifest_path: Path, *, graph_path: Path | None = None,
                         float(case["truth_center_lat_gcj"]),
                     ), 2)
             rows.append({
-                "name": name, "image": str(image_path), "basis": result.get("basis"),
+                "name": name, "image": str(image_path), "image_sha256": image_sha256,
+                "basis": result.get("basis"),
                 "anchor_source": result.get("anchor_source"),
                 "pose_source": result.get("pose_source"),
                 "center_error_m": center_error,
@@ -121,10 +133,14 @@ def evaluate_manifest(manifest_path: Path, *, graph_path: Path | None = None,
 
     errors = [row["center_error_m"] for row in rows if row.get("center_error_m") is not None]
     top1_rows = [row for row in rows if row.get("top1_hit") is not None]
+    unique_image_count = len({row["image_sha256"] for row in rows if row.get("image_sha256")})
     top1_rate = (sum(1 for row in top1_rows if row["top1_hit"]) / len(top1_rows)) if top1_rows else None
     mean_center = (sum(errors) / len(errors)) if errors else None
     passed = bool(
-        mean_center is not None and mean_center <= max_mean_center_m
+        len(rows) >= MIN_INDEPENDENT_IMAGES
+        and unique_image_count == len(rows)
+        and unique_image_count >= MIN_INDEPENDENT_IMAGES
+        and mean_center is not None and mean_center <= max_mean_center_m
         and (top1_rate is None or top1_rate >= min_top1)
     )
     return {
@@ -134,6 +150,7 @@ def evaluate_manifest(manifest_path: Path, *, graph_path: Path | None = None,
         "cases": rows,
         "summary": {
             "case_count": len(rows),
+            "unique_image_count": unique_image_count,
             "center_error_cases": len(errors),
             "mean_center_error_m": round(mean_center, 2) if mean_center is not None else None,
             "max_center_error_m": round(max(errors), 2) if errors else None,
@@ -142,6 +159,7 @@ def evaluate_manifest(manifest_path: Path, *, graph_path: Path | None = None,
                 sum(1 for row in top1_rows if row["top3_hit"]) / len(top1_rows), 3
             ) if top1_rows else None,
             "thresholds": {
+                "min_independent_images": MIN_INDEPENDENT_IMAGES,
                 "max_mean_center_m": max_mean_center_m,
                 "min_top1": min_top1,
             },

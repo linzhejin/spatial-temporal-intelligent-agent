@@ -1,6 +1,7 @@
 """标定输入预检与验收门禁的纯逻辑测试（不联网、不读生产配置）。"""
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -44,6 +45,8 @@ def _points() -> list[dict]:
         {"image_xy": [900, 100], "map_lng_gcj": 114.3620, "map_lat_gcj": 30.5383},
         {"image_xy": [900, 700], "map_lng_gcj": 114.3620, "map_lat_gcj": 30.5375},
         {"image_xy": [100, 700], "map_lng_gcj": 114.3610, "map_lat_gcj": 30.5375},
+        {"image_xy": [500, 120], "map_lng_gcj": 114.3615, "map_lat_gcj": 30.53828},
+        {"image_xy": [500, 680], "map_lng_gcj": 114.3615, "map_lat_gcj": 30.53752},
     ]
 
 
@@ -52,7 +55,7 @@ def test_prepare_session_ready_for_spread_points(tmp_path):
     session = prep.build_session(image, _points(), _pose())
     assert session["ready"] is True
     assert session["blockers"] == []
-    assert session["point_count"] == 4
+    assert session["point_count"] == 6
     assert len(session["image_sha256"]) == 64
     assert session["image_width"] == 1000
     assert session["pose"]["source"] == "test_pose"
@@ -60,9 +63,12 @@ def test_prepare_session_ready_for_spread_points(tmp_path):
 
 def test_prepare_session_blocks_too_few_points(tmp_path):
     image = _write_image(tmp_path / "calib.jpg")
-    session = prep.build_session(image, _points()[:3], _pose())
+    session = prep.build_session(image, _points()[:5], _pose())
     assert session["ready"] is False
-    assert any("控制点不足" in item for item in session["blockers"])
+    assert any("控制点不足：5 < 6" in item for item in session["blockers"])
+    preview = prep.build_session(image, _points()[:5], _pose(), min_points=4)
+    assert preview["ready"] is False
+    assert any("控制点不足：5 < 6" in item for item in preview["blockers"])
 
 
 def test_prepare_session_blocks_out_of_bounds_and_missing_yaw(tmp_path):
@@ -100,6 +106,8 @@ def test_prepare_session_blocks_collinear_points(tmp_path):
 def _case(name: str, **overrides) -> dict:
     row = {
         "name": name,
+        "image": f"{name}.jpg",
+        "image_sha256": hashlib.sha256(name.encode("utf-8")).hexdigest(),
         "basis": "pose_footprint",
         "anchor_source": "pose",
         "center_error_m": 5.0,
@@ -143,6 +151,62 @@ def test_acceptance_blocks_uncalibrated_profile():
     assert any("calibrated" in item for item in verdict["blockers"])
 
 
+def test_acceptance_requires_six_calibration_points_by_default():
+    verdict = accept.apply_gates(_profile(point_count=5), _evaluation())
+    assert verdict["passed"] is False
+    assert any("标定点数不足" in item and "< 6" in item for item in verdict["blockers"])
+
+
+def test_acceptance_blocks_repeated_image_content():
+    rows = [_case(f"case-{index}") for index in range(6)]
+    rows[1]["image_sha256"] = rows[0]["image_sha256"]
+    verdict = accept.apply_gates(_profile(), _evaluation(rows))
+    assert verdict["passed"] is False
+    assert any("重复影像" in item for item in verdict["blockers"])
+
+
+def test_acceptance_blocks_missing_image_fingerprint():
+    rows = [_case(f"case-{index}") for index in range(6)]
+    rows[0].pop("image_sha256")
+    verdict = accept.apply_gates(_profile(), _evaluation(rows))
+    assert verdict["passed"] is False
+    assert any("缺少有效影像指纹" in item for item in verdict["blockers"])
+
+
+def test_footprint_evaluation_records_image_content_hash(tmp_path, monkeypatch):
+    import networkx as nx
+    import evaluate_footprint as footprint
+
+    image = _write_image(tmp_path / "acceptance.jpg")
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({
+        "cases": [{
+            "name": "one",
+            "image": str(image),
+            "pose": _pose(),
+            "truth_edges": [[1, 2, 0]],
+        }],
+    }), encoding="utf-8")
+    graph = nx.MultiDiGraph()
+    graph.add_node(1)
+    monkeypatch.setattr(footprint, "get_network", lambda: graph)
+    monkeypatch.setattr(footprint, "load_or_download_network", lambda: graph)
+    monkeypatch.setattr(footprint, "resolve_profile", lambda: {"name": "test"})
+    monkeypatch.setattr(footprint, "calibration_status", lambda _profile: {"calibrated": True})
+    monkeypatch.setattr(footprint, "intrinsics_for", lambda *_args: {})
+    monkeypatch.setattr(footprint, "score_suggested_edges", lambda *_args, **_kwargs: {
+        "suggested_edges": [{"u": 1, "v": 2, "key": 0}],
+        "basis": "pose_footprint",
+        "anchor_source": "pose",
+        "footprint": [[114.361, 30.538]],
+    })
+
+    report = footprint.evaluate_manifest(manifest)
+    assert report["cases"][0]["image_sha256"] == hashlib.sha256(image.read_bytes()).hexdigest()
+    assert report["summary"]["unique_image_count"] == 1
+    assert report["summary"]["passed"] is False
+
+
 def test_acceptance_allows_nominal_preview_when_requested():
     verdict = accept.apply_gates(_profile(calibrated=False), _evaluation(), require_calibrated=False)
     assert verdict["passed"] is True
@@ -171,7 +235,7 @@ def test_templates_parse_and_keep_expected_sections():
     templates = ROOT / "scripts" / "vision" / "templates"
     points = json.loads((templates / "calibration_points.example.json").read_text(encoding="utf-8"))
     manifest = json.loads((templates / "acceptance_manifest.example.json").read_text(encoding="utf-8"))
-    assert len(points["points"]) >= 4
+    assert len(points["points"]) >= 6
     assert len(manifest["cases"]) >= 6
     assert all("image_xy" in item for item in points["points"])
 

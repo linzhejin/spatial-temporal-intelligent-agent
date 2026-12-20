@@ -2,7 +2,7 @@
   "schema": "whu-vision-acceptance-manifest-v1",
   "_instructions": [
     "验收影像必须与标定影像分开：不要用同一张照片既标定又验收。",
-    "至少 6 个案例，覆盖不同机位、高度、朝向和路段；每个案例都要有 truth_center 或 truth_edges。",
+    "至少 6 张内容不同的独立照片，覆盖不同机位、高度、朝向和路段；重复文件会按 SHA-256 指纹拦截。每个案例都要有 truth_center 或 truth_edges。",
     "truth_center_lng_gcj / truth_center_lat_gcj 用 GCJ-02；truth_edges 用路网 (u, v, k)，可从 manager 地图或路网导出。",
     "pose 可选；缺省时脚本读取照片 EXIF/XMP。没有姿态的照片会退回邻近道路，不能通过 footprint 门禁。",
     "验收只做离线评估，不发布事件、不改生产配置。"

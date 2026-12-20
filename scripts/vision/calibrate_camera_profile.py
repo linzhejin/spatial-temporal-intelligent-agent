@@ -27,6 +27,7 @@ from vision.camera_profile import intrinsics_for, resolve_profile  # noqa: E402
 from vision.pose_metadata import parse_image_pose  # noqa: E402
 
 _M_PER_DEG = 111320.0
+MIN_CALIBRATION_POINTS = 6
 
 
 def sha256(path: Path) -> str:
@@ -91,8 +92,9 @@ def main() -> None:
                         help="可选：写出可直接用于 VISION_CAMERA_PROFILE_PATH 的相机配置 JSON")
     parser.add_argument("--max-rms-m", type=float, default=10.0)
     parser.add_argument("--max-point-m", type=float, default=15.0)
-    parser.add_argument("--min-points", type=int, default=3)
+    parser.add_argument("--min-points", type=int, default=MIN_CALIBRATION_POINTS)
     args = parser.parse_args()
+    args.min_points = max(MIN_CALIBRATION_POINTS, args.min_points)
 
     raw_points = json.loads(args.points.read_text(encoding="utf-8"))
     session_pose = None
