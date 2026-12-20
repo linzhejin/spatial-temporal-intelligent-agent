@@ -91,7 +91,9 @@ def create_app() -> Flask:
 
     @app.before_request
     def _set_manager_upload_limit():
-        if request.path == "/api/manager/vision-jobs" and request.method == "POST":
+        if request.path == "/api/manager/clues" and request.method == "POST":
+            request.max_content_length = config.NOTICE_IMAGE_REQUEST_MAX_BYTES
+        elif request.path == "/api/manager/vision-jobs" and request.method == "POST":
             request.max_content_length = config.VISION_MAX_MEDIA_BYTES + 1024 * 1024
         elif (request.path.startswith("/api/manager/vision-uploads/")
               and request.path.endswith("/chunks") and request.method == "PUT"):

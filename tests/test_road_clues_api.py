@@ -1054,6 +1054,41 @@ def test_local_notice_image_ocr_is_saved_as_review_only_evidence(client, monkeyp
     assert media.headers["Cache-Control"].startswith("private")
 
 
+def test_notice_image_request_limit_allows_base64_payload_without_raising_global_api_limit(
+    client, monkeypatch,
+):
+    import json
+
+    import api.routes as routes
+
+    client.application.config["MAX_CONTENT_LENGTH"] = 1024 * 1024
+    monkeypatch.setattr(road_clues.registry["official_notice"], "fetch", lambda **_kwargs: [])
+    monkeypatch.setattr(routes, "_notice_edge_candidates", lambda *_args: [])
+    monkeypatch.setattr(routes, "_create_clues", lambda *_args: [])
+
+    accepted_payload = json.dumps({
+        "kind": "official_notice", "raw_text": "通知",
+        "padding": "x" * (1024 * 1024 + 64 * 1024),
+    }).encode("utf-8")
+    assert 1024 * 1024 < len(accepted_payload) < routes.config.NOTICE_IMAGE_REQUEST_MAX_BYTES
+    accepted = client.post(
+        "/api/manager/clues", data=accepted_payload,
+        content_type="application/json", headers=HEADERS,
+    )
+    assert accepted.status_code == 201, accepted.get_json()
+    assert client.application.config["MAX_CONTENT_LENGTH"] == 1024 * 1024
+
+    oversized_payload = json.dumps({
+        "kind": "official_notice", "raw_text": "通知",
+        "padding": "x" * routes.config.NOTICE_IMAGE_REQUEST_MAX_BYTES,
+    }).encode("utf-8")
+    oversized = client.post(
+        "/api/manager/clues", data=oversized_payload,
+        content_type="application/json", headers=HEADERS,
+    )
+    assert oversized.status_code == 413
+
+
 def test_local_notice_ocr_keeps_text_for_manual_review_when_text_model_is_unavailable(
     client, monkeypatch, tmp_path,
 ):

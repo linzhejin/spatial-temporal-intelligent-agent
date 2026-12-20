@@ -92,6 +92,9 @@ NOTICE_OCR_ENABLED = os.getenv("NOTICE_OCR_ENABLED", "true").strip().lower() in 
 }
 NOTICE_OCR_MODEL_DIR = os.getenv("NOTICE_OCR_MODEL_DIR", "").strip()
 NOTICE_OCR_CPU_THREADS = max(1, min(4, int(_env_float("NOTICE_OCR_CPU_THREADS", 2))))
+# Base64 expands an 8 MiB notice image to about 10.7 MiB. The manager clue
+# endpoint gets this route-specific ceiling while the global API limit stays 1 MiB.
+NOTICE_IMAGE_REQUEST_MAX_BYTES = 12 * 1024 * 1024
 
 # Whether a verified, unchanged earlier itinerary stage may be reused.
 # Unknown values fail closed to complete recomputation.
