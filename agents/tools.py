@@ -322,7 +322,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "plan_route",
-            "description": "规划起点到终点的单段路线。已核实的定时道路事件按计划经过每条路段的估算时刻核验；道路传闻可先用 scene_query_keyword 查线索，未核实信息不会直接封路。用户意图存在歧义时，可用 decision_scenarios 做反事实规划。若用户明确要求保留备选、边走边查，且已给出道路开放/封闭/未知三种情景与绝对到达截止时刻，可附 execution_policy 合成共享路段、查证分支和超时保底；未核实的开放情景只是待观察条件，不是当前事实。明确的用户约束不得放宽。",
+            "description": "规划起点到终点的单段路线。已核实的定时道路事件按计划经过每条路段的估算时刻核验；道路传闻可先用 scene_query_keyword 查线索，未核实信息不会直接封路。用户意图存在歧义时，可用 decision_scenarios 做反事实规划。若用户明确要求保留备选、边走边查，且已给出道路开放/封闭/未知三种情景与绝对到达截止时刻，可附 execution_policy 合成共享路段、查证分支和超时保底；查询返回待核实线索时，可把本次查询中的 clue_id 填入 scene_clue_ids，由服务端核对来源、冲突和道路绑定后生成条件分支。无法唯一定位或来源冲突时不生成路线。未核实的开放情景只是待观察条件，不是当前事实。明确的用户约束不得放宽。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -385,6 +385,11 @@ TOOL_SCHEMAS = [
                             "arrival_deadline": {
                                 "type": "string",
                                 "description": "用户确认的最晚到达时间，须为带时区的 ISO 8601 时间。",
+                            },
+                            "scene_clue_ids": {
+                                "type": "array", "minItems": 1, "maxItems": 5,
+                                "items": {"type": "string", "minLength": 1, "maxLength": 64},
+                                "description": "可选的本次 query_road_clues 返回的待核实线索编号。仅在路线需要边走边查时使用，服务端仅在多来源字段一致且绑定到唯一同一道路后生成假设分支。",
                             },
                         },
                         "required": ["fallback_label", "arrival_deadline"],
@@ -3077,19 +3082,11 @@ def _conditional_route_option(route):
 
 def _tool_plan_route_scenarios(args: dict, ctx: dict | None):
     """Counterfactually plan plausible readings, then commit only an invariant route."""
-    try:
-        question, prepared = counterfactual_planner.prepare_scenarios(args)
-    except counterfactual_planner.ScenarioInputError as exc:
-        return {"error": exc.code, "message": str(exc)}, None
-
     execution_settings = args.get("execution_policy")
     execution_deadline = None
     if execution_settings is not None:
-        from agents import conditional_execution
-
         if not isinstance(execution_settings, dict):
             return {"error": "invalid_execution_policy", "message": "条件执行设置格式无效。"}, None
-        fallback_label = execution_settings.get("fallback_label")
         deadline_text = execution_settings.get("arrival_deadline")
         if not isinstance(deadline_text, str) or not deadline_text.strip():
             return {"error": "invalid_execution_policy", "message": "条件执行需要用户确认的绝对到达截止时间。"}, None
@@ -3099,21 +3096,117 @@ def _tool_plan_route_scenarios(args: dict, ctx: dict | None):
             execution_deadline = temporal_routing.parse_departure_time(
                 deadline_text, now=planning_now,
             )
-            conditional_execution.validate_scenario_contract(
-                args, prepared, fallback_label,
-            )
         except (ValueError, TypeError) as exc:
             return {"error": "invalid_execution_policy", "message": str(exc)}, None
 
     scene_error, scene_evidence = _query_scene_evidence(args, ctx)
     if scene_error:
         return scene_error, None
-    if scene_evidence and (scene_evidence.get("status") != "adopted_evidence_found"
-                          or scene_evidence.get("unverified_clue_count")):
+    scenario_args = args
+    generated_scene_policy = None
+    selected_scene_ids = (
+        execution_settings.get("scene_clue_ids")
+        if isinstance(execution_settings, dict) else None
+    )
+    has_unverified_scene = bool(
+        scene_evidence and (
+            scene_evidence.get("status") != "adopted_evidence_found"
+            or scene_evidence.get("unverified_clue_count")
+        )
+    )
+    if has_unverified_scene and selected_scene_ids:
+        if args.get("decision_scenarios") is not None:
+            return {
+                "error": "scene_clue_scenarios_conflict",
+                "message": "带待核实线索生成条件路线时，路线分支由服务端根据原始候选道路生成。",
+            }, None
+        if (not isinstance(selected_scene_ids, list) or not selected_scene_ids
+                or len(selected_scene_ids) > 5
+                or any(not isinstance(item, str) or not item for item in selected_scene_ids)
+                or len(set(selected_scene_ids)) != len(selected_scene_ids)):
+            return {
+                "error": "invalid_scene_clue_ids",
+                "message": "条件路线需要一至五个不重复的待核实线索编号。",
+            }, None
+        pending_ids = {
+            item.get("clue_id") for item in (scene_evidence.get("clues") or [])
+            if isinstance(item, dict) and item.get("status") in {"pending", "reviewing"}
+        }
+        if not set(selected_scene_ids) <= pending_ids:
+            return {
+                "error": "scene_clue_not_in_query",
+                "message": "条件路线只能使用本次道路查询返回的待核实线索。",
+            }, None
+        try:
+            from agents.scene_execution import (
+                SceneExecutionInputError, build_pending_clue_scenarios,
+            )
+            from spatial import road_clues
+
+            clues = [road_clues.get_clue(clue_id) for clue_id in selected_scene_ids]
+            if any(clue is None for clue in clues):
+                raise SceneExecutionInputError("待核实线索已不存在，请重新查询。")
+            mode = args.get("mode") or "walk"
+            graph = ((ctx or {}).get("_route_graph_snapshot")
+                     if isinstance(ctx, dict) else None) or _ensure_graph()
+            if graph is None:
+                raise SceneExecutionInputError("校园路网暂时不可用，无法生成条件路线。")
+            mode_graph = get_routing_index(graph).for_mode(mode).graph
+            generated_scene_policy = build_pending_clue_scenarios(
+                args, clues, route_graph=mode_graph, mode=mode,
+                now_epoch=planning_now, deadline_epoch=execution_deadline,
+            )
+        except (ValueError, TypeError) as exc:
+            return {
+                "decision_status": "conditional_policy_not_certified",
+                "message": str(exc),
+                "scene_evidence_query": scene_evidence,
+                "decision_policy": {
+                    "method": "pending_scene_evidence_conditional_route",
+                    "decision_basis": "scene_evidence_not_safely_mappable",
+                },
+            }, None
+        except Exception as exc:
+            logger.exception("读取待核实线索或解析候选道路失败")
+            return {
+                "error": "scene_evidence_unavailable",
+                "message": "待核实线索或候选道路暂时无法读取，未生成条件路线。",
+                "failure_type": type(exc).__name__,
+            }, None
+
+        scenario_args = deepcopy(args)
+        scenario_args["decision_question"] = generated_scene_policy["decision_question"]
+        scenario_args["decision_scenarios"] = generated_scene_policy["decision_scenarios"]
+        scene_evidence["conditional_execution"] = {
+            key: generated_scene_policy[key]
+            for key in (
+                "source_clue_ids", "source_labels", "road_name",
+                "candidate_edge_ids", "evidence_status", "route_effect",
+            )
+        }
+    elif selected_scene_ids:
+        return {
+            "error": "scene_clue_not_unverified",
+            "message": "本次查询没有待核实线索可用于生成条件路线，请按已核实路况规划。",
+        }, None
+    elif has_unverified_scene:
         scene_evidence["public_collection_attempted"] = _scene_collection_attempted(
             ctx, scene_evidence["keyword"],
         )
         return _scene_evidence_clarification(scene_evidence)
+
+    try:
+        question, prepared = counterfactual_planner.prepare_scenarios(scenario_args)
+    except counterfactual_planner.ScenarioInputError as exc:
+        return {"error": exc.code, "message": str(exc)}, None
+    if execution_settings is not None:
+        from agents import conditional_execution
+        try:
+            conditional_execution.validate_scenario_contract(
+                scenario_args, prepared, execution_settings.get("fallback_label"),
+            )
+        except (ValueError, TypeError) as exc:
+            return {"error": "invalid_execution_policy", "message": str(exc)}, None
 
     scenario_modes = {scenario.get("mode", "walk") for _label, _outcome, scenario in prepared}
     planning_now = ((ctx or {}).get("_route_plan_now_epoch")
@@ -3210,6 +3303,15 @@ def _tool_plan_route_scenarios(args: dict, ctx: dict | None):
                 "decision_status": "conditional_policy_not_certified",
                 "message": str(exc),
             }, None
+        if generated_scene_policy:
+            policy["evidence_basis"] = {
+                "status": generated_scene_policy["evidence_status"],
+                "clue_ids": generated_scene_policy["source_clue_ids"],
+                "source_labels": generated_scene_policy["source_labels"],
+                "road_name": generated_scene_policy["road_name"],
+                "candidate_edge_ids": generated_scene_policy["candidate_edge_ids"],
+                "automatic_route_effect": False,
+            }
         if policy.get("status") != "ready":
             return {
                 "decision_status": "conditional_policy_not_certified",
@@ -3253,7 +3355,10 @@ def _tool_plan_route_scenarios(args: dict, ctx: dict | None):
 
 
 def _tool_plan_route(args, ctx):
-    if isinstance(args, dict) and args.get("decision_scenarios") is not None:
+    if (isinstance(args, dict) and (
+            args.get("decision_scenarios") is not None
+            or args.get("execution_policy") is not None
+    )):
         return _tool_plan_route_scenarios(args, ctx)
     scene_error, scene_evidence = _query_scene_evidence(args, ctx)
     if scene_error:

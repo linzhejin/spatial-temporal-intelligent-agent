@@ -4973,8 +4973,22 @@
                         + ' 前到达。';
                 }
             }
+            var evidenceBasis = executionPolicy.evidence_basis;
+            if (evidenceBasis && evidenceBasis.status === 'unverified_hypothesis') {
+                var evidenceRoad = String(evidenceBasis.road_name || '候选道路').slice(0, 64);
+                overview += ' 这组路线根据“' + evidenceRoad
+                    + '”的待核实线索预先计算，线索本身不代表道路已经封闭。';
+            }
         }
         return overview;
+    }
+
+    function conditionalEvidenceCaveat(policy) {
+        var evidence = policy && policy.evidence_basis;
+        if (!evidence || evidence.status !== 'unverified_hypothesis') return '';
+        var road = String(evidence.road_name || '候选道路').slice(0, 64);
+        return '这组路线根据“' + road
+            + '”的待核实线索生成，线索本身不代表道路已经封闭。';
     }
 
     function conditionalBranchForOutcome(policy, outcome) {
@@ -5067,6 +5081,8 @@
             && stale.activeVersion !== stale.routeVersion);
         var selectedOutcome = (snapshot && snapshot.locked && snapshot.outcome)
             || policy.selected_outcome || null;
+        var evidenceCaveat = (selectedOutcome === 'verified_open' || selectedOutcome === 'verified_closed')
+            ? '' : conditionalEvidenceCaveat(policy);
         var noPrefix = Number(policy.shared_prefix_edge_count) <= 0;
         var cutoffSeconds = Number(policy.observation_cutoff_after_start_s);
         var cutoffText = Number.isFinite(cutoffSeconds) && cutoffSeconds > 0
@@ -5083,6 +5099,8 @@
                         + cutoffText + ' 内核实；未知或超时会继续走保底路线。查证结果由你确认，系统不会自动判定现场通行。';
             if (policyStale) {
                 resultCopy.textContent = '道路事件版本已更新，预先计算的条件分支已过期。请重新规划后再选择；当前界面不会把旧分支当作最新路况。';
+            } else if (evidenceCaveat) {
+                resultCopy.textContent = evidenceCaveat + ' ' + resultCopy.textContent;
             }
         }
 
@@ -5098,6 +5116,8 @@
                         + '”。未确认时系统会沿保底路线继续。';
             if (policyStale) {
                 navCopy.textContent = '道路事件版本已更新，本次条件分支已过期。请先重新规划；当前不能依据旧分支切换。';
+            } else if (evidenceCaveat) {
+                navCopy.textContent = evidenceCaveat + ' ' + navCopy.textContent;
             }
         }
 

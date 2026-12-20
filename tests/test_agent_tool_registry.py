@@ -131,7 +131,24 @@ def test_direct_tour_and_multimodal_route_executors_accept_their_declared_shapes
         }
 
     monkeypatch.setattr(tools, "compute_route", route_result)
-    monkeypatch.setattr(tools, "_attach_route_state", lambda *args, **kwargs: None)
+
+    def attach_route_state(payload, route_kind, args, ctx, _graph, strategy,
+                           start, end, *, travel_mode="walk", **_kwargs):
+        payload["route_state"] = tools.build_route_state(
+            route_kind=route_kind,
+            original_query=(ctx or {}).get("query", ""),
+            start=start,
+            end=end,
+            via=_kwargs.get("via"),
+            tour=_kwargs.get("tour"),
+            legs=_kwargs.get("legs") or [],
+            travel_mode=travel_mode,
+            hard_constraints=args.get("constraints") or {},
+            strategy=strategy.as_dict(),
+        )
+        payload["evidence"] = {}
+
+    monkeypatch.setattr(tools, "_attach_route_state", attach_route_state)
     # This shape-only test uses an object instead of a graph; edge verification
     # is exercised separately with real MultiDiGraph fixtures.
     monkeypatch.setattr(tools, "_audit_tool_route", lambda *_args: None)
@@ -145,6 +162,7 @@ def test_direct_tour_and_multimodal_route_executors_accept_their_declared_shapes
         a, b = result["recommended"]
         return {
             "start_name": start_name, "end_name": end_name, "mode": mode,
+            "route_state": {}, "evidence": {}, "route_verification": {},
             "recommended": [{"lng": a, "lat": 0}, {"lng": b, "lat": 0}],
             "shortest": [{"lng": a, "lat": 0}, {"lng": b, "lat": 0}],
             "recommended_edge_ids": result["recommended_edges"],

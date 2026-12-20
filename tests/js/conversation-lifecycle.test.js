@@ -700,12 +700,17 @@ test('route overview discloses when an infeasible verified-open branch stays on 
             status: 'ready', query: '前方道路是否开放？',
             shared_prefix_edge_count: 1, observation_cutoff_after_start_s: 60,
             fallback_label: '安全绕行',
+            evidence_basis: {
+                status: 'unverified_hypothesis', road_name: 'East Road',
+            },
             branches: [{ label: '直行路线', observation_outcome: 'verified_open', action: 'follow_fallback' }],
         },
     });
 
     assert.match(summary, /确认开放后仍沿“安全绕行”保底路线/);
     assert.match(summary, /该情景模型估时不满足到达时限/);
+    assert.match(summary, /East Road.*待核实线索预先计算/);
+    assert.match(summary, /不代表道路已经封闭/);
 });
 
 test('conditional route confirmation switches the visible and saved route to its precomputed branch', () => {
@@ -719,6 +724,9 @@ test('conditional route confirmation switches the visible and saved route to its
     const fallback = route('fallback-route');
     const policy = {
         status: 'ready', query: '前方道路是否开放？', fallback_label: '安全绕行',
+        evidence_basis: {
+            status: 'unverified_hypothesis', road_name: 'East Road',
+        },
         shared_prefix_edge_count: 1, shared_prefix_distance_m: 90,
         observation_cutoff_after_start_s: 80,
         branches: [
@@ -743,6 +751,8 @@ test('conditional route confirmation switches the visible and saved route to its
     h.updateConditionalRouteControls(fallback);
     assert.equal(h.elements.get('conditional-route-card').hidden, false);
     assert.match(h.elements.get('conditional-route-copy').textContent, /共同路段前进/);
+    assert.match(h.elements.get('conditional-route-copy').textContent, /待核实线索生成/);
+    assert.match(h.elements.get('conditional-route-copy').textContent, /不代表道路已经封闭/);
 
     h.conditionalRouteClick({
         target: { closest: () => ({ getAttribute: () => 'verified_open' }) },
@@ -754,6 +764,7 @@ test('conditional route confirmation switches the visible and saved route to its
     assert.equal(h.state.routeStore.current().route_id, 'open-route');
     assert.equal(h.rendered.at(-1).route_state.route_id, 'open-route');
     h.updateConditionalRouteControls(h.state.latestRoute);
+    assert.doesNotMatch(h.elements.get('conditional-route-copy').textContent, /待核实线索生成/);
     assert.deepEqual(outcomeButtons.map(button => button.disabled), [false, false, false]);
 });
 
