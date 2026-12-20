@@ -38,6 +38,13 @@ def _number(value):
     return result if math.isfinite(result) else None
 
 
+def _sha256_value(value):
+    value = value.strip().lower() if isinstance(value, str) else ""
+    if len(value) == 64 and all(char in "0123456789abcdef" for char in value):
+        return value
+    return None
+
+
 def apply_gates(profile_report: dict, evaluation: dict, *,
                 min_calibration_points: int = MIN_CALIBRATION_POINTS,
                 max_calibration_rms_m: float = 10.0,
@@ -91,25 +98,33 @@ def apply_gates(profile_report: dict, evaluation: dict, *,
     if case_count < min_cases:
         blockers.append(f"验收案例不足：{case_count} < {min_cases}")
 
-    image_hashes = []
-    for row in cases:
-        value = row.get("image_sha256") if isinstance(row, dict) else None
-        value = value.strip().lower() if isinstance(value, str) else ""
-        if len(value) == 64 and all(char in "0123456789abcdef" for char in value):
-            image_hashes.append(value)
-        else:
-            image_hashes.append(None)
+    image_hashes = [
+        _sha256_value(row.get("image_sha256")) if isinstance(row, dict) else None
+        for row in cases
+    ]
     valid_hashes = [value for value in image_hashes if value is not None]
     unique_image_count = len(set(valid_hashes))
+    all_image_hashes_valid = len(valid_hashes) == case_count
     gates["independent_image_count"] = (
-        len(valid_hashes) == case_count and unique_image_count >= min_cases
+        all_image_hashes_valid and unique_image_count >= min_cases
     )
-    if len(valid_hashes) != case_count:
+    if not all_image_hashes_valid:
         blockers.append("验收案例缺少有效影像指纹，无法核实独立性")
     elif unique_image_count < min_cases:
         blockers.append(f"独立验收影像不足：{unique_image_count} < {min_cases}")
-    if len(valid_hashes) == case_count and unique_image_count < case_count:
+    if all_image_hashes_valid and unique_image_count < case_count:
         blockers.append("验收清单包含重复影像，不能重复计入独立案例")
+
+    calibration_image_hash = _sha256_value(profile_report.get("image_sha256"))
+    gates["calibration_image_excluded"] = (
+        calibration_image_hash is not None
+        and all_image_hashes_valid
+        and calibration_image_hash not in set(valid_hashes)
+    )
+    if calibration_image_hash is None:
+        blockers.append("标定报告缺少有效影像指纹，无法核实验收影像独立性")
+    elif calibration_image_hash in set(valid_hashes):
+        blockers.append("验收清单重复使用了标定影像")
 
     failed_cases = [row.get("name") or row.get("image") for row in cases if row.get("error")]
     gates["no_case_errors"] = not failed_cases

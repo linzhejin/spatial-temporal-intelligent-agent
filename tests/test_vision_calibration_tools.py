@@ -134,7 +134,13 @@ def _evaluation(rows: list[dict] | None = None, **summary_overrides) -> dict:
 
 
 def _profile(**overrides) -> dict:
-    report = {"calibrated": True, "rms_m": 4.2, "max_m": 7.8, "point_count": 6}
+    report = {
+        "calibrated": True,
+        "rms_m": 4.2,
+        "max_m": 7.8,
+        "point_count": 6,
+        "image_sha256": hashlib.sha256(b"calibration-image").hexdigest(),
+    }
     report.update(overrides)
     return report
 
@@ -163,6 +169,22 @@ def test_acceptance_blocks_repeated_image_content():
     verdict = accept.apply_gates(_profile(), _evaluation(rows))
     assert verdict["passed"] is False
     assert any("重复影像" in item for item in verdict["blockers"])
+
+
+def test_acceptance_blocks_reusing_calibration_image():
+    rows = [_case(f"case-{index}") for index in range(6)]
+    rows[0]["image_sha256"] = _profile()["image_sha256"]
+    verdict = accept.apply_gates(_profile(), _evaluation(rows))
+    assert verdict["passed"] is False
+    assert any("标定影像" in item for item in verdict["blockers"])
+
+
+def test_acceptance_blocks_missing_calibration_image_fingerprint():
+    profile = _profile()
+    profile.pop("image_sha256")
+    verdict = accept.apply_gates(profile, _evaluation())
+    assert verdict["passed"] is False
+    assert any("标定报告缺少有效影像指纹" in item for item in verdict["blockers"])
 
 
 def test_acceptance_blocks_missing_image_fingerprint():
