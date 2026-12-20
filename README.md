@@ -19,7 +19,7 @@
 
 <!-- FACTS:BEGIN -->
 （以下为自动生成区，勿手改；更新：python scripts/docs/gen_facts.py）
-- 版本：main @ beb4923 ｜ origin/main 同步 ｜ gitee/main 同步 ｜ 生成于 2026-12-21 02:28
+- 版本：main @ 41c9135 ｜ origin/main 同步 ｜ gitee/main 同步 ｜ 生成于 2026-12-21 02:33
 - Agent 工具 18 ｜ POI 443（含校门 17） ｜ 路网 5,087 节点 / 14,622 有向边 ｜ 人工边覆盖 208
 - 前端 SW whu-walker-v157 ｜ Android 1.5.0 (versionCode 9) ｜ 数据库迁移 19（最新 019）
 <!-- FACTS:END -->
