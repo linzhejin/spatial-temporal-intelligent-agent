@@ -471,6 +471,14 @@ def test_historical_photo_real_worker_database_and_simulated_event(
     monkeypatch.setattr(config, "VISION_CONSTRUCTION_RUNTIME_PYTHON", r"D:\LuoJiaValidation\flood_auto_review_20261111\segformer_env\Scripts\python.exe")
     monkeypatch.setattr(routes, "_vision_inference_readiness", lambda *_: (True, True, True, True))
     database.initialize(db_url)
+    # A persistent, dedicated test database may contain an earlier queued
+    # operational job. Retire only those queued test jobs so this worker call
+    # deterministically processes the image uploaded below.
+    with database.connect(db_url) as conn:
+        conn.execute(
+            "UPDATE manager_vision_job SET status='cancelled', lease_until=NULL, updated_at=now()"
+            " WHERE purpose='operational' AND status='queued' AND deleted_at IS NULL"
+        )
     image = Path("output/experiments/scene_sources_audit/field_day4_images/image1.jpeg").read_bytes()
     lng, lat = _point_gcj(graph, 1, 2)
     uploaded = client.post("/api/manager/vision-jobs", data={
@@ -657,7 +665,6 @@ def test_vision_trial_and_replay_cannot_be_adopted(client, graph, monkeypatch):
 
 
 def test_delete_event_restores_clue_to_reviewing(client, monkeypatch):
-    now = datetime.now(timezone.utc)
     monkeypatch.setattr(road_clues, "extract_notice_draft", lambda _text: {
         "summary": "自强大道施工", "confidence": 0.9,
         "draft": {"event_type": "construction", "road_hint": "自强大道"},
@@ -756,7 +763,6 @@ def test_adopt_api_recovers_event_written_before_clue_writback(client, graph):
 
 
 def test_concurrent_adoption_creates_one_event(client, monkeypatch):
-    now = datetime.now(timezone.utc)
     monkeypatch.setattr(road_clues, "extract_notice_draft", lambda _text: {
         "summary": "自强大道施工", "confidence": 0.9,
         "draft": {"event_type": "construction", "road_hint": "自强大道"},
