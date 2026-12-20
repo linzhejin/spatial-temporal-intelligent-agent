@@ -19,9 +19,9 @@
 
 <!-- FACTS:BEGIN -->
 （以下为自动生成区，勿手改；更新：python scripts/docs/gen_facts.py）
-- 版本：main @ 3dcf6e1 ｜ origin/main 同步 ｜ gitee/main 同步 ｜ 生成于 2026-12-20 20:13
+- 版本：main @ 803a289 ｜ origin/main 本地领先 1 ｜ gitee/main 本地领先 1 ｜ 生成于 2026-12-21 00:09
 - Agent 工具 18 ｜ POI 443（含校门 17） ｜ 路网 5,087 节点 / 14,622 有向边 ｜ 人工边覆盖 208
-- 前端 SW whu-walker-v151 ｜ Android 1.5.0 (versionCode 9) ｜ 数据库迁移 19（最新 019）
+- 前端 SW whu-walker-v154 ｜ Android 1.5.0 (versionCode 9) ｜ 数据库迁移 19（最新 019）
 <!-- FACTS:END -->
 
 日常通勤与“最短路径”策略的距离/坡度/景观权重为 `1/0/0`；推荐、风景优先和平坦优先使用其他预设。路线可计算或画出不等于每条边均已实地核实；发布记录见文档目录，当前进度见交接说明。
