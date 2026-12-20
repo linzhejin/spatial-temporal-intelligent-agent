@@ -294,6 +294,94 @@ def test_drive_route_context_adds_fresh_provider_effects_only(monkeypatch):
     assert reconstructed["_route_registry_version"] == tools.current_road_condition_version([])
 
 
+def test_published_closure_and_fresh_live_traffic_compose_in_one_drive_plan(monkeypatch):
+    """An adopted road closure and fresh provider slowdown must both affect one plan."""
+    from agents import tools
+    from spatial.routing import compute_route
+
+    graph = nx.MultiDiGraph()
+    points = {
+        1: (114.3600, 30.5300), 2: (114.3610, 30.5300),
+        3: (114.3605, 30.5305), 4: (114.3620, 30.5300),
+        5: (114.3610, 30.5295),
+    }
+    for node, (x, y) in points.items():
+        graph.add_node(node, x=x, y=y)
+    for u, v, length, name in (
+        (1, 2, 100, "示例路"), (2, 4, 100, "连接路"),
+        (1, 3, 110, "管理道路"), (3, 4, 110, "连接路"),
+        (1, 5, 120, "备用道路"), (5, 4, 120, "连接路"),
+    ):
+        graph.add_edge(
+            u, v, key=0, name=name, highway="residential", length=length,
+            geometry=LineString([points[u], points[v]]),
+        )
+
+    closure = {
+        "id": "adopted-management-closure", "type": "closure",
+        "action": "closure", "affected_modes": ["drive"],
+        "source": {
+            "kind": "clue", "clue_ids": ["management-registry-test"],
+            "primary_clue_id": "management-registry-test",
+            "clue_kinds": {"management-registry-test": "management_registry"},
+        },
+        "edge": {"edges": [[1, 3, 0]]},
+    }
+    snapshot_raw = _provider_payload(status=3, angle=0, speed=0)
+    first = wgs84_to_gcj02(*points[1])
+    last = wgs84_to_gcj02(*points[2])
+    snapshot_raw["trafficinfo"]["roads"][0]["polyline"] = (
+        f"{first[0]},{first[1]};{last[0]},{last[1]}"
+    )
+    snapshot = live_traffic._normalize_provider_response(snapshot_raw, 1_800_000_000.0)
+    snapshot.update({
+        "status": "ok", "source_label": live_traffic.SOURCE_LABEL,
+        "freshness": "fresh", "age_seconds": 0, "roads_count": 1,
+        "coverage_note": "test fixture",
+    })
+    monkeypatch.setattr(tools, "_ensure_graph", lambda: graph)
+    monkeypatch.setattr(tools, "list_conditions", lambda **_kwargs: [closure])
+    monkeypatch.setattr(tools, "_weather_snapshot", lambda: None)
+    monkeypatch.setattr(live_traffic, "fetch_live_traffic", lambda: snapshot)
+
+    context, error = tools._prepare_route_context({}, route_modes="drive")
+
+    assert error is None
+    conditions = context["_route_conditions_snapshot"]
+    summary = context["_route_live_traffic_summary"]
+    assert summary["matched_road_count"] == 1, summary
+    assert len(conditions) == 2, summary
+    assert conditions[0]["id"] == "adopted-management-closure"
+    assert conditions[0]["source"]["clue_kinds"] == {
+        "management-registry-test": "management_registry",
+    }
+    assert conditions[1].get("source", {}).get("kind") == "amap_live_traffic"
+    assert summary["status"] == "ok"
+    assert summary["matched_edge_count"] == 1
+
+    options = {
+        "G": graph, "start_node": 1, "end_node": 4, "mode": "drive",
+        "strategy_name": "recommended",
+        "weights": {"distance": 1, "slope": 0, "scenery": 0},
+        "use_pareto_decision": False,
+    }
+    baseline = compute_route(**options, road_conditions=[])
+    management_only = compute_route(**options, road_conditions=[closure])
+    traffic_conditions = [
+        condition for condition in conditions
+        if condition.get("source", {}).get("kind") == "amap_live_traffic"
+    ]
+    traffic_only = compute_route(**options, road_conditions=traffic_conditions)
+    combined = compute_route(**options, road_conditions=conditions)
+
+    assert (1, 2, 0) in baseline["recommended_edges"]
+    assert (1, 2, 0) in management_only["recommended_edges"]
+    assert (1, 2, 0) not in traffic_only["recommended_edges"]
+    assert (1, 3, 0) not in combined["recommended_edges"]
+    assert (1, 2, 0) not in combined["recommended_edges"]
+    assert (1, 5, 0) in combined["recommended_edges"]
+
+
 def test_drive_route_context_does_not_apply_stale_provider_snapshot(monkeypatch):
     from agents import tools
 
