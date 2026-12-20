@@ -3725,18 +3725,10 @@
         // 路况提示：若有生效的路况事件，在解释下方显示提醒
         var roadNoticeEl = document.getElementById('road-conditions-notice');
         if (roadNoticeEl) {
-            var alongRoute = routeEventsSummary(data);
             var routeCopy = [data.assistant_text, data.explanation, data.reply, data.message]
                 .filter(function (value) { return typeof value === 'string'; }).join(' ');
-            var eventAlreadyExplained = (Array.isArray(data.route_events) ? data.route_events : []).some(function (event) {
-                if (!event || (event.action !== 'notice' && event.action !== 'slowdown')) return false;
-                var location = String(event.road_name || event.name || '').trim();
-                var detail = String(event.name || '').trim();
-                var action = event.action === 'slowdown' ? '缓行' : '提示';
-                return !!location && routeCopy.includes(location)
-                    && ((detail && routeCopy.includes(detail)) || routeCopy.includes(action));
-            });
-            if (alongRoute && !eventAlreadyExplained) {
+            var alongRoute = routePanelSummary(data, routeCopy);
+            if (alongRoute) {
                 roadNoticeEl.style.display = 'block';
                 roadNoticeEl.textContent = alongRoute;
             } else {
@@ -4848,12 +4840,61 @@
         return summary ? summary + ' ' + notice : notice;
     }
 
-    function routeEventsSummary(data) {
+    function liveTrafficRouteSummary(data) {
+        var traffic = data && data.live_traffic;
+        if (!traffic || typeof traffic !== 'object') return '';
+
+        var source = String(traffic.source_label || '高德交通').trim() || '高德交通';
+        if (traffic.status === 'stale' || traffic.freshness === 'stale') {
+            return source + '快照已过期，本次路线未使用过期数据。';
+        }
+        if (traffic.status === 'mapping_unavailable') {
+            return source + '查询成功，但校园路段匹配暂不可用，本次路线未使用该数据。';
+        }
+        if (traffic.status === 'disabled') {
+            return source + '查询未启用，本次路线未使用该数据。';
+        }
+        if (traffic.status === 'ok' && traffic.freshness !== 'fresh') {
+            return source + '快照时效无法确认，本次路线未使用该数据。';
+        }
+        if (traffic.status !== 'ok') {
+            return source + '当前不可用，本次路线未使用该数据。';
+        }
+
+        function count(value) {
+            var parsed = Number(value);
+            return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : null;
+        }
+        var roads = count(traffic.roads_count);
+        var matched = count(traffic.matched_road_count);
+        var slowdowns = count(traffic.slowdown_segments_available);
+        if (roads === null || matched === null || slowdowns === null) {
+            return source + '已取得新鲜快照，但道路匹配统计暂缺。';
+        }
+
+        var updatedAt = '';
+        if (traffic.fetched_at) {
+            var date = new Date(traffic.fetched_at);
+            if (Number.isFinite(date.getTime())) {
+                updatedAt = date.toLocaleString('zh-CN', {
+                    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+                    hour12: false,
+                });
+            }
+        }
+        var updateLabel = updatedAt ? '（' + updatedAt + '更新）' : '';
+        var slowdownLabel = slowdowns
+            ? '其中' + slowdowns + '条缓行路段参与搜索，最终路线未必经过这些路段'
+            : '当前未匹配到可纳入计算的缓行路段';
+        return source + updateLabel + '，返回' + roads + '条道路，匹配' + matched
+            + '条校园驾车路段，' + slowdownLabel + '。未返回的道路不代表畅通。';
+    }
+
+    function routeEventSummary(data) {
         var events = Array.isArray(data && data.route_events) ? data.route_events : [];
         var applicable = events.filter(function (event) {
             return event && (event.action === 'notice' || event.action === 'slowdown');
         });
-        if (!applicable.length) return '';
         var labels = applicable.slice(0, 3).map(function (event) {
             var location = String(event.road_name || event.name || '沿途路段').trim() || '沿途路段';
             var name = String(event.name || '').trim().slice(0, 40);
@@ -4867,7 +4908,35 @@
                 event.direction === 'reverse' ? 'B → A 方向' : '';
             return location + '（' + modeInfo + direction + (event.action === 'slowdown' ? '缓行' : '提示') + detail + '）';
         });
-        return '沿途路况：' + labels.join('；') + '。';
+        return labels.length ? '沿途路况：' + labels.join('；') + '。' : '';
+    }
+
+    function routeEventsSummary(data) {
+        var summaries = [];
+        var eventSummary = routeEventSummary(data);
+        if (eventSummary) summaries.push(eventSummary);
+        var trafficSummary = liveTrafficRouteSummary(data);
+        if (trafficSummary) summaries.push(trafficSummary);
+        return summaries.join(' ');
+    }
+
+    function routePanelSummary(data, routeCopy) {
+        var events = Array.isArray(data && data.route_events) ? data.route_events : [];
+        var copy = typeof routeCopy === 'string' ? routeCopy : '';
+        var eventAlreadyExplained = events.some(function (event) {
+            if (!event || (event.action !== 'notice' && event.action !== 'slowdown')) return false;
+            var location = String(event.road_name || event.name || '').trim();
+            var detail = String(event.name || '').trim();
+            var action = event.action === 'slowdown' ? '缓行' : '提示';
+            return !!location && copy.includes(location)
+                && ((detail && copy.includes(detail)) || copy.includes(action));
+        });
+        var summaries = [];
+        var eventSummary = eventAlreadyExplained ? '' : routeEventSummary(data);
+        var trafficSummary = liveTrafficRouteSummary(data);
+        if (eventSummary) summaries.push(eventSummary);
+        if (trafficSummary) summaries.push(trafficSummary);
+        return summaries.join(' ');
     }
 
     // 电脑端把路线信息合并成一条可读总览，避免统计卡与助手反馈重复报数。

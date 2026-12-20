@@ -109,6 +109,8 @@ function harness(storage = new Map(), nativeSession = null) {
             candidateRouteQuery: candidateRouteQuery,
             repeatDiningSearchKey: repeatDiningSearchKey,
             buildRouteSummary: buildRouteSummary,
+            routeEventsSummary: routeEventsSummary,
+            routePanelSummary: routePanelSummary,
             updateConditionalRouteControls: updateConditionalRouteControls,
             conditionalRouteClick: handleConditionalRouteClick,
             restoreCompletedRouteFromRun: restoreCompletedRouteFromRun,
@@ -978,6 +980,68 @@ test('route chat summary leaves specific road notices to the route panel', () =>
     assert.doesNotMatch(noRouteEvent, /已核对 .*条当前生效路况信息/);
     const unknown = h.buildRouteSummary({mode: 'walk', route_events_status: 'unknown'});
     assert.doesNotMatch(unknown, /部分分段的沿途路况暂未核实/);
+});
+test('route panel explains fresh Amap coverage and which slowdowns can affect driving', () => {
+    const h = harness();
+    const summary = h.routeEventsSummary({
+        route_events: [{ action: 'slowdown', road_name: '科技路', name: '施工缓行' }],
+        live_traffic: {
+            status: 'ok', freshness: 'fresh', source_label: '高德实时交通态势',
+            fetched_at: '2026-12-20T17:52:43Z', roads_count: 33,
+            matched_road_count: 15, slowdown_segments_available: 2,
+        },
+    });
+
+    assert.match(summary, /高德实时交通态势/);
+    assert.match(summary, /沿途路况：科技路/);
+    assert.match(summary, /\d{2}\/\d{2} \d{2}:\d{2}更新/);
+    assert.match(summary, /返回33条道路/);
+    assert.match(summary, /匹配15条校园驾车路段/);
+    assert.match(summary, /2条缓行路段参与搜索/);
+    assert.match(summary, /最终路线未必经过这些路段/);
+    assert.match(summary, /未返回的道路不代表畅通/);
+    assert.doesNotMatch(summary, /封闭|步行拥堵/);
+});
+test('route panel does not describe stale or unavailable Amap data as applied', () => {
+    const h = harness();
+    const stale = h.routeEventsSummary({
+        live_traffic: { status: 'stale', freshness: 'stale', source_label: '高德实时交通态势' },
+    });
+    const unavailable = h.routeEventsSummary({
+        live_traffic: { status: 'unavailable', source_label: '高德实时交通态势' },
+    });
+
+    assert.match(stale, /已过期/);
+    assert.match(stale, /未使用过期数据/);
+    assert.match(unavailable, /当前不可用/);
+    assert.match(unavailable, /未使用该数据/);
+});
+test('route panel retains Amap provenance when the route explanation already names an event', () => {
+    const h = harness();
+    const data = {
+        route_events: [{ action: 'slowdown', road_name: '科技路', name: '施工缓行' }],
+        live_traffic: {
+            status: 'ok', freshness: 'fresh', source_label: '高德实时交通态势',
+            fetched_at: '2026-12-20T17:52:43Z', roads_count: 33,
+            matched_road_count: 15, slowdown_segments_available: 2,
+        },
+    };
+
+    const summary = h.routePanelSummary(data, '科技路施工缓行');
+
+    assert.match(summary, /高德实时交通态势/);
+    assert.doesNotMatch(summary, /沿途路况：科技路/);
+});
+test('route panel explains when a fresh Amap snapshot has no applicable slowdown', () => {
+    const h = harness();
+    const summary = h.routePanelSummary({
+        live_traffic: {
+            status: 'ok', freshness: 'fresh', roads_count: 33,
+            matched_road_count: 15, slowdown_segments_available: 0,
+        },
+    });
+
+    assert.match(summary, /当前未匹配到可纳入计算的缓行路段/);
 });
 test('route overview omits generic field passability disclaimer', () => {
     const h = harness();

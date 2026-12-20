@@ -6,13 +6,13 @@
  *   3. network-only       → 第三方资源（高德 JS API / amap.com / amapw.com）
  * =========================================================== */
 
-var CACHE_NAME = 'whu-walker-v155';
+var CACHE_NAME = 'whu-walker-v156';
 var PRECACHE_URLS = [
     '/',
     '/index.html',
     '/css/style.css?v=20261220-live-traffic-monitor-v1',
     '/js/route-delta.js?v=20261204-pareto-route-delta-v1',
-    '/js/app.js?v=20261220-pending-scene-conditional-v1',
+    '/js/app.js?v=20261221-amap-route-provenance-v1',
     '/icons/luojia-mark.svg',
     '/js/config.js',
     '/js/voice-output.js?v=20261205-priority-voice-v1',
