@@ -16,11 +16,11 @@ def test_real_campus_image_runs_through_worker_without_publishing(monkeypatch, i
     from storage import vision_repository
     from vision import worker
     from vision.engine import OnnxDetector
-    from vision.construction_model_child import RUNTIME_VERSION
+    from vision.construction_model_child import RUNTIME_VERSION, TOKENIZERS_VERSION, TRANSFORMERS_VERSION
 
     image_dir = Path("output/experiments/scene_sources_audit/field_day4_images").resolve()
-    model_dir = Path(r"D:\LuoJiaValidation\owlvit_onnx_int8_20261221")
-    runtime = Path(r"D:\LuoJiaValidation\flood_auto_review_20261111\segformer_env\Scripts\python.exe")
+    model_dir = Path(r"D:\LuoJiaValidation\owlvit_onnx_int8_20261221_opset18")
+    runtime = Path(r"D:\LuoJiaValidation\construction_onnx_runtime_20261221\Scripts\python.exe")
     traffic_model = Path(r"D:\LuoJiaModels\visdrone-rtdetrv4-s.onnx")
     assert all(path.is_file() for path in (image_dir / image_name, model_dir / "model.int8.onnx",
                                            runtime, traffic_model))
@@ -48,6 +48,8 @@ def test_real_campus_image_runs_through_worker_without_publishing(monkeypatch, i
     assert stored["result"]["construction_assistance"]["status"] == "completed"
     assert stored["result"]["construction_assistance"]["runtime_backend"] == "onnxruntime-cpu-dynamic-int8"
     assert stored["result"]["construction_assistance"]["runtime_version"] == RUNTIME_VERSION
+    assert stored["result"]["construction_assistance"]["transformers_version"] == TRANSFORMERS_VERSION
+    assert stored["result"]["construction_assistance"]["tokenizers_version"] == TOKENIZERS_VERSION
     assert stored["result"]["construction_assistance"]["torch_imported"] is False
     candidates = [item for item in stored["result"]["candidates"]
                   if item.get("kind") == "possible_construction"]

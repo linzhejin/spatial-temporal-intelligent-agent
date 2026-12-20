@@ -7,6 +7,7 @@ import pytest
 from vision.construction_assist import run_construction_assist
 from vision.construction_model_child import (
     MODEL_BASE_SHA256, MODEL_FILENAME, MODEL_REVISION, MODEL_SHA256, RUNTIME_VERSION,
+    TOKENIZERS_VERSION, TRANSFORMERS_VERSION,
 )
 
 
@@ -17,13 +18,16 @@ def _config(tmp_path):
             "cancel_check": lambda: False}
 
 
-def _command(*, model_hash=MODEL_SHA256, runtime_version=RUNTIME_VERSION):
+def _command(*, model_hash=MODEL_SHA256, runtime_version=RUNTIME_VERSION,
+             transformers_version=TRANSFORMERS_VERSION, tokenizers_version=TOKENIZERS_VERSION):
     source = (
         "import json, pathlib, sys; "
         "request=json.loads(pathlib.Path(sys.argv[-1]).read_text(encoding='utf-8')); "
         f"result={{'model_revision':{MODEL_REVISION!r},'model_sha256':{model_hash!r},"
         f"'model_base_sha256':{MODEL_BASE_SHA256!r},"
         f"'runtime_version':{runtime_version!r},"
+        f"'transformers_version':{transformers_version!r},"
+        f"'tokenizers_version':{tokenizers_version!r},"
         "'runtime_backend':'onnxruntime-cpu-dynamic-int8','torch_imported':False,"
         "'width':100,'height':100,'predictions':[{'label':'cone','score':0.5,'box':[1,2,20,30]}]}; "
         "pathlib.Path(request['response_path']).write_text(json.dumps({'status':'ok','result':result}),encoding='utf-8')"
@@ -48,6 +52,12 @@ def test_supervised_assist_refuses_unpinned_runtime_version(tmp_path):
     with pytest.raises(ValueError, match="模型身份"):
         run_construction_assist("test-image", **_config(tmp_path),
                                 command=_command(runtime_version="1.20.1"))
+
+
+def test_supervised_assist_refuses_unpinned_tokenizer_stack(tmp_path):
+    with pytest.raises(ValueError, match="模型身份"):
+        run_construction_assist("test-image", **_config(tmp_path),
+                                command=_command(transformers_version="4.57.0"))
 
 
 def test_all_model_runtime_files_are_verified_before_inference(tmp_path):

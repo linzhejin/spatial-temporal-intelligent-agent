@@ -20,8 +20,11 @@ QUERIES = [
 MODEL_BASE_REVISION = "google/owlvit-base-patch32@cbc355fb364588351c5d51c7f74465e8e7ec6f72"
 MODEL_BASE_SHA256 = "4dbe0399f0b7d7c8dddf1535a98769cc30743bebc877aea681998c8d984ce52b"
 RUNTIME_VERSION = "1.23.2"
-MODEL_REVISION = MODEL_BASE_REVISION + f"+onnx-dynamic-int8-ort{RUNTIME_VERSION}"
-MODEL_SHA256 = "5bd4ab537675017b85d859f0618587c9fe5351c127f1b55504986e292338aeaf"
+TRANSFORMERS_VERSION = "4.57.6"
+TOKENIZERS_VERSION = "0.22.2"
+MODEL_REVISION = (MODEL_BASE_REVISION + f"+onnx-dynamic-int8-ort{RUNTIME_VERSION}-opset18"
+                  + f"-transformers{TRANSFORMERS_VERSION}-tokenizers{TOKENIZERS_VERSION}")
+MODEL_SHA256 = "2daaacc4d08dde09c55d71944929c68859a9e52076156252fe68d720080924cb"
 MODEL_FILENAME = "model.int8.onnx"
 MODEL_FILES = {
     MODEL_FILENAME: MODEL_SHA256,
@@ -133,9 +136,14 @@ def main(request_path):
     # Set the flag only in the isolated child before Transformers is imported.
     os.environ["USE_TORCH"] = "0"
     import onnxruntime as ort
+    import tokenizers
+    import transformers
 
     if ort.__version__ != RUNTIME_VERSION:
         raise RuntimeError("施工候选推理运行时版本与固定环境不一致")
+    if (transformers.__version__ != TRANSFORMERS_VERSION
+            or tokenizers.__version__ != TOKENIZERS_VERSION):
+        raise RuntimeError("施工候选分词环境与固定版本不一致")
 
     request = json.loads(Path(request_path).read_text(encoding="utf-8"))
     model_dir = Path(request["model_dir"])
@@ -163,6 +171,8 @@ def main(request_path):
     result = {"model_revision": MODEL_REVISION, "model_sha256": MODEL_SHA256,
               "model_base_sha256": MODEL_BASE_SHA256, "width": width, "height": height,
               "runtime_version": ort.__version__,
+              "transformers_version": transformers.__version__,
+              "tokenizers_version": tokenizers.__version__,
               "runtime_backend": "onnxruntime-cpu-dynamic-int8",
               "torch_imported": "torch" in sys.modules, "predictions": predictions}
     Path(request["response_path"]).write_text(json.dumps(

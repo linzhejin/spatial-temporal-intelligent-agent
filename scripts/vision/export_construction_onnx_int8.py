@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from vision.construction_model_child import (
     MODEL_BASE_REVISION, MODEL_BASE_SHA256, MODEL_FILES, MODEL_FILENAME,
-    MODEL_REVISION, MODEL_SHA256, RUNTIME_VERSION,
+    MODEL_REVISION, MODEL_SHA256, RUNTIME_VERSION, TOKENIZERS_VERSION,
+    TRANSFORMERS_VERSION,
 )
 
 
@@ -56,6 +57,10 @@ def build_package(model_dir: Path, output_dir: Path) -> dict:
         raise RuntimeError(
             f"模型导出环境需要 onnxruntime=={RUNTIME_VERSION}，当前为 {ort.__version__}"
         )
+    if importlib.metadata.version("transformers") != TRANSFORMERS_VERSION:
+        raise RuntimeError("模型导出环境的 Transformers 版本与固定环境不一致")
+    if importlib.metadata.version("tokenizers") != TOKENIZERS_VERSION:
+        raise RuntimeError("模型导出环境的 tokenizers 版本与固定环境不一致")
     import torch
     from onnxruntime.quantization import QuantType, quantize_dynamic
     os.environ["USE_TORCH"] = "1"
@@ -69,7 +74,7 @@ def build_package(model_dir: Path, output_dir: Path) -> dict:
         package_dir.mkdir()
         main_export(
             str(model_dir), output=str(float_dir), task="zero-shot-object-detection",
-            opset=17, device="cpu", framework="pt", monolith=True,
+            opset=18, device="cpu", framework="pt", monolith=True,
             atol=2e-4, do_validation=True, local_files_only=True,
             trust_remote_code=False,
         )
@@ -87,7 +92,10 @@ def build_package(model_dir: Path, output_dir: Path) -> dict:
             shutil.copy2(model_dir / filename, package_dir / filename)
         artifact_hash = sha256_file(quantized_model)
         if artifact_hash != MODEL_SHA256:
-            raise ValueError("生成的 OWL-ViT INT8 文件与项目固定哈希不一致")
+            raise ValueError(
+                "生成的 OWL-ViT INT8 文件哈希与项目固定值不一致："
+                f"expected={MODEL_SHA256} actual={artifact_hash}"
+            )
         session = ort.InferenceSession(str(quantized_model), providers=["CPUExecutionProvider"])
         input_names = {item.name for item in session.get_inputs()}
         output_names = {item.name for item in session.get_outputs()}
@@ -103,8 +111,10 @@ def build_package(model_dir: Path, output_dir: Path) -> dict:
             "model_sha256": artifact_hash,
             "model_bytes": quantized_model.stat().st_size,
             "quantization": "ONNX Runtime dynamic QInt8 for MatMul and Gemm weights",
-            "opset": 17,
+            "opset": 18,
             "runtime": f"onnxruntime=={RUNTIME_VERSION}",
+            "transformers": f"transformers=={TRANSFORMERS_VERSION}",
+            "tokenizers": f"tokenizers=={TOKENIZERS_VERSION}",
             "exporter": f"optimum-onnx=={importlib.metadata.version('optimum-onnx')}",
             "torch": str(torch.__version__),
             "license": "Apache-2.0",

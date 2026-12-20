@@ -8,6 +8,7 @@ from vision.assisted_image_supervisor import run_supervised_assisted_image
 from vision.construction_candidates import construction_candidates
 from vision.construction_model_child import (
     MODEL_BASE_SHA256, MODEL_FILENAME, MODEL_REVISION, MODEL_SHA256, RUNTIME_VERSION,
+    TOKENIZERS_VERSION, TRANSFORMERS_VERSION,
 )
 
 
@@ -29,6 +30,8 @@ def run_construction_assist(media_path, *, model_dir, runtime_python,
             or raw.get("model_sha256") != MODEL_SHA256
             or raw.get("model_base_sha256") != MODEL_BASE_SHA256
             or raw.get("runtime_version") != RUNTIME_VERSION
+            or raw.get("transformers_version") != TRANSFORMERS_VERSION
+            or raw.get("tokenizers_version") != TOKENIZERS_VERSION
             or raw.get("runtime_backend") != "onnxruntime-cpu-dynamic-int8"
             or raw.get("torch_imported") is not False):
         raise ValueError("施工识别模型身份无法核实")
@@ -37,6 +40,8 @@ def run_construction_assist(media_path, *, model_dir, runtime_python,
     return {"status": "completed", "model_revision": MODEL_REVISION, "model_sha256": MODEL_SHA256,
             "model_base_sha256": MODEL_BASE_SHA256,
             "runtime_version": raw["runtime_version"],
+            "transformers_version": raw["transformers_version"],
+            "tokenizers_version": raw["tokenizers_version"],
             "runtime_backend": raw["runtime_backend"], "torch_imported": raw["torch_imported"],
             "candidate_count": len(candidates), "candidates": candidates,
             "field_validated": False, "requires_human_review": True}
