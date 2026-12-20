@@ -992,7 +992,8 @@ test('route panel explains fresh Amap coverage and which slowdowns can affect dr
         },
     });
 
-    assert.match(summary, /高德实时交通态势/);
+    assert.match(summary, /高德当前路况（按需查询）/);
+    assert.doesNotMatch(summary, /高德实时交通态势/);
     assert.match(summary, /沿途路况：科技路/);
     assert.match(summary, /\d{2}\/\d{2} \d{2}:\d{2}更新/);
     assert.match(summary, /返回33条道路/);
@@ -1011,7 +1012,7 @@ test('route panel does not describe stale or unavailable Amap data as applied', 
         live_traffic: { status: 'unavailable', source_label: '高德实时交通态势' },
     });
 
-    assert.match(stale, /已过期/);
+    assert.match(stale, /高德当前路况（按需查询）快照已过期/);
     assert.match(stale, /未使用过期数据/);
     assert.match(unavailable, /当前不可用/);
     assert.match(unavailable, /未使用该数据/);
@@ -1029,7 +1030,7 @@ test('route panel retains Amap provenance when the route explanation already nam
 
     const summary = h.routePanelSummary(data, '科技路施工缓行');
 
-    assert.match(summary, /高德实时交通态势/);
+    assert.match(summary, /高德当前路况（按需查询）/);
     assert.doesNotMatch(summary, /沿途路况：科技路/);
 });
 test('route panel explains when a fresh Amap snapshot has no applicable slowdown', () => {

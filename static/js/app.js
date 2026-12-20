@@ -4845,6 +4845,7 @@
         if (!traffic || typeof traffic !== 'object') return '';
 
         var source = String(traffic.source_label || '高德交通').trim() || '高德交通';
+        if (source === '高德实时交通态势') source = '高德当前路况（按需查询）';
         if (traffic.status === 'stale' || traffic.freshness === 'stale') {
             return source + '快照已过期，本次路线未使用过期数据。';
         }
@@ -4882,7 +4883,7 @@
                 });
             }
         }
-        var updateLabel = updatedAt ? '（' + updatedAt + '更新）' : '';
+        var updateLabel = updatedAt ? '，' + updatedAt + '更新' : '';
         var slowdownLabel = slowdowns
             ? '其中' + slowdowns + '条缓行路段参与搜索，最终路线未必经过这些路段'
             : '当前未匹配到可纳入计算的缓行路段';
