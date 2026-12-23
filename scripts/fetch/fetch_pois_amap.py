@@ -218,7 +218,7 @@ def main():
     with open(OUT_PATH, "w", encoding="utf-8") as f:
         json.dump(output, f, ensure_ascii=False, indent=2)
 
-    print(f"\n===== 抓取完成 =====")
+    print("\n===== 抓取完成 =====")
     print(f"原始 {stats['raw']} 条 → 过滤校外 {stats['off_campus']} 条 → 保留 {stats['kept']} 条")
     print(f"其中与现有 24 个手工 POI 同名: {sum(1 for r in records if r['already_exists'])} 条")
     print(f"已写入: {OUT_PATH}")

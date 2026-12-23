@@ -16,7 +16,6 @@ E1 意图解析指标计算器
 from __future__ import annotations
 
 import math
-from collections import Counter
 from typing import Optional
 
 # 尝试导入 sklearn（可选，缺失时回退手写 F1）

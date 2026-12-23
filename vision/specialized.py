@@ -604,8 +604,6 @@ class DoodleverseFloodSegmenter:
         return predictions
 
     def predict_regions(self, frame_rgb, regions, *, cancel_check=None):
-        import numpy as np
-
         if cancel_check and cancel_check():
             raise RuntimeError("积水检查已取消")
         road_regions = [region for region in regions or []

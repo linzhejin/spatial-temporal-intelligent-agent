@@ -39,7 +39,8 @@ def main():
         raise ValueError("case not in this run")
     snapshot = json.loads((DATA / "anchor_snapshot_60m.json").read_text(encoding="utf-8"))
     graph_path, poi_path = ROOT / "data/whu_road_network.graphml", ROOT / "data/pois.json"
-    sha = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
+    def sha(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
     checker_sha = sha(ROOT / "experiments/complex_multiturn_dev/candidate_checks.py")
     if snapshot["graph_sha256"] != sha(graph_path) or snapshot["poi_sha256"] != sha(poi_path):
         raise ValueError("frozen graph or POI changed")

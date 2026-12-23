@@ -66,7 +66,8 @@ def test_notice_extraction_uses_nonthinking_json_mode(channel, monkeypatch):
         )])
 
     client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
-    factory = lambda: client
+    def factory():
+        return client
     if channel == "text":
         result = clues.extract_notice_draft("通知：自强大道施工。", client_factory=factory)
     else:

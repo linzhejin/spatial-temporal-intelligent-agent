@@ -13,12 +13,11 @@ import hashlib
 import json
 from pathlib import Path
 import time
-from typing import Any
 
 import requests
 
 from experiments.c1_live_compare import (
-    DEFAULT_DATASET, ROOT, compare_cases, project_run, score_target,
+    DEFAULT_DATASET, compare_cases, project_run, score_target,
 )
 
 

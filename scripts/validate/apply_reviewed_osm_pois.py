@@ -13,7 +13,6 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts' / 'fetch'))
-from fetch_pois_osm import haversine_m
 
 # Each item was inspected against the PBF geometry and current production names.
 # Source-only describes verification depth, not data quality.
@@ -109,6 +108,8 @@ def source_ref(source_id):
 
 
 def apply_review(pois_doc, candidates_doc, decisions_doc):
+    from fetch_pois_osm import haversine_m
+
     rows = {p['osm_id']:p for p in candidates_doc['candidates']}
     pois = pois_doc['pois']
     by_id = {p['id']:p for p in pois}
@@ -136,8 +137,11 @@ def apply_review(pois_doc, candidates_doc, decisions_doc):
                    'campus_boundary_refs':row['campus_boundary_refs']}
             if category == 'gate':
                 poi['access'] = {k:row['osm_tags'][k] for k in ('access','foot','bicycle','motor_vehicle','opening_hours','locked') if k in row['osm_tags']}
-            pois.append(poi); by_id[poi['id']] = poi; source_pois[source_id] = poi
-            added.append(poi['id']); next_id += 1
+            pois.append(poi)
+            by_id[poi['id']] = poi
+            source_pois[source_id] = poi
+            added.append(poi['id'])
+            next_id += 1
         else:
             # Reconcile the reviewed category when an earlier run already
             # created the same source-linked row with an invalid legacy type.
@@ -148,13 +152,15 @@ def apply_review(pois_doc, candidates_doc, decisions_doc):
             boundary_refs=row['campus_boundary_refs'],source_ref=source_ref(source_id))
     aliases_added = 0
     for source_id, (poi_id, labels, rationale) in ALIASES.items():
-        row = rows[source_id]; poi = by_id[poi_id]
+        row = rows[source_id]
+        poi = by_id[poi_id]
         distance = haversine_m(row['lng'],row['lat'],poi['coordinates']['lng'],poi['coordinates']['lat'])
         if distance > 80:
             raise ValueError(f'Reviewed match moved by {distance:.1f}m: {source_id}')
         for label in labels:
             if label != poi['name'] and label not in poi.setdefault('aliases', []):
-                poi['aliases'].append(label); aliases_added += 1
+                poi['aliases'].append(label)
+                aliases_added += 1
         if not any(ref.get('source')=='OpenStreetMap' and ref.get('id')==source_id for ref in poi.setdefault('source_refs', [])):
             poi['source_refs'].append(source_ref(source_id))
         if poi.get('verification_status') in (None, 'legacy_unverified'):
@@ -167,7 +173,8 @@ def apply_review(pois_doc, candidates_doc, decisions_doc):
         decisions[source_id] = dict(source='OpenStreetMap',source_id=source_id,decision='alias_or_source_enrichment',
             poi_id=poi_id,aliases=labels,evidence=rationale,distance_m=round(distance,1),source_ref=source_ref(source_id))
     for poi_id, (source_id, campus) in CAMPUS_CORRECTIONS.items():
-        row = rows[source_id]; poi = by_id[poi_id]
+        row = rows[source_id]
+        poi = by_id[poi_id]
         if row['campus'] != campus or poi_id not in row['matched_poi_ids']:
             raise ValueError(f'Campus evidence changed: {source_id}')
         poi['campus'] = campus
@@ -182,7 +189,10 @@ def apply_review(pois_doc, candidates_doc, decisions_doc):
             'decision':'included', 'alias_conflict_removed_from_poi_id':poi_id,
             'alias_conflict_removed':alias, 'evidence':rationale}
     for source_id, rationale in PENDING.items():
-        decisions[source_id] = dict(source='OpenStreetMap',source_id=source_id,decision='pending_review',evidence=rationale)
+        decisions[source_id] = dict(
+            source='OpenStreetMap', source_id=source_id,
+            decision='pending_review', evidence=rationale,
+        )
     # Every excluded source gets a traceable reason; no assertion of low quality.
     for row in candidates_doc['excluded']:
         if row['osm_id'] not in decisions:

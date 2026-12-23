@@ -11,10 +11,18 @@ from pathlib import Path
 from typing import Any
 
 import config
-from vision.analysis import (
-    VEHICLE_LABELS, analyze_observations, build_specialized_candidates,
-    project_regions_for_frame,
+from vision.analysis import VEHICLE_LABELS, build_specialized_candidates, project_regions_for_frame
+from vision.image_pipeline import analyze_image
+from vision.media_inference import (
+    VisionConfigurationError,
+    VisionAnalysisCancelled,
+    specialized_frame_counts as _specialized_frame_counts,
+    specialized_predictions as _specialized_predictions,
+    validate_frame_dimensions as _validate_frame_dimensions,
 )
+from vision.video_timeline import decoded_time_seconds
+from vision.video_checkpoint import restore_video_checkpoint
+from vision.video_segment_analysis import VideoSegmentInput, analyze_video_segment
 
 
 VISDRONE_CLASSES = (
@@ -83,25 +91,6 @@ def _video_checkpoint_fingerprint(*, path: Path, width: int, height: int,
         contract["sampling"]["video_decoder_threads"] = video_decoder_threads
     encoded = json.dumps(contract, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
-
-
-class VisionConfigurationError(RuntimeError):
-    """The optional vision runtime or its model is not usable."""
-
-
-class VisionAnalysisCancelled(RuntimeError):
-    """A video analysis was cancelled between sampled frames."""
-
-
-def _validate_frame_dimensions(width: int, height: int, *, max_pixels: int | None = None) -> None:
-    if width <= 0 or height <= 0:
-        raise ValueError("影像分辨率无效")
-    limit = config.VISION_MAX_FRAME_PIXELS if max_pixels is None else min(config.VISION_MAX_FRAME_PIXELS, max_pixels)
-    if width * height > limit:
-        prefix = "试用影像" if max_pixels is not None else "影像"
-        raise ValueError(
-            f"{prefix}分辨率超过 {limit:,} 像素上限，请先裁剪或降低分辨率。"
-        )
 
 
 def _open_video_capture(cv2, path: Path, decoder_threads: int | None = None):
@@ -642,76 +631,6 @@ def _merge_segment_analyses(segments: list[dict], *, accident_threshold: float =
     }
 
 
-def _region_crop(frame, region: dict):
-    height, width = frame.shape[:2]
-    points = region.get("polygon") or []
-    xs = [float(point[0]) for point in points]
-    ys = [float(point[1]) for point in points]
-    x1 = max(0, min(width - 1, int(min(xs) * width)))
-    y1 = max(0, min(height - 1, int(min(ys) * height)))
-    x2 = max(x1 + 1, min(width, int(max(xs) * width + 0.999)))
-    y2 = max(y1 + 1, min(height, int(max(ys) * height + 0.999)))
-    return frame[y1:y2, x1:x2]
-
-
-def _specialized_predictions(frame, time_seconds, regions, accident_model, flood_segmenter,
-                            cancel_check=None, *, flood_frame_is_rgb=False, automatic_flood=False):
-    if accident_model is None and flood_segmenter is None:
-        return [], []
-    observations = []
-    failures = []
-    road_regions = [region for region in regions or []
-                    if isinstance(region, dict) and region.get("kind") in {"vehicle_lane", "road_surface"}]
-    if accident_model is not None and road_regions:
-        vehicle_lanes = [item for item in road_regions if item.get("kind") == "vehicle_lane"]
-        accident_regions = vehicle_lanes or road_regions[:1]
-        for region in accident_regions:
-            try:
-                prediction = accident_model.predict(_region_crop(frame, region))
-                observations.append({
-                    "time_seconds": float(time_seconds),
-                    "traffic_accident_probability": prediction["traffic_accident_probability"],
-                    "accident_model_id": prediction["model_id"],
-                    "region_id": str(region.get("id") or "road"),
-                })
-            except Exception as error:
-                logger.exception("Optional accident model inference failed for ROI %s", region.get("id"))
-                failures.append({"model": "accident", "error_type": type(error).__name__})
-    if flood_segmenter is not None:
-        flood_regions = [region for region in regions or []
-                         if isinstance(region, dict) and region.get("kind") == "road_surface"]
-        try:
-            if automatic_flood:
-                import cv2
-                frame_rgb = frame if flood_frame_is_rgb else cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                predictions = flood_segmenter.predict_automatic(frame_rgb, cancel_check=cancel_check)
-                observations.extend(
-                    {"time_seconds": float(time_seconds), **prediction}
-                    for prediction in predictions.values()
-                )
-            elif hasattr(flood_segmenter, "predict_regions"):
-                import cv2
-                frame_rgb = frame if flood_frame_is_rgb else cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                predictions = flood_segmenter.predict_regions(
-                    frame_rgb, flood_regions, cancel_check=cancel_check,
-                )
-                observations.extend(
-                    {"time_seconds": float(time_seconds), **prediction}
-                    for prediction in predictions.values()
-                )
-            else:
-                for region in flood_regions:
-                    prediction = flood_segmenter.predict(frame, region)
-                    if prediction is not None:
-                        observations.append({"time_seconds": float(time_seconds), **prediction})
-        except Exception as error:
-            if cancel_check and cancel_check():
-                raise VisionAnalysisCancelled("管理员已取消该影像任务") from error
-            logger.exception("Optional flood segmentation inference failed")
-            failures.append({"model": "flood", "error_type": type(error).__name__})
-    return observations, failures
-
-
 def _compact_specialized_observations(observations: list[dict]) -> list[dict]:
     """Keep temporal scores but only one largest flood outline per road/segment."""
     strongest_outline = {}
@@ -734,17 +653,82 @@ def _compact_specialized_observations(observations: list[dict]) -> list[dict]:
     return compacted
 
 
-def _specialized_frame_counts(observations: list[dict]) -> dict[str, int]:
-    frames = {"accident": set(), "flood": set()}
-    for item in observations:
-        when = item.get("time_seconds") if isinstance(item, dict) else None
-        if isinstance(when, bool) or not isinstance(when, (int, float)) or not math.isfinite(when):
-            continue
-        if "traffic_accident_probability" in item:
-            frames["accident"].add(round(float(when), 3))
-        if "flooded_road_area_ratio" in item:
-            frames["flood"].add(round(float(when), 3))
-    return {kind: len(values) for kind, values in frames.items()}
+def _build_media_response(*, analysis: dict, media_kind: str, width: int, height: int,
+                          duration_seconds: float | None, fps: float | None, detector,
+                          requested_accident_model, requested_flood_segmenter,
+                          optional_model_errors: dict[str, str], image_detections,
+                          anchor_gcj: dict | None) -> dict:
+    """Serialize the completed analysis and model provenance for API callers."""
+    model_info = {
+        "id": getattr(detector, "model_id", "injected-detector"),
+        "version": getattr(detector, "model_version", "unspecified"),
+        "confidence_threshold": getattr(detector, "confidence_threshold", None),
+        "tracking": {
+            "algorithm": "bytetrack",
+            "implementation": "FoundationVision/ByteTrack@d1bf019",
+            "camera_motion_compensation": "homography_projected_to_segment_anchor",
+            "low_confidence_tracking": True,
+            "high_confidence_threshold": getattr(detector, "confidence_threshold", 0.369),
+            "low_confidence_threshold": getattr(detector, "tracking_low_confidence_threshold", 0.1),
+        },
+        "classes": list(VISDRONE_CLASSES),
+        "dataset_source": "VisDrone2019-DET (AISKYEYE team, Tianjin University)",
+        "dataset_license": "CC BY-NC-SA 3.0; non-commercial academic research use",
+        "weights_distributed_by_application": False,
+        "accident_model": ({
+            "id": getattr(requested_accident_model, "model_id", "unknown"),
+            "version": getattr(requested_accident_model, "model_version", "unverified"),
+            "classes": ["collapsed_building", "fire", "flooded_areas", "normal", "traffic_incident"],
+            "spatial_precision": "scene_classification_only",
+            "runtime_status": "inference_failed" if "accident" in optional_model_errors else "loaded",
+        } if requested_accident_model is not None else None),
+        "flood_model": ({
+            "id": getattr(requested_flood_segmenter, "model_id", "unknown"),
+            "version": getattr(requested_flood_segmenter, "model_version", "unverified"),
+            "sha256": getattr(requested_flood_segmenter, "model_sha256", None),
+            "preprocessing": getattr(requested_flood_segmenter, "PREPROCESSING", None),
+            "probability_threshold": getattr(
+                requested_flood_segmenter, "probability_threshold",
+                getattr(requested_flood_segmenter, "flood_probability_threshold", None),
+            ),
+            "single_image_trigger_threshold": getattr(
+                requested_flood_segmenter, "single_image_trigger_threshold", None,
+            ),
+            "classes": getattr(requested_flood_segmenter, "classes", ["flooded_road"]),
+            "output_scope": getattr(requested_flood_segmenter, "output_scope", "flooded_road_class"),
+            "roi_kind": "road_surface",
+            "physical_area_or_depth": False,
+            "runtime_status": "inference_failed" if "flood" in optional_model_errors else "loaded",
+        } if requested_flood_segmenter is not None else None),
+    }
+    preview_detections = []
+    if media_kind == "image":
+        preview_detections = [
+            item for item in image_detections
+            if item.get("label", "").strip().lower() in VEHICLE_LABELS | {"bicycle"}
+        ][:MAX_PREVIEW_DETECTIONS]
+    has_anchor = anchor_gcj is not None
+    return {
+        **analysis,
+        "media": {
+            "kind": media_kind, "width": width, "height": height,
+            "duration_seconds": round(duration_seconds, 3) if duration_seconds else None,
+            "source_fps": round(fps, 3) if fps else None,
+        },
+        "model": model_info,
+        "optional_model_errors": [
+            {"model": model, "error_type": error_type}
+            for model, error_type in sorted(optional_model_errors.items())
+        ],
+        "preview_detections": preview_detections,
+        "anchor_gcj": anchor_gcj,
+        "location_precision": "operator_selected_area_only" if has_anchor else "not_provided",
+        "review_guidance": (
+            "图像位置仅代表管理员标注的观察区域，不是检测框的地面坐标；确认管制前须人工选取具体道路段。"
+            if has_anchor else
+            "影像未提供地面坐标；确认候选并转入路况流程后，须由管理员人工选取具体道路段。"
+        ),
+    }
 
 
 def analyze_media(media_path: str | Path, media_kind: str, anchor_gcj: dict | None,
@@ -796,79 +780,18 @@ def analyze_media(media_path: str | Path, media_kind: str, anchor_gcj: dict | No
     image_detections = None
     specialized_observations: list[dict] = []
     if media_kind == "image":
-        try:
-            from PIL import Image
-        except ImportError as error:
-            raise VisionConfigurationError("缺少图片尺寸校验依赖，请安装 requirements-vision.txt") from error
-        try:
-            with Image.open(path) as image:
-                _validate_frame_dimensions(*image.size, max_pixels=max_frame_pixels)
-        except OSError as error:
-            raise ValueError("图片无法读取或分辨率无效") from error
-        frame = cv2.imread(str(path), cv2.IMREAD_COLOR)
-        if frame is None:
-            # OpenCV's Windows file APIs can reject valid non-ASCII paths.
-            # Read through Python's Unicode-aware file handling before decode.
-            import numpy as np
-            try:
-                frame = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
-            except (OSError, ValueError, cv2.error):
-                frame = None
-        if frame is None:
-            raise ValueError("图片无法解码，请上传有效的 JPG、PNG 或 WebP 文件")
-        height, width = frame.shape[:2]
-        _validate_frame_dimensions(width, height, max_pixels=max_frame_pixels)
-        image_detections = (
-            detector.detect_regions(frame, regions) if regions and hasattr(detector, "detect_regions")
-            else detector.detect(frame, tracking=False)
+        image_result = analyze_image(
+            path, cv2=cv2, detector=detector,
+            accident_model=accident_model, flood_segmenter=flood_segmenter,
+            regions=regions, cancel_check=cancel_check,
+            max_frame_pixels=max_frame_pixels, require_flood_success=require_flood_success,
+            inplace_flood_rgb=inplace_flood_rgb, automatic_flood=automatic_flood,
         )
-        analysis = analyze_observations(
-            [image_detections], frame_width=width,
-            frame_height=height, camera_stabilized=True, regions=regions,
-        )
-        if inplace_flood_rgb:
-            # The flood-only child has already completed detection, so the
-            # decoded buffer can be reused instead of copying a large frame.
-            cv2.cvtColor(frame, cv2.COLOR_BGR2RGB, dst=frame)
-        specialized_observations, failures = _specialized_predictions(
-            frame, 0.0, regions, accident_model, flood_segmenter, cancel_check,
-            flood_frame_is_rgb=inplace_flood_rgb, automatic_flood=automatic_flood,
-        )
-        analysis["metrics"]["specialized_model_frames"] = _specialized_frame_counts(specialized_observations)
-        optional_model_errors.update({item["model"]: item["error_type"] for item in failures})
-        if require_flood_success and "flood" in optional_model_errors:
-            raise RuntimeError("积水图片检查未完成；请重试，不能将失败显示为未发现积水。")
-        if automatic_flood and "flood" not in optional_model_errors:
-            analysis["metrics"]["specialized_model_frames"]["flood"] = 1
-        analysis["candidates"].extend(build_specialized_candidates(
-            specialized_observations, sample_interval_s=1.0, single_image=True,
-            accident_threshold=getattr(accident_model, "threshold", 0.85),
-            flood_area_threshold=getattr(flood_segmenter, "min_area_ratio", 0.08),
-            flood_single_image_threshold=getattr(
-                flood_segmenter, "single_image_trigger_threshold", 0.25,
-            ),
-        ))
-        analysis["flood_review"] = [
-            {
-                "region_id": item.get("region_id"),
-                "flooded_road_area_ratio": item.get("flooded_road_area_ratio"),
-                "outline_polygons": item.get("outline_polygons") or [],
-                "area_measurement": item.get("area_measurement"),
-                "model_id": item.get("model_id"),
-                "model_version": item.get("model_version"),
-            }
-            for item in specialized_observations
-            if "flooded_road_area_ratio" in item
-            and float(item["flooded_road_area_ratio"]) > 0
-            and float(item["flooded_road_area_ratio"])
-            < getattr(flood_segmenter, "single_image_trigger_threshold", 0.25)
-        ]
-        analysis["safety"]["accident_recognition_supported"] = (
-            accident_model is not None and "accident" not in optional_model_errors
-        )
-        analysis["safety"]["flood_segmentation_supported"] = (
-            flood_segmenter is not None and "flood" not in optional_model_errors
-        )
+        analysis = image_result.analysis
+        width, height = image_result.width, image_result.height
+        image_detections = image_result.detections
+        specialized_observations = image_result.specialized_observations
+        optional_model_errors.update(image_result.optional_model_errors)
         completed_segments = [{"start_seconds": 0.0, "end_seconds": 0.0, **analysis}]
     elif media_kind == "video":
         capture = _open_video_capture(cv2, path, video_decoder_threads)
@@ -917,67 +840,7 @@ def analyze_media(media_path: str | Path, media_kind: str, anchor_gcj: dict | No
                 "last_interval_seconds": None,
             }
 
-            def decoded_time_seconds(current_frame_index: int) -> float:
-                """Read decoder PTS when it is monotonic; otherwise lock to FPS fallback."""
-                property_id = getattr(cv2, "CAP_PROP_POS_MSEC", None)
-                raw_pts = None
-                if property_id is not None and hasattr(capture, "get"):
-                    try:
-                        value = capture.get(property_id)
-                    except Exception:
-                        value = None
-                    if (isinstance(value, (int, float)) and not isinstance(value, bool)
-                            and math.isfinite(float(value)) and float(value) >= 0):
-                        raw_pts = float(value)
-
-                mode = timeline_state["mode"]
-                if mode == "undetermined":
-                    if raw_pts is None:
-                        timeline_state.update({
-                            "mode": "nominal_fps", "origin_pts_ms": None,
-                            "last_pts_ms": None,
-                        })
-                        timestamp = current_frame_index / fps
-                    elif timeline_state["origin_pts_ms"] is None:
-                        timeline_state["origin_pts_ms"] = raw_pts
-                        timeline_state["last_pts_ms"] = raw_pts
-                        timestamp = 0.0
-                    elif raw_pts > timeline_state["last_pts_ms"]:
-                        timeline_state["mode"] = "decoder_pts"
-                        timestamp = (raw_pts - timeline_state["origin_pts_ms"]) / 1000.0
-                        timeline_state["last_interval_seconds"] = (
-                            raw_pts - timeline_state["last_pts_ms"]
-                        ) / 1000.0
-                        timeline_state["last_pts_ms"] = raw_pts
-                    else:
-                        # Some OpenCV backends expose the property but return 0
-                        # for every frame. Detect that once at startup and use
-                        # the declared frame rate consistently for this video.
-                        timeline_state.update({
-                            "mode": "nominal_fps", "origin_pts_ms": None,
-                            "last_pts_ms": None,
-                        })
-                        timestamp = current_frame_index / fps
-                elif mode == "decoder_pts":
-                    previous_pts = timeline_state.get("last_pts_ms")
-                    if raw_pts is None or previous_pts is None or raw_pts <= previous_pts:
-                        raise ValueError(
-                            "视频呈现时间戳中断或倒退；为避免证据时间错位，已停止分析。"
-                        )
-                    timestamp = (raw_pts - timeline_state["origin_pts_ms"]) / 1000.0
-                    timeline_state["last_interval_seconds"] = (raw_pts - previous_pts) / 1000.0
-                    timeline_state["last_pts_ms"] = raw_pts
-                else:
-                    timestamp = current_frame_index / fps
-
-                previous_time = timeline_state.get("last_time_seconds")
-                if previous_time is not None and timestamp <= previous_time:
-                    raise ValueError("视频时间轴不是严格递增，无法可靠标注证据时间。")
-                if (previous_time is not None
-                        and timeline_state.get("last_interval_seconds") is None):
-                    timeline_state["last_interval_seconds"] = timestamp - previous_time
-                timeline_state["last_time_seconds"] = timestamp
-                return timestamp
+            pts_property_id = getattr(cv2, "CAP_PROP_POS_MSEC", None)
             dense_trigger_threshold = float(getattr(
                 config, "VISION_ACCIDENT_DENSE_TRIGGER_THRESHOLD", 0.5,
             ))
@@ -1032,84 +895,25 @@ def analyze_media(media_path: str | Path, media_kind: str, anchor_gcj: dict | No
                         },
                     })
 
-            saved_checkpoint = resume_state or {}
-            checkpoint_has_work = bool(
-                saved_checkpoint.get("next_frame_index")
-                or saved_checkpoint.get("segments")
+            resume = restore_video_checkpoint(
+                resume_state,
+                checkpoint_fingerprint,
+                initial_timeline_state=timeline_state,
+                has_regions=bool(regions),
+                sample_interval_seconds=sample_interval,
+                temporal_context_seconds=VIDEO_TEMPORAL_CONTEXT_SECONDS,
             )
-            checkpoint_matches = (
-                saved_checkpoint.get("analysis_fingerprint") == checkpoint_fingerprint
-            )
-            if checkpoint_has_work and not checkpoint_matches:
-                # Never combine completed segments produced under different
-                # weights, thresholds, ROIs, or sampling rules.
+            completed_segments = resume.completed_segments
+            accident_dense_until_frame = resume.accident_dense_until_frame
+            accident_dense_until_seconds = resume.accident_dense_until_seconds
+            next_detector_sample_time = resume.next_detector_sample_time
+            next_specialized_sample_time = resume.next_specialized_sample_time
+            timeline_state = resume.timeline_state
+            temporal_context = resume.temporal_context
+            frame_index = resume.frame_index
+            if resume.reset_required:
+                # Never combine segments produced under different analysis rules.
                 report_checkpoint_reset()
-            else:
-                completed_segments = list(saved_checkpoint.get("segments", []))
-                accident_dense_until_frame = int(
-                    saved_checkpoint.get("accident_dense_until_frame", -1)
-                )
-                try:
-                    accident_dense_until_seconds = float(
-                        saved_checkpoint.get("accident_dense_until_seconds", -1.0)
-                    )
-                    next_detector_sample_time = float(
-                        saved_checkpoint.get("next_detector_sample_time", 0.0)
-                    )
-                    next_specialized_sample_time = float(
-                        saved_checkpoint.get("next_specialized_sample_time", 0.0)
-                    )
-                    saved_timeline = saved_checkpoint.get("timeline_state")
-                    if (isinstance(saved_timeline, dict)
-                            and saved_timeline.get("mode") in {
-                                "undetermined", "nominal_fps", "decoder_pts",
-                            }):
-                        timeline_state = {
-                            **timeline_state, **saved_timeline,
-                        }
-                except (TypeError, ValueError, OverflowError):
-                    accident_dense_until_seconds = -1.0
-                    next_detector_sample_time = 0.0
-                    next_specialized_sample_time = 0.0
-                    timeline_state = {
-                        "mode": "undetermined", "origin_pts_ms": None,
-                        "last_pts_ms": None, "last_time_seconds": None,
-                        "last_interval_seconds": None,
-                    }
-                saved_context = saved_checkpoint.get("temporal_context")
-                if isinstance(saved_context, dict):
-                    context_frames = saved_context.get("frames")
-                    context_transforms = saved_context.get("transforms")
-                    context_indices = saved_context.get("frame_indices")
-                    context_times = saved_context.get("frame_times_s")
-                    context_region_transforms = saved_context.get("region_transforms")
-                    if (isinstance(context_frames, list)
-                            and isinstance(context_transforms, list)
-                            and isinstance(context_indices, list)
-                            and isinstance(context_times, list)
-                            and isinstance(context_region_transforms, list)
-                            and len(context_frames) == len(context_transforms)
-                            and len(context_frames) == len(context_indices)
-                            and len(context_frames) == len(context_times)
-                            and all(isinstance(value, (int, float)) and not isinstance(value, bool)
-                                    and math.isfinite(float(value)) for value in context_times)
-                            and all(float(right) > float(left)
-                                    for left, right in zip(context_times, context_times[1:]))
-                            and (not regions or len(context_frames) == len(context_region_transforms))
-                            and len(context_indices) <= math.ceil(
-                                VIDEO_TEMPORAL_CONTEXT_SECONDS / sample_interval,
-                            ) + 1):
-                        temporal_context = {
-                            "frames": context_frames,
-                            "transforms": context_transforms,
-                            "region_transforms": context_region_transforms,
-                            "frame_indices": context_indices,
-                            "frame_times_s": [float(value) for value in context_times],
-                        }
-            frame_index = (
-                int(saved_checkpoint.get("next_frame_index", 0))
-                if checkpoint_matches else 0
-            )
             if frame_index:
                 seeked = (
                     hasattr(capture, "set")
@@ -1167,139 +971,32 @@ def analyze_media(media_path: str | Path, media_kind: str, anchor_gcj: dict | No
                 nonlocal last_live_progress_at, temporal_context
                 if not frames:
                     return
-                segment_start = frame_times_s[0]
-                segment_end = frame_times_s[-1]
-                result = analyze_observations(
-                    frames, frame_width=width, frame_height=height,
-                    sample_interval_s=sample_interval,
+                segment_result = analyze_video_segment(VideoSegmentInput(
+                    frames=frames,
+                    transforms=transforms,
+                    region_transforms=region_transforms,
+                    frame_indices=frame_indices,
                     frame_times_s=frame_times_s,
+                    temporal_context=temporal_context,
+                    frame_width=width,
+                    frame_height=height,
+                    sample_interval_seconds=sample_interval,
                     camera_stabilized=camera_stabilized,
-                    frame_transforms=transforms,
-                    region_transforms=region_transforms if regions else None,
                     regions=regions,
                     tracking_high_threshold=getattr(detector, "confidence_threshold", 0.369),
-                    tracking_low_threshold=getattr(detector, "tracking_low_confidence_threshold", 0.1),
-                    include_preview_frames=True,
-                )
-                context_frames = temporal_context["frames"]
-                temporal_frames = context_frames + frames
-                temporal_frame_indices = temporal_context["frame_indices"] + frame_indices
-                temporal_frame_times_s = temporal_context["frame_times_s"] + frame_times_s
-                if context_frames:
-                    temporal_transforms = (
-                        temporal_context["transforms"] + [None] + transforms[1:]
-                    )
-                    temporal_region_transforms = (
-                        temporal_context["region_transforms"] + region_transforms
-                    ) if regions else None
-                else:
-                    temporal_transforms = transforms
-                    temporal_region_transforms = region_transforms if regions else None
-                if context_frames:
-                    context_window_start_seconds = temporal_frame_times_s[0]
-                    for candidate in result["candidates"]:
-                        if candidate.get("kind") in {"possible_congestion", "possible_crowding"}:
-                            candidate["_candidate_window_start_seconds"] = round(segment_start, 3)
-                            candidate["_candidate_window_end_seconds"] = round(segment_end, 3)
-                    temporal_result = analyze_observations(
-                        temporal_frames, frame_width=width, frame_height=height,
-                        sample_interval_s=sample_interval,
-                        frame_times_s=temporal_frame_times_s,
-                        camera_stabilized=camera_stabilized,
-                        frame_transforms=temporal_transforms,
-                        region_transforms=temporal_region_transforms,
-                        regions=regions,
-                        tracking_high_threshold=getattr(detector, "confidence_threshold", 0.369),
-                        tracking_low_threshold=getattr(detector, "tracking_low_confidence_threshold", 0.1),
-                        include_preview_frames=True,
-                    )
-                    temporal_kinds = {"possible_congestion", "possible_crowding"}
-                    for candidate in temporal_result["candidates"]:
-                        if candidate.get("kind") in temporal_kinds:
-                            candidate["_candidate_window_start_seconds"] = round(
-                                context_window_start_seconds, 3,
-                            )
-                            candidate["_candidate_window_end_seconds"] = round(segment_end, 3)
-                    selected_temporal_candidates = {}
-                    for candidate in result["candidates"] + temporal_result["candidates"]:
-                        if candidate.get("kind") not in temporal_kinds:
-                            continue
-                        evidence = candidate.get("evidence", {})
-                        summary = evidence.get("summary", {}) if isinstance(evidence, dict) else {}
-                        region_id = summary.get("region_id") if isinstance(summary, dict) else None
-                        key = (candidate.get("kind"), str(region_id) if region_id is not None else None)
-                        current = selected_temporal_candidates.get(key)
-                        current_summary = (
-                            current.get("evidence", {}).get("summary", {})
-                            if current and isinstance(current.get("evidence"), dict) else {}
-                        )
-                        duration_key = ("low_motion_duration_seconds"
-                                        if candidate.get("kind") == "possible_congestion"
-                                        else "region_observed_duration_seconds")
-                        current_duration = current_summary.get(duration_key, 0)
-                        candidate_duration = summary.get(duration_key, 0)
-                        if (current is None or candidate_duration > current_duration
-                                or (candidate_duration == current_duration
-                                    and candidate.get("confidence", 0) > current.get("confidence", 0))):
-                            selected_temporal_candidates[key] = candidate
-                    result["candidates"] = [
-                        candidate for candidate in result["candidates"]
-                        if candidate.get("kind") not in temporal_kinds
-                    ] + list(selected_temporal_candidates.values())
-                    preview_source = temporal_result
-                    preview_source_times_s = temporal_frame_times_s
-                else:
-                    preview_source = result
-                    preview_source_times_s = frame_times_s
-                last_preview_bucket = max((
-                    math.floor(
-                        float(item["time_seconds"]) / preview_interval_seconds + 1e-9
-                    )
-                    for saved_segment in completed_segments
-                    for item in saved_segment.get("preview_frames", [])
-                    if isinstance(item, dict)
-                    and isinstance(item.get("time_seconds"), (int, float))
-                    and not isinstance(item.get("time_seconds"), bool)
-                    and math.isfinite(float(item["time_seconds"]))
-                ), default=-1)
-                bounded_previews = []
-                for item in preview_source.get("preview_frames", []):
-                    local_index = item.get("frame_index") if isinstance(item, dict) else None
-                    if (isinstance(local_index, bool) or not isinstance(local_index, int)
-                            or not 0 <= local_index < len(preview_source_times_s)):
-                        continue
-                    when = preview_source_times_s[local_index]
-                    bucket = math.floor(when / preview_interval_seconds + 1e-9)
-                    if bucket <= last_preview_bucket or bucket >= MAX_VIDEO_PREVIEW_FRAMES:
-                        continue
-                    detections = item.get("detections")
-                    if not isinstance(detections, list):
-                        continue
-                    bounded_previews.append({
-                        "time_seconds": round(when, 3),
-                        "detections": detections[:80],
-                    })
-                    last_preview_bucket = bucket
-                result["preview_frames"] = bounded_previews
-                candidate_window_start_seconds = (
-                    temporal_frame_times_s[0] if temporal_frame_times_s else segment_start
-                )
-                context_limit = max(
-                    2, math.ceil(VIDEO_TEMPORAL_CONTEXT_SECONDS / sample_interval) + 1,
-                )
-                all_temporal_transforms = temporal_transforms
-                keep_from = max(0, len(temporal_frames) - context_limit)
-                temporal_context = {
-                    "frames": temporal_frames[keep_from:],
-                    "transforms": ([None] + all_temporal_transforms[keep_from + 1:]
-                                   if keep_from < len(temporal_frames) else []),
-                    "region_transforms": (
-                        temporal_region_transforms[keep_from:]
-                        if regions and temporal_region_transforms is not None else []
+                    tracking_low_threshold=getattr(
+                        detector, "tracking_low_confidence_threshold", 0.1,
                     ),
-                    "frame_indices": temporal_frame_indices[keep_from:],
-                    "frame_times_s": temporal_frame_times_s[keep_from:],
-                }
+                    completed_segments=completed_segments,
+                    preview_interval_seconds=preview_interval_seconds,
+                    maximum_preview_frames=MAX_VIDEO_PREVIEW_FRAMES,
+                    temporal_context_seconds=VIDEO_TEMPORAL_CONTEXT_SECONDS,
+                ))
+                result = segment_result.analysis
+                segment_start = segment_result.start_seconds
+                segment_end = segment_result.end_seconds
+                candidate_window_start_seconds = segment_result.candidate_window_start_seconds
+                temporal_context = segment_result.temporal_context
                 result["safety"]["accident_recognition_supported"] = accident_model is not None
                 result["safety"]["flood_segmentation_supported"] = flood_segmenter is not None
                 result["metrics"]["specialized_frames_analyzed"] = len({
@@ -1400,7 +1097,7 @@ def analyze_media(media_path: str | Path, media_kind: str, anchor_gcj: dict | No
                                 "未分析的尾部不会作为完整结果发布，请检查视频后重新上传。"
                             )
                         break
-                    decoded_time = decoded_time_seconds(frame_index)
+                    decoded_time = decoded_time_seconds(capture, frame_index, fps, timeline_state, pts_property_id)
                     if max_video_seconds is not None and decoded_time > max_video_seconds:
                         raise ValueError(f"试用视频时长超过 {max_video_seconds:g} 秒，请先裁剪。")
                     detector_sample = decoded_time + 1e-9 >= next_detector_sample_time
@@ -1607,73 +1304,17 @@ def analyze_media(media_path: str | Path, media_kind: str, anchor_gcj: dict | No
 
     if time.monotonic() - started > config.VISION_MAX_ANALYSIS_SECONDS:
         raise TimeoutError("影像分析超过配置时限")
-    model_info = {
-        "id": getattr(detector, "model_id", "injected-detector"),
-        "version": getattr(detector, "model_version", "unspecified"),
-        "confidence_threshold": getattr(detector, "confidence_threshold", None),
-        "tracking": {
-            "algorithm": "bytetrack",
-            "implementation": "FoundationVision/ByteTrack@d1bf019",
-            "camera_motion_compensation": "homography_projected_to_segment_anchor",
-            "low_confidence_tracking": True,
-            "high_confidence_threshold": getattr(detector, "confidence_threshold", 0.369),
-            "low_confidence_threshold": getattr(detector, "tracking_low_confidence_threshold", 0.1),
-        },
-        "classes": list(VISDRONE_CLASSES),
-        "dataset_source": "VisDrone2019-DET (AISKYEYE team, Tianjin University)",
-        "dataset_license": "CC BY-NC-SA 3.0; non-commercial academic research use",
-        "weights_distributed_by_application": False,
-        "accident_model": ({
-            "id": getattr(requested_accident_model, "model_id", "unknown"),
-            "version": getattr(requested_accident_model, "model_version", "unverified"),
-            "classes": ["collapsed_building", "fire", "flooded_areas", "normal", "traffic_incident"],
-            "spatial_precision": "scene_classification_only",
-            "runtime_status": "inference_failed" if "accident" in optional_model_errors else "loaded",
-        } if requested_accident_model is not None else None),
-        "flood_model": ({
-            "id": getattr(requested_flood_segmenter, "model_id", "unknown"),
-            "version": getattr(requested_flood_segmenter, "model_version", "unverified"),
-            "sha256": getattr(requested_flood_segmenter, "model_sha256", None),
-            "preprocessing": getattr(requested_flood_segmenter, "PREPROCESSING", None),
-            "probability_threshold": getattr(
-                requested_flood_segmenter, "probability_threshold",
-                getattr(requested_flood_segmenter, "flood_probability_threshold", None),
-            ),
-            "single_image_trigger_threshold": getattr(
-                requested_flood_segmenter, "single_image_trigger_threshold", None,
-            ),
-            "classes": getattr(requested_flood_segmenter, "classes", ["flooded_road"]),
-            "output_scope": getattr(requested_flood_segmenter, "output_scope", "flooded_road_class"),
-            "roi_kind": "road_surface",
-            "physical_area_or_depth": False,
-            "runtime_status": "inference_failed" if "flood" in optional_model_errors else "loaded",
-        } if requested_flood_segmenter is not None else None),
-    }
-    preview_detections = []
-    if media_kind == "image":
-        preview_detections = [
-            item for item in image_detections
-            if item.get("label", "").strip().lower() in VEHICLE_LABELS | {"bicycle"}
-        ][:MAX_PREVIEW_DETECTIONS]
-    has_anchor = anchor_gcj is not None
-    return {
-        **analysis,
-        "media": {
-            "kind": media_kind, "width": width, "height": height,
-            "duration_seconds": round(duration_seconds, 3) if duration_seconds else None,
-            "source_fps": round(fps, 3) if fps else None,
-        },
-        "model": model_info,
-        "optional_model_errors": [
-            {"model": model, "error_type": error_type}
-            for model, error_type in sorted(optional_model_errors.items())
-        ],
-        "preview_detections": preview_detections,
-        "anchor_gcj": anchor_gcj,
-        "location_precision": "operator_selected_area_only" if has_anchor else "not_provided",
-        "review_guidance": (
-            "图像位置仅代表管理员标注的观察区域，不是检测框的地面坐标；确认管制前须人工选取具体道路段。"
-            if has_anchor else
-            "影像未提供地面坐标；确认候选并转入路况流程后，须由管理员人工选取具体道路段。"
-        ),
-    }
+    return _build_media_response(
+        analysis=analysis,
+        media_kind=media_kind,
+        width=width,
+        height=height,
+        duration_seconds=duration_seconds,
+        fps=fps,
+        detector=detector,
+        requested_accident_model=requested_accident_model,
+        requested_flood_segmenter=requested_flood_segmenter,
+        optional_model_errors=optional_model_errors,
+        image_detections=image_detections,
+        anchor_gcj=anchor_gcj,
+    )

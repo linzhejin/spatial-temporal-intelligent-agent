@@ -104,7 +104,7 @@ def filter_pois(dry_run=False):
             p["campus"] = _nearest_campus(lng, lat, hit)
             kept.append(p)
 
-    print(f"\n== POI 过滤 ==")
+    print("\n== POI 过滤 ==")
     print(f"保留 {len(kept)} / 删除 {len(dropped)}")
     for name, lng, lat, reason in sorted(dropped, key=lambda x: x[3]):
         print(f"  [{reason}] {name} ({lng:.4f}, {lat:.4f})")
@@ -140,7 +140,7 @@ def clip_network(dry_run=False):
             1 for _, d in G.nodes(data=True)
             if clip_poly.covers(Point(float(d["x"]), float(d["y"])))
         )
-        print(f"\n== 路网裁剪（dry-run）==")
+        print("\n== 路网裁剪（dry-run）==")
         print(f"节点 {n0} → 缓冲多边形内 {inside}（将删 {n0 - inside}）")
         return
 
@@ -167,7 +167,7 @@ def clip_network(dry_run=False):
     # （_OUTSIDE_ROAD_PENALTY=10.0）来避免导航走校外道路，同时保持连通性。
 
     n1, e1 = G_clip.number_of_nodes(), G_clip.number_of_edges()
-    print(f"\n== 路网裁剪 ==")
+    print("\n== 路网裁剪 ==")
     print(f"节点 {n0} → {n1}（删 {n0 - n1}），边 {e0} → {e1}（删 {e0 - e1}）")
     print(f"主连通分量占比: {main_ratio*100:.1f}%")
 
@@ -217,7 +217,7 @@ def rebuild_annotations():
             restored += 1
     new["slope_source"] = old.get("slope_source", "")
     json.dump(new, open(ANN_PATH, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-    print(f"\n== 标注重建 ==")
+    print("\n== 标注重建 ==")
     print(f"新标注 {len(new['edges'])} 条边，恢复 DEM 实测坡度 {restored} 条")
 
 

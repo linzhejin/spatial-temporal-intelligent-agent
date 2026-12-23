@@ -17,15 +17,6 @@ import time
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
-
-from vision.aider_training import choose_accident_threshold, validate_aider_training_manifest
-from vision.specialized import AIDER_CLASSES, _image_tensor
-from vision.specialized_evaluation import (
-    cluster_bootstrap_interval,
-    summarize_binary_classification,
-    summarize_classification,
-)
 
 
 def _sha256(path: Path) -> str:
@@ -36,7 +27,15 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _metric_rows(labels, predictions, incident_scores, *, threshold: float) -> dict:
+def _metric_rows(
+    labels,
+    predictions,
+    incident_scores,
+    *,
+    threshold: float,
+    summarize_binary_classification,
+    summarize_classification,
+) -> dict:
     actual_binary = [label == "traffic_incident" for label in labels]
     predicted_binary = [float(score) >= threshold for score in incident_scores]
     return {
@@ -48,15 +47,7 @@ def _metric_rows(labels, predictions, incident_scores, *, threshold: float) -> d
 
 
 def main() -> int:
-    import numpy as np
-    import cv2
-    import onnx
-    import onnxruntime
-    import torch
-    import torchvision
-    from torch.utils.data import DataLoader, Dataset
-    from torchvision.models import MobileNet_V3_Small_Weights, mobilenet_v3_small
-
+    sys.path.insert(0, str(ROOT))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset-root", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, required=True)
@@ -86,6 +77,23 @@ def main() -> int:
         pass
     else:
         parser.error("output-dir must be outside the source repository")
+
+    from vision.aider_training import choose_accident_threshold, validate_aider_training_manifest
+    from vision.specialized import AIDER_CLASSES, _image_tensor
+    from vision.specialized_evaluation import (
+        cluster_bootstrap_interval,
+        summarize_binary_classification,
+        summarize_classification,
+    )
+
+    import numpy as np
+    import cv2
+    import onnx
+    import onnxruntime
+    import torch
+    import torchvision
+    from torch.utils.data import DataLoader, Dataset
+    from torchvision.models import MobileNet_V3_Small_Weights, mobilenet_v3_small
 
     try:
         manifest_bytes = args.manifest.read_bytes()
@@ -242,18 +250,28 @@ def main() -> int:
     evaluated_threshold = (selected_threshold if selected_threshold is not None else
                            (threshold.get("validation_metrics") or {}).get("threshold"))
     if evaluated_threshold is not None:
-        test_metrics = _metric_rows(test_actual, test_predicted, test_scores,
-                                    threshold=evaluated_threshold)
+        test_metrics = _metric_rows(
+            test_actual,
+            test_predicted,
+            test_scores,
+            threshold=evaluated_threshold,
+            summarize_binary_classification=summarize_binary_classification,
+            summarize_classification=summarize_classification,
+        )
         test_decisions = [float(value) >= evaluated_threshold for value in test_scores]
         test_truth = [label == "traffic_incident" for label in test_actual]
         clustered = {}
         for row, actual, predicted in zip(test_data.rows, test_truth, test_decisions):
             key = row["group_id"]
             value = clustered.setdefault(key, [0, 0, 0, 0])
-            if actual and predicted: value[0] += 1
-            elif not actual and predicted: value[1] += 1
-            elif actual and not predicted: value[2] += 1
-            else: value[3] += 1
+            if actual and predicted:
+                value[0] += 1
+            elif not actual and predicted:
+                value[1] += 1
+            elif actual and not predicted:
+                value[2] += 1
+            else:
+                value[3] += 1
         precision_interval = cluster_bootstrap_interval(
             clustered, lambda groups: sum(group[0] for group in groups)
             / max(1, sum(group[0] + group[1] for group in groups)),

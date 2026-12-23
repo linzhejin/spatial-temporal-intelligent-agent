@@ -100,7 +100,7 @@ def check_1_weight_source_scenarios():
 def check_2_explanation_weight_source_label():
     """验收标准 §2: explain/解释文本标注偏好来源"""
     try:
-        from agents.explainer import _build_template_explanation, generate_explanation
+        from agents.explainer import generate_explanation
     except Exception as e:
         check("§2-0 explainer 可导入", False, str(e))
         return

@@ -19,7 +19,6 @@ Usage:
 import argparse
 import json
 import math
-import os
 import sys
 import time
 import urllib.request
@@ -432,7 +431,7 @@ def print_report(report: dict):
     icon1 = "PASS" if ac1["pass"] else "FAIL"
     print(f"  | AC1 - Hot start P50 <= 15s             [{icon1}]        |")
     print(f"  |       Actual P50: {format_seconds(ac1['actual_p50_s']):>8s}  /  Threshold: {format_seconds(ac1['threshold_s'])}            |")
-    print(f"  |                                                       |")
+    print("  |                                                       |")
 
     ac2 = ac["ac2_cold_start_p50_30s"]
     icon2 = "PASS" if ac2["pass"] else "FAIL"
@@ -449,7 +448,7 @@ def print_report(report: dict):
             note = note[:52] + "..."
         print(f"  |       {note:55s} |")
     print(f"  |       Actual P50: {format_seconds(ac2['actual_p50_s']):>8s}  /  Threshold: {format_seconds(ac2['threshold_s'])}            |")
-    print(f"  |                                                       |")
+    print("  |                                                       |")
 
     ac3 = ac["ac3_no_crashes_or_timeouts"]
     icon3 = "PASS" if ac3["pass"] else "FAIL"

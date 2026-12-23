@@ -1,6 +1,14 @@
 from types import SimpleNamespace
 
 import agents.tools as tools
+import agents.tool_schemas as schemas
+
+
+def test_schema_registry_is_reexported_through_the_existing_tools_module():
+    assert tools.TOOL_SCHEMAS is schemas.TOOL_SCHEMAS
+    assert tools.TOOL_NAMES is schemas.TOOL_NAMES
+    assert tools._ENDPOINT_SCHEMA is schemas._ENDPOINT_SCHEMA
+    assert tools._PREFERENCE_SCHEMA is schemas._PREFERENCE_SCHEMA
 
 
 def test_route_tools_expose_the_same_hard_budget_and_access_contract():

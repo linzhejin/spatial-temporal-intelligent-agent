@@ -175,7 +175,7 @@ def test_via_tool_routes_through_all_points_in_order(monkeypatch):
     monkeypatch.setattr(tools, "compute_route", fake_compute_route)
     monkeypatch.setattr(tools, "_route_payload", fake_payload)
     monkeypatch.setattr(tools, "current_data_version", lambda graph: "data-test")
-    monkeypatch.setattr(tools, "current_road_condition_version", lambda: "roads-test")
+    monkeypatch.setattr(tools, "current_road_condition_version", lambda *_args: "roads-test")
     # This ordering-only test mocks the graph as an object. The verifier has
     # dedicated tests against exact edges and a real MultiDiGraph.
     monkeypatch.setattr(tools, "_audit_tool_route", lambda *_args: None)

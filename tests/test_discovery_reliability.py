@@ -6,7 +6,7 @@ import pytest
 
 from agents import discovery, tools
 from agents.dialogue import Dialogue, tool_schemas
-from agents.dialogue_loop import _bounded_empty_reply, _failure, _has_verified_empty_search
+from agents.dialogue_loop import _bounded_empty_reply, _failure
 from scripts.tag_subcategory import tag_poi
 from spatial import amap_poi
 from spatial.poi_taxonomy import ACTIVITY_SUBCATEGORIES, matches_activities, resolve_activity_query

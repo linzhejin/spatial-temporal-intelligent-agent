@@ -1,7 +1,6 @@
 """Safety checks for the flood-only release configuration and evidence gate."""
 import hashlib
 import json
-from pathlib import Path
 
 import pytest
 from dotenv import dotenv_values

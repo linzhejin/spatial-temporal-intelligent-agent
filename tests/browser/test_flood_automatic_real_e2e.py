@@ -12,6 +12,7 @@ import pytest
 from werkzeug.serving import make_server
 
 from storage import database, vision_repository
+from tests.real_resources import model_resource, validation_resource
 
 try:
     from playwright.sync_api import expect, sync_playwright
@@ -31,12 +32,12 @@ def test_public_image_generates_reviewable_candidates_without_drawing(monkeypatc
     from vision import worker
     from vision.specialized import DoodleverseFloodSegmenter
 
-    root = Path(r"D:\LuoJiaValidation")
+    root = validation_resource()
     image = (root / "model_comparison_20261109/flood/road_inundation_delta_ian_2024/"
              "samples_v1_2/test/HURRICANE-IAN_000491_image.png")
     model_path = root / "doodleverse_floodnet_v7_fp32.onnx"
     runtime = Path(os.environ["VISION_FLOOD_TEST_RUNTIME"])
-    traffic_path = Path(r"D:\LuoJiaModels\visdrone-rtdetrv4-s.onnx")
+    traffic_path = model_resource("visdrone-rtdetrv4-s.onnx")
     assert all(path.is_file() for path in (image, model_path, runtime, traffic_path))
     upload_dir = tmp_path / "uploads"
     upload_dir.mkdir()

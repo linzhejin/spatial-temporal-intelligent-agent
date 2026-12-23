@@ -121,7 +121,6 @@ def test_fit_pixel_to_gcj_robust_to_wild_outliers():
     east = np.linspace(0.0, 80.0, 5)
     north = np.linspace(-20.0, 20.0, 4)
     local = np.array([(e, n) for n in north for e in east])
-    rng = np.random.default_rng(0)
     noisy_local = local.copy()
     for i, idx in enumerate([2, 7, 13, 18]):
         sign = 1.0 if i % 2 == 0 else -1.0

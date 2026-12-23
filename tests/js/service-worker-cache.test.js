@@ -17,8 +17,26 @@ test('deployed app bundle uses a fresh and consistent service-worker cache key',
   const workerVoice = source.match(/'([^']*\/js\/voice-output\.js\?v=([^']+))'/);
   const htmlNavigation = indexSource.match(/<script\s+src="([^\"]*\/js\/navigation\.js\?v=([^\"]+))"/);
   const workerNavigation = source.match(/'([^']*\/js\/navigation\.js\?v=([^']+))'/);
+  const htmlVoiceHold = indexSource.match(/<script\s+src="([^\"]*\/js\/voice-hold\.js\?v=([^\"]+))"/);
+  const workerVoiceHold = source.match(/'([^']*\/js\/voice-hold\.js\?v=([^']+))'/);
+  const htmlInstallPrompt = indexSource.match(/<script\s+src="([^\"]*\/js\/install-prompt\.js\?v=([^\"]+))"/);
+  const workerInstallPrompt = source.match(/'([^']*\/js\/install-prompt\.js\?v=([^']+))'/);
+  const htmlRoadConditionFlow = indexSource.match(/<script\s+src="([^\"]*\/js\/road-condition-flow\.js\?v=([^\"]+))"/);
+  const workerRoadConditionFlow = source.match(/'([^']*\/js\/road-condition-flow\.js\?v=([^']+))'/);
+  const htmlCandidateCards = indexSource.match(/<script\s+src="([^\"]*\/js\/candidate-cards\.js\?v=([^\"]+))"/);
+  const workerCandidateCards = source.match(/'([^']*\/js\/candidate-cards\.js\?v=([^']+))'/);
+  const htmlShortcutHighlight = indexSource.match(/<script\s+src="([^\"]*\/js\/shortcut-highlight\.js\?v=([^\"]+))"/);
+  const workerShortcutHighlight = source.match(/'([^']*\/js\/shortcut-highlight\.js\?v=([^']+))'/);
+  const htmlLegacyCandidatePicker = indexSource.match(/<script\s+src="([^\"]*\/js\/legacy-candidate-picker\.js\?v=([^\"]+))"/);
+  const workerLegacyCandidatePicker = source.match(/'([^']*\/js\/legacy-candidate-picker\.js\?v=([^']+))'/);
+  const htmlWelcome = indexSource.match(/<script\s+src="([^\"]*\/js\/welcome-cold-start\.js\?v=([^\"]+))"/);
+  const workerWelcome = source.match(/'([^']*\/js\/welcome-cold-start\.js\?v=([^']+))'/);
   const cacheVersion = source.match(/var CACHE_NAME = 'whu-walker-v(\d+)'/);
   const managerScript = managerSource.match(/<script\s+src="([^"]*\/js\/manager\.js\?v=([^"]+))"/);
+  const managerTelemetry = managerSource.match(/<script\s+src="([^\"]*\/js\/dji-telemetry\.js\?v=([^\"]+))"/);
+  const managerDjiPreview = managerSource.match(/<script\s+src="([^\"]*\/js\/manager-dji-preview\.js\?v=([^\"]+))"/);
+  const managerClues = managerSource.match(/<script\s+src="([^\"]*\/js\/manager-clues\.js\?v=([^\"]+))"/);
+  const managerVisionUpload = managerSource.match(/<script\s+src="([^\"]*\/js\/manager-vision-upload\.js\?v=([^\"]+))"/);
   const managerStylesheet = managerSource.match(/<link\s+rel="stylesheet"\s+href="([^"]*\/css\/manager\.css\?v=([^"]+))"/);
 
   assert.ok(htmlAsset, 'index.html must version app.js');
@@ -29,10 +47,38 @@ test('deployed app bundle uses a fresh and consistent service-worker cache key',
   assert.ok(workerVoice, 'the service worker must precache versioned voice-output.js');
   assert.ok(htmlNavigation, 'index.html must version navigation.js');
   assert.ok(workerNavigation, 'the service worker must precache versioned navigation.js');
+  assert.ok(htmlVoiceHold, 'index.html must version voice-hold.js');
+  assert.ok(workerVoiceHold, 'the service worker must precache versioned voice-hold.js');
+  assert.ok(htmlInstallPrompt, 'index.html must version install-prompt.js');
+  assert.ok(workerInstallPrompt, 'the service worker must precache versioned install-prompt.js');
+  assert.ok(htmlRoadConditionFlow, 'index.html must version road-condition-flow.js');
+  assert.ok(workerRoadConditionFlow, 'the service worker must precache versioned road-condition-flow.js');
+  assert.ok(htmlCandidateCards, 'index.html must version candidate-cards.js');
+  assert.ok(workerCandidateCards, 'the service worker must precache versioned candidate-cards.js');
+  assert.ok(htmlShortcutHighlight, 'index.html must version shortcut-highlight.js');
+  assert.ok(workerShortcutHighlight, 'the service worker must precache versioned shortcut-highlight.js');
+  assert.ok(htmlLegacyCandidatePicker, 'index.html must version legacy-candidate-picker.js');
+  assert.ok(workerLegacyCandidatePicker, 'the service worker must precache versioned legacy-candidate-picker.js');
+  assert.ok(htmlWelcome, 'index.html must version welcome-cold-start.js');
+  assert.ok(workerWelcome, 'the service worker must precache versioned welcome-cold-start.js');
   assert.ok(cacheVersion, 'the service worker must declare its cache version');
   assert.ok(managerScript, 'manager.html must version manager.js');
   assert.ok(managerStylesheet, 'manager.html must version manager.css');
-  assert.equal(managerScript[2], '20261221-onsite-structured-draft-v1');
+  assert.ok(managerTelemetry, 'manager.html must version dji-telemetry.js');
+  assert.ok(managerDjiPreview, 'manager.html must version manager-dji-preview.js');
+  assert.ok(managerClues, 'manager.html must version manager-clues.js');
+  assert.ok(managerVisionUpload, 'manager.html must version manager-vision-upload.js');
+  assert.ok(managerSource.indexOf(managerTelemetry[0]) < managerSource.indexOf(managerDjiPreview[0]));
+  assert.ok(managerSource.indexOf(managerDjiPreview[0]) < managerSource.indexOf(managerScript[0]));
+  assert.ok(managerSource.indexOf(managerTelemetry[0]) < managerSource.indexOf(managerClues[0]));
+  assert.ok(managerSource.indexOf(managerTelemetry[0]) < managerSource.indexOf(managerVisionUpload[0]));
+  assert.ok(managerSource.indexOf(managerClues[0]) < managerSource.indexOf(managerScript[0]));
+  assert.ok(managerSource.indexOf(managerVisionUpload[0]) < managerSource.indexOf(managerScript[0]));
+  assert.equal(managerScript[2], '20261221-manager-modules-v4');
+  assert.equal(managerTelemetry[2], '20261221-dji-telemetry-v1');
+  assert.equal(managerDjiPreview[2], '20261221-manager-dji-preview-v1');
+  assert.equal(managerClues[2], '20261221-manager-clues-v1');
+  assert.equal(managerVisionUpload[2], '20261221-manager-vision-upload-v1');
   assert.equal(managerStylesheet[2], '20261220-notice-local-ocr-v1');
   assert.equal(htmlAsset[1], workerAsset[1]);
   assert.equal(htmlStylesheet[1], workerStylesheet[1]);
@@ -43,13 +89,27 @@ test('deployed app bundle uses a fresh and consistent service-worker cache key',
   assert.notEqual(htmlAsset[2], '20261104-repeat-dining-v9');
   assert.notEqual(htmlAsset[2], '20261106-model-session-v1');
   assert.notEqual(htmlStylesheet[2], '20261104-legend-v4');
-  assert.equal(htmlAsset[2], '20261221-amap-route-provenance-v2');
+  assert.equal(htmlAsset[2], '20261221-app-modules-v1');
   assert.equal(htmlStylesheet[2], '20261220-live-traffic-monitor-v1');
   assert.equal(htmlVoice[1], workerVoice[1]);
   assert.equal(htmlVoice[2], '20261205-priority-voice-v1');
   assert.equal(htmlNavigation[1], workerNavigation[1]);
   assert.equal(htmlNavigation[2], '20261220-live-traffic-monitor-v1');
-  assert.equal(cacheVersion[1], '158');
+  assert.equal(htmlVoiceHold[1], workerVoiceHold[1]);
+  assert.equal(htmlVoiceHold[2], '20261221-quality-module-v1');
+  assert.equal(htmlInstallPrompt[1], workerInstallPrompt[1]);
+  assert.equal(htmlInstallPrompt[2], '20261221-quality-module-v1');
+  assert.equal(htmlRoadConditionFlow[1], workerRoadConditionFlow[1]);
+  assert.equal(htmlRoadConditionFlow[2], '20261221-road-condition-v1');
+  assert.equal(htmlCandidateCards[1], workerCandidateCards[1]);
+  assert.equal(htmlCandidateCards[2], '20261221-candidate-cards-v1');
+  assert.equal(htmlShortcutHighlight[1], workerShortcutHighlight[1]);
+  assert.equal(htmlShortcutHighlight[2], '20261221-shortcut-highlight-v1');
+  assert.equal(htmlLegacyCandidatePicker[1], workerLegacyCandidatePicker[1]);
+  assert.equal(htmlLegacyCandidatePicker[2], '20261221-legacy-candidate-picker-v1');
+  assert.equal(htmlWelcome[1], workerWelcome[1]);
+  assert.equal(htmlWelcome[2], '20261221-welcome-cold-start-v1');
+  assert.equal(cacheVersion[1], '163');
   assert.ok(Number(cacheVersion[1]) > 149);
 });
 
@@ -61,6 +121,50 @@ test('route delta module is versioned and precached with the app shell', () => {
   assert.ok(workerAsset, 'the service worker must precache route-delta.js');
   assert.equal(htmlAsset[1], workerAsset[1]);
   assert.equal(htmlAsset[2], '20261204-pareto-route-delta-v1');
+});
+
+test('voice and install modules load after their page dependencies', () => {
+  const voiceInput = indexSource.indexOf('/js/voice-input.js?');
+  const voiceHold = indexSource.indexOf('/js/voice-hold.js?');
+  const app = indexSource.indexOf('/js/app.js?');
+  const installPrompt = indexSource.indexOf('/js/install-prompt.js?');
+
+  assert.ok(voiceInput >= 0 && voiceHold >= 0 && app >= 0 && installPrompt >= 0);
+  assert.ok(voiceInput < voiceHold && voiceHold < app && app < installPrompt);
+});
+
+test('road-condition flow loads before app.js', () => {
+  const roadConditionFlow = indexSource.indexOf('/js/road-condition-flow.js?');
+  const app = indexSource.indexOf('/js/app.js?');
+
+  assert.ok(roadConditionFlow >= 0 && app >= 0);
+  assert.ok(roadConditionFlow < app);
+});
+
+test('candidate card module loads before app.js', () => {
+  const candidateCards = indexSource.indexOf('/js/candidate-cards.js?');
+  const app = indexSource.indexOf('/js/app.js?');
+
+  assert.ok(candidateCards >= 0 && app >= 0);
+  assert.ok(candidateCards < app);
+});
+
+test('welcome module loads after app.js has published the route submit handler', () => {
+  const app = indexSource.indexOf('/js/app.js?');
+  const welcome = indexSource.indexOf('/js/welcome-cold-start.js?');
+
+  assert.ok(app >= 0 && welcome >= 0);
+  assert.ok(app < welcome);
+});
+
+test('app compatibility modules load after app.js and before the welcome module', () => {
+  const app = indexSource.indexOf('/js/app.js?');
+  const shortcutHighlight = indexSource.indexOf('/js/shortcut-highlight.js?');
+  const legacyCandidatePicker = indexSource.indexOf('/js/legacy-candidate-picker.js?');
+  const welcome = indexSource.indexOf('/js/welcome-cold-start.js?');
+
+  assert.ok(app >= 0 && shortcutHighlight >= 0 && legacyCandidatePicker >= 0 && welcome >= 0);
+  assert.ok(app < shortcutHighlight && shortcutHighlight < legacyCandidatePicker && legacyCandidatePicker < welcome);
 });
 
 function loadWorker(overrides = {}) {

@@ -51,6 +51,46 @@ def test_c1_runtime_case_manifest_matches_context_and_cancellation_regressions()
         assert callable(globals()[case["implemented_by"]])
 
 
+def test_model_tool_trace_payload_keeps_only_bounded_diagnostic_fields():
+    from agents.workflow import _model_tool_trace_payload
+
+    payload = _model_tool_trace_payload({
+        "tool_name": "model_dialogue",
+        "argument_keys": ["query", "private-value"],
+        "outcome": "started",
+        "raw_prompt": "private prompt text",
+        "request_id": "request-1",
+        "request_summary": {
+            "model": "deepseek-chat",
+            "message_count": 4,
+            "content_chars": 120,
+            "tool_count": -1,
+            "temperature": 0,
+            "role_counts": {"user": 2, "assistant": 2},
+            "private_content": "must be dropped",
+        },
+    })
+
+    assert payload == {
+        "tool_name": "model_dialogue",
+        "argument_keys": ["query", "private-value"],
+        "outcome": "started",
+        "artifact_kind": None,
+        "phase": None,
+        "duration_ms": None,
+        "error_code": None,
+        "provider_status": None,
+        "request_id": "request-1",
+        "request_summary": {
+            "model": "deepseek-chat",
+            "message_count": 4,
+            "content_chars": 120,
+            "temperature": 0.0,
+            "role_counts": {"user": 2, "assistant": 2},
+        },
+    }
+
+
 def test_resumed_graph_emits_events_with_the_current_lease_worker(monkeypatch):
     from agents import workflow
 

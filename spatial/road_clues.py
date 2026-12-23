@@ -1246,7 +1246,8 @@ def _allowed_patch_fields() -> set:
             "review_note", "status", "location"}
 
 
-def update_clue(clue_id: str, changes: dict, *, actor="unknown") -> dict:
+def update_clue(clue_id: str, changes: dict, *, actor="unknown",
+                add_candidate: dict | None = None) -> dict:
     if not isinstance(changes, dict) or set(changes) - _allowed_patch_fields():
         raise ValueError("包含不可修改的线索字段")
     with clue_store_lock():
@@ -1296,11 +1297,30 @@ def update_clue(clue_id: str, changes: dict, *, actor="unknown") -> dict:
         if updates.get("status") == "rejected" and not str(updates.get("review_note") or "").strip():
             raise ValueError("驳回线索必须填写依据")
         row.update(updates)
+        if add_candidate is not None:
+            try:
+                lng, lat = float(add_candidate["lng"]), float(add_candidate["lat"])
+                snap = add_candidate["snap"]
+                candidate = _clean_edge_candidate({
+                    **snap, "distance_m": snap.get("dist_m", snap.get("distance_m", 0)),
+                })
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError("候选路段无效") from exc
+            identity = _edge_identity(candidate)
+            candidates = [item for item in row.get("edge_candidates", [])
+                          if _edge_identity(item) != identity]
+            candidates.insert(0, candidate)
+            row["edge_candidates"] = candidates[:MAX_EDGE_CANDIDATES]
+            if not row.get("location"):
+                row["location"] = {"name": "", "lng": lng, "lat": lat}
         row["updated_at"] = _now_iso()
+        audit_changes = set(updates)
+        if add_candidate is not None:
+            audit_changes.add("edge_candidates")
         row.setdefault("audit", []).append({
             "action": "rejected" if status == "rejected" else "updated",
             "actor": str(actor or "unknown")[:80], "at": row["updated_at"],
-            "changes": sorted(updates),
+            "changes": sorted(audit_changes),
         })
         _validate(row)
         _save(rows)
@@ -1574,8 +1594,7 @@ def adopt_clues(primary_id: str, clue_ids: list, *, edge: dict, cond_type: str,
     of creating a duplicate. The final clue write is never silently ignored.
     """
     from spatial.road_conditions import (
-        ClueConditionAlreadyPublishedError, RoadConditionsUnavailableError,
-        add_condition,
+        ClueConditionAlreadyPublishedError, add_condition,
     )
 
     ids = []

@@ -1,6 +1,8 @@
 import uuid
 from types import SimpleNamespace
 
+import pytest
+
 
 def manager_client(monkeypatch, tmp_path):
     import api.routes as routes
@@ -99,6 +101,24 @@ def test_scene_save_requires_road_binding_for_each_analysis_region(monkeypatch, 
     assert response.get_json()["error"] == "vision_scene_road_link_required"
 
 
+@pytest.mark.parametrize("region", [
+    {"kind": [], "polygon": [[0, 0], [1, 0], [1, 1]]},
+    {"kind": "vehicle_lane", "polygon": [[10**1000, 0], [1, 0], [1, 1]]},
+])
+def test_scene_save_returns_bad_request_for_malformed_region_values(monkeypatch, tmp_path, region):
+    client, csrf = manager_client(monkeypatch, tmp_path)
+    response = client.post("/api/manager/vision-scenes", json={
+        "name": "无效观察区域",
+        "anchor_gcj": {"lng": 114.36, "lat": 30.54},
+        "camera_stabilized": False,
+        "frame_signature": "0123456789abcdef",
+        "observation_regions": [{**region, "id": "bad-region"}],
+    }, headers={"X-CSRF-Token": csrf})
+
+    assert response.status_code == 400
+    assert response.get_json()["error"] == "invalid_observation_metadata"
+
+
 def test_scene_save_requires_admin_and_csrf(monkeypatch, tmp_path):
     from app import create_app
 
@@ -109,6 +129,19 @@ def test_scene_save_requires_admin_and_csrf(monkeypatch, tmp_path):
     anonymous = create_app().test_client()
     denied = anonymous.get("/api/manager/vision-scenes")
     assert denied.status_code == 401
+
+
+def test_scene_save_rejects_non_object_json_body(monkeypatch, tmp_path):
+    client, csrf = manager_client(monkeypatch, tmp_path)
+
+    response = client.post(
+        "/api/manager/vision-scenes",
+        json=[{"name": "not a scene object"}],
+        headers={"X-CSRF-Token": csrf},
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["error"] == "invalid_observation_metadata"
 
 
 def test_manager_can_update_existing_scene_after_rebinding(monkeypatch, tmp_path):

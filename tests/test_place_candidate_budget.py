@@ -8,7 +8,8 @@ from agents import planner, route_state
 from agents.result_maintenance import capture_dependencies
 from agents.route_state import current_road_condition_version
 from tests.test_place_result_maintenance import _leg, _pending_trip
-from tests.test_reachability_time_conditions import reachability_network  # noqa: F401
+
+pytest_plugins = ("tests.test_reachability_time_conditions",)
 
 
 @pytest.fixture

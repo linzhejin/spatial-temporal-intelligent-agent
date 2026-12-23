@@ -33,13 +33,10 @@ PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-import networkx as nx  # noqa: E402
 
 from spatial.network import load_or_download_network  # noqa: E402
 from spatial.poi import get_poi  # noqa: E402
 from spatial.routing import (  # noqa: E402
-    compute_route,
-    estimate_duration_min,
     filter_graph_for_mode,
     MODE_SPEEDS_KMH,
     _edge_highway_tags,
@@ -70,7 +67,6 @@ def _path_stats(G, route, mode):
     steps_edges = 0
     slope_5 = 0
     slope_4 = 0
-    outside_road = 0
     non_vehicular_tags = 0
     blocked_modes_hits = 0
 
@@ -172,14 +168,6 @@ def main():
             end_lng, end_lat, _ = _coord_of(end_name)
         except RuntimeError as e:
             print(f"  跳过: {e}")
-            continue
-
-        from spatial.network import get_nearest_node
-        try:
-            start_node = get_nearest_node(G, start_lng, start_lat)
-            end_node = get_nearest_node(G, end_lng, end_lat)
-        except Exception as e:
-            print(f"  节点吸附失败: {e}")
             continue
 
         print(f"  {'mode':<6} {'路径长度m':<10} {'估算时长min':<12} "

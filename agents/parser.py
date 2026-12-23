@@ -449,7 +449,6 @@ def _rule_based_classify(query: str) -> dict:
       }
     """
     q = query.strip()
-    q_lower = q.lower()
 
     # Step 0: 校外单位查询（华师/华科/武体等）→ unknown + 边界提示
     try:

@@ -187,7 +187,9 @@ def _valid_edge_binding(edge_info: dict) -> bool:
                 chain_valid = False
                 break
             try:
-                int(triple[0]); int(triple[1]); int(triple[2])
+                int(triple[0])
+                int(triple[1])
+                int(triple[2])
             except (TypeError, ValueError):
                 chain_valid = False
                 break
@@ -195,7 +197,9 @@ def _valid_edge_binding(edge_info: dict) -> bool:
             return True
     if edge_info.get("u") is not None and edge_info.get("v") is not None:
         try:
-            int(edge_info["u"]); int(edge_info["v"]); int(edge_info.get("key", 0))
+            int(edge_info["u"])
+            int(edge_info["v"])
+            int(edge_info.get("key", 0))
             return True
         except (TypeError, ValueError):
             pass

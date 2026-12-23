@@ -72,7 +72,6 @@ def draw_blossom(size):
     for i in range(5):
         shadow = Image.alpha_composite(shadow, base_petal.rotate(i * 72, center=(cx, cy)))
     shadow = shadow.filter(ImageFilter.GaussianBlur(S * 0.03))
-    shadow_flat = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     sh = shadow.split()
     # 把花瓣的 alpha 转成深色
     sh_col = Image.new("RGBA", (S, S), (90, 22, 32, 255))

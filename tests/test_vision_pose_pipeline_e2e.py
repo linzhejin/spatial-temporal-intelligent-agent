@@ -1,6 +1,6 @@
 """DJI SRT → 前端解析 → 后端清洗 → 投影消费 的整条线路功能验证。
 
-本测试不复制前端解析逻辑：它用 node 运行真实的 `static/js/manager.js`，
+本测试不复制前端解析逻辑：它用 node 运行管理台实际使用的 `static/js/dji-telemetry.js`，
 把 `tests/fixtures/dji_flight.srt` 解析成管理端实际上传的 `camera_pose`，
 再交给后端 `_parse_vision_camera_pose`，最后用同一份轨迹点在**显式相机
 标定参数**下走投影入口，验证「姿态解析链路」到投影消费之间没有字段断点。
@@ -36,33 +36,28 @@ _INTRINSICS = {
 _NODE_SCRIPT = r"""
 const fs = require('node:fs');
 const vm = require('node:vm');
-const source = fs.readFileSync('static/js/manager.js', 'utf8');
-const end = source.indexOf('function transformLatitude(x, y) {');
-if (end < 0) throw new Error('manager.js pose boundary missing');
+const source = fs.readFileSync('static/js/dji-telemetry.js', 'utf8');
 const context = vm.createContext({
-  window: { sessionStorage: { getItem() { return null; }, setItem() {}, removeItem() {} } },
+  window: {},
 });
-vm.runInContext(
-  source.slice(0, end) +
-  '\nglobalThis.poseApi = { parseDjiSubtitle: parseDjiSubtitle,' +
-  ' convertPoseForUpload: convertPoseForUpload };\n})();',
-  context,
-);
-const metadata = context.poseApi.parseDjiSubtitle(fs.readFileSync(process.argv[1], 'utf8'));
+vm.runInContext(source, context);
+const poseApi = context.window.WHUManagerDjiTelemetry;
+if (!poseApi) throw new Error('dji telemetry module did not initialize');
+const metadata = poseApi.parseDjiSubtitle(fs.readFileSync(process.argv[1], 'utf8'));
 process.stdout.write(JSON.stringify({
   captureTime: metadata.captureTime,
   gpsPointCount: metadata.gpsPointCount,
-  cameraPose: context.poseApi.convertPoseForUpload(metadata.cameraPose),
+  cameraPose: poseApi.convertPoseForUpload(metadata.cameraPose),
 }));
 """
 
 
 @pytest.fixture(scope="module")
 def frontend_upload_payload():
-    """用真实前端代码把 SRT fixture 解析成上传载荷。"""
+    """用管理台实际加载的数据模块把 SRT fixture 解析成上传载荷。"""
     node = shutil.which("node")
     if node is None:
-        pytest.skip("node is required to run the real manager.js parser")
+        pytest.skip("node is required to run the real DJI telemetry parser")
     completed = subprocess.run(
         [node, "-e", _NODE_SCRIPT, str(FIXTURE)],
         cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8",

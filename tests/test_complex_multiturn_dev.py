@@ -463,14 +463,21 @@ def test_projection_keeps_a_valid_provider_candidate_identity():
 
 
 def test_event_bundle_rejects_changed_dataset_or_sources(tmp_path):
-    graph = tmp_path / "graph"; graph.write_bytes(b"graph")
-    pois = tmp_path / "pois"; pois.write_bytes(b"pois")
-    dataset = tmp_path / "dataset"; dataset.write_bytes(b"dataset")
-    sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+    graph = tmp_path / "graph"
+    graph.write_bytes(b"graph")
+    pois = tmp_path / "pois"
+    pois.write_bytes(b"pois")
+    dataset = tmp_path / "dataset"
+    dataset.write_bytes(b"dataset")
+
+    def sha(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
     data = {"scope": "synthetic_development_only", "campus_truth": False,
             "graph_sha256": sha(graph), "poi_sha256": sha(pois), "dataset_sha256": sha(dataset),
             "fixtures": [{"case_id": "events_01", "stages": {}}]}
-    fixture = tmp_path / "events.json"; fixture.write_text(json.dumps(data), encoding="utf-8")
+    fixture = tmp_path / "events.json"
+    fixture.write_text(json.dumps(data), encoding="utf-8")
     assert "events_01" in load_event_bundle(fixture, dataset, graph, pois)
     dataset.write_bytes(b"different")
     with pytest.raises(ValueError, match="dataset"):
@@ -968,7 +975,10 @@ def test_frozen_sources_survive_git_newline_settings(tmp_path, autocrlf):
     prefix = tmp_path.as_posix() + "/"
     subprocess.run(["git", "-c", "core.autocrlf=" + autocrlf, "checkout-index", "--prefix=" + prefix, "--", *paths],
                    cwd=ROOT, check=True, capture_output=True)
-    copied = lambda path: tmp_path / path
+
+    def copied(path):
+        return tmp_path / path
+
     assert copied(paths[2]).read_bytes() == (ROOT / paths[2]).read_bytes()
     assert load_event_bundle(DATASET.parent / "event_fixtures_v2.json", copied(paths[3]), copied(paths[0]), copied(paths[1]))
     proof = json.loads((DATASET.parent / "supplement_time_only_preflight.json").read_text(encoding="utf-8"))

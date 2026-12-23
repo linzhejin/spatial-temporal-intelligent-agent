@@ -253,6 +253,65 @@ def run_dialogue_loop(dialogue):
         return _run_dialogue_loop(dialogue, work_deadline)
 
 
+def _request_dialogue_completion(dialogue, client, schemas, deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None, _failure(
+            dialogue, "本轮处理超时，已保留当前需求，请重试。", "deadline_exceeded",
+        )
+    dialogue.turns += 1
+    model_started = time.monotonic()
+    dialogue.trace({"tool_name": "model_dialogue", "argument_keys": [],
+                    "outcome": "success", "artifact_kind": None, "phase": "started"})
+    request_timeout = min(25.0, remaining)
+    try:
+        response = client.chat.completions.create(
+            model=config.LLM_MODEL, messages=deepcopy(dialogue.messages), tools=schemas,
+            temperature=0.2, max_tokens=2600, timeout=request_timeout,
+        )
+    except Exception as error:
+        if isinstance(error, DiagnosticCallBudgetExceeded):
+            elapsed = round((time.monotonic() - model_started) * 1000)
+            dialogue.trace({"tool_name": "model_dialogue", "argument_keys": [],
+                            "outcome": "diagnostic_budget_exhausted", "artifact_kind": None,
+                            "phase": "completed", "duration_ms": elapsed,
+                            "error_code": "diagnostic_call_budget_exhausted"})
+            result = _failure(
+                dialogue, "本次验收达到调用预算，已保留当前需求。",
+                "diagnostic_call_budget_exhausted",
+            )
+            result["model_status"] = "budget_exhausted"
+            return None, result
+        _record_model_failure(
+            dialogue, error, dialogue.messages, schemas, request_timeout, model_started,
+        )
+        code = str(getattr(error, "code", "") or "")
+        detail = str(error).lower()
+        if (code in {"context_length_exceeded", "context_length_exceeded_error"}
+                or getattr(error, "status_code", None) == 400 and
+                ("maximum context length" in detail
+                 or "context length" in detail and "exceed" in detail)):
+            return None, _failure(
+                dialogue, "本次会话内容超过模型可处理的长度，请新建会话后继续。",
+                "context_length_exceeded",
+            )
+        if getattr(error, "status_code", None) == 429:
+            return None, _failure(dialogue, "对话服务请求过多，请稍后重试。", "model_rate_limited")
+        if "timeout" in type(error).__name__.lower():
+            return None, _failure(
+                dialogue, "对话服务响应超时，已保留当前需求，请重试。", "model_timeout",
+            )
+        return None, _failure(
+            dialogue, "对话服务暂时不可用，已保留当前需求，请稍后重试。",
+            "model_unavailable",
+        )
+
+    dialogue.trace({"tool_name": "model_dialogue", "argument_keys": [], "outcome": "success",
+                    "artifact_kind": None, "phase": "completed",
+                    "duration_ms": round((time.monotonic() - model_started) * 1000)})
+    return response, None
+
+
 def _run_dialogue_loop(dialogue, deadline):
     started = time.monotonic()
     try:
@@ -278,45 +337,9 @@ def _run_dialogue_loop(dialogue, deadline):
         "road_conditions_unavailable": "路况数据暂不可用，无法确认当前管制信息，请稍后重试。",
     }
     for _ in range(20):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return _failure(dialogue, "本轮处理超时，已保留当前需求，请重试。", "deadline_exceeded")
-        dialogue.turns += 1
-        model_started = time.monotonic()
-        dialogue.trace({"tool_name": "model_dialogue", "argument_keys": [],
-                        "outcome": "success", "artifact_kind": None, "phase": "started"})
-        request_timeout = min(25.0, remaining)
-        try:
-            response = client.chat.completions.create(
-                model=config.LLM_MODEL, messages=deepcopy(dialogue.messages), tools=schemas,
-                temperature=0.2, max_tokens=2600, timeout=request_timeout,
-            )
-        except Exception as error:
-            if isinstance(error, DiagnosticCallBudgetExceeded):
-                elapsed = round((time.monotonic() - model_started) * 1000)
-                dialogue.trace({"tool_name": "model_dialogue", "argument_keys": [],
-                                "outcome": "diagnostic_budget_exhausted", "artifact_kind": None,
-                                "phase": "completed", "duration_ms": elapsed,
-                                "error_code": "diagnostic_call_budget_exhausted"})
-                result = _failure(dialogue, "本次验收达到调用预算，已保留当前需求。",
-                                  "diagnostic_call_budget_exhausted")
-                result["model_status"] = "budget_exhausted"
-                return result
-            _record_model_failure(dialogue, error, dialogue.messages, schemas, request_timeout, model_started)
-            code = str(getattr(error, "code", "") or "")
-            detail = str(error).lower()
-            if (code in {"context_length_exceeded", "context_length_exceeded_error"}
-                    or getattr(error, "status_code", None) == 400 and
-                    ("maximum context length" in detail or "context length" in detail and "exceed" in detail)):
-                return _failure(dialogue, "本次会话内容超过模型可处理的长度，请新建会话后继续。", "context_length_exceeded")
-            if getattr(error, "status_code", None) == 429:
-                return _failure(dialogue, "对话服务请求过多，请稍后重试。", "model_rate_limited")
-            if "timeout" in type(error).__name__.lower():
-                return _failure(dialogue, "对话服务响应超时，已保留当前需求，请重试。", "model_timeout")
-            return _failure(dialogue, "对话服务暂时不可用，已保留当前需求，请稍后重试。", "model_unavailable")
-        dialogue.trace({"tool_name": "model_dialogue", "argument_keys": [], "outcome": "success",
-                        "artifact_kind": None, "phase": "completed",
-                        "duration_ms": round((time.monotonic() - model_started) * 1000)})
+        response, failure = _request_dialogue_completion(dialogue, client, schemas, deadline)
+        if failure:
+            return failure
         usage = getattr(response, "usage", None)
         for field in dialogue.usage:
             amount = getattr(usage, field, 0)

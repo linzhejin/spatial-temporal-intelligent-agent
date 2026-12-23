@@ -317,6 +317,8 @@ output/vision/
 /output/local_reorganization_*.json
 /.pytest_run_*/
 /.pytest_tmp_codex_*/
+/.pytest-codex-*/
+/.pytest-tmp-*/
 /_tmp_pytest_reliability/
 
 # ===== 本地工作笔记与实验产物（本机专用，不入库）=====

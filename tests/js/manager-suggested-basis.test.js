@@ -5,10 +5,14 @@ const vm = require('node:vm');
 
 function loadSuggestedBasisLabel() {
   const source = fs.readFileSync(require.resolve('../../static/js/manager.js'), 'utf8');
+  const telemetrySource = fs.readFileSync(require.resolve('../../static/js/dji-telemetry.js'), 'utf8');
+  const djiPreviewSource = fs.readFileSync(require.resolve('../../static/js/manager-dji-preview.js'), 'utf8');
+  const visionUploadSource = fs.readFileSync(require.resolve('../../static/js/manager-vision-upload.js'), 'utf8');
   const marker = 'function appendSuggestedEdges(card, job, payload) {';
   const end = source.indexOf(marker);
   assert.ok(end > 0, 'manager.js suggested-edges boundary exists');
   const context = vm.createContext({
+    L: {},
     window: {
       sessionStorage: {
         getItem() { return null; },
@@ -20,6 +24,9 @@ function loadSuggestedBasisLabel() {
       getElementById() { return null; },
     },
   });
+  vm.runInContext(telemetrySource, context);
+  vm.runInContext(djiPreviewSource, context);
+  vm.runInContext(visionUploadSource, context);
   vm.runInContext(source.slice(0, end) + `
     globalThis.managerBasis = {
       suggestedBasisLabel: suggestedBasisLabel,

@@ -52,7 +52,8 @@ def _token():
 
 def _owner(conversation_id: str):
     token = _token()
-    if not token: return None
+    if not token:
+        return None
     conversation = get_conversation(_database_url(), conversation_id, token)
     return conversation.get("owner_id") if conversation else None
 
@@ -213,10 +214,12 @@ def submit_message(conversation_id: str):
             route_spec["travel_mode"] = mode
         if "coord_start" in body:
             start = location_ref(body.get("coord_start"), "起点")
-            if start is not None: route_spec["start"] = start
+            if start is not None:
+                route_spec["start"] = start
         if "coord_end" in body:
             end = location_ref(body.get("coord_end"), "终点")
-            if end is not None: route_spec["end"] = end
+            if end is not None:
+                route_spec["end"] = end
         if "coord_waypoints" in body:
             raw_waypoints = body["coord_waypoints"]
             if not isinstance(raw_waypoints, list) or len(raw_waypoints) > 10:

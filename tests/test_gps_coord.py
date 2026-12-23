@@ -99,7 +99,8 @@ _NETWORK_CACHE = os.path.abspath(
                     reason="本地无路网缓存，跳过 coord 端到端测试")
 class TestChatCoordEndpoint:
     @pytest.fixture(scope="class")
-    def client(self):
+    @classmethod
+    def client(cls):
         from app import create_app
         app = create_app()
         app.config["TESTING"] = True

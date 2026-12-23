@@ -47,8 +47,6 @@ GATE_NAMES = [
 # 通用搜索词
 GENERIC_KW = ["武汉大学 门", "武大 门", "武汉大学 校门", "武汉大学 大门"]
 
-WHU_HINTS = ("武汉大学", "武大", "珞珈", "whu", "WHU")
-
 # 排除关键词（非校门）
 EXCLUDE = ("停车场", "外卖柜", "便利店", "公交站", "市场", "纪念馆", "宿舍",
            "栋", "舍", "楼", "客栈", "维修", "餐饮", "牛羊肉", "超市", "药店",
@@ -182,8 +180,6 @@ def main():
         addr = (p.get("address") or "").strip()
         if not is_real_gate(name):
             continue
-        full = name + " " + addr
-        whu = any(h in full for h in WHU_HINTS)
         if campus_for_gcj(lng, lat, campus_polygons, boundary_tolerance_m=25) is None:
             continue
         did = p.get("id") or f"{lng:.6f}_{lat:.6f}"

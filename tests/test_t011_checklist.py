@@ -7,12 +7,12 @@ T-011 验收标准 12 条自检脚本
 import sys
 import inspect
 from pathlib import Path
-
-PROJECT_ROOT = Path(__file__).parent.parent
-sys.path.insert(0, str(PROJECT_ROOT))
+from typing import get_args
 
 from pydantic import BaseModel
-from typing import Literal, get_args
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
 
 
 results = []
@@ -314,7 +314,7 @@ def t12_check_literal_extension():
             weights=None, input_method="nl", ambiguity=None,
         )
         ok_help = help_intent.task_type == "help"
-    except Exception as e:
+    except Exception:
         ok_help = False
     check("12.2 task_type=help start/end=null 合法", ok_help)
 
@@ -325,7 +325,7 @@ def t12_check_literal_extension():
             weights=None, input_method="nl", ambiguity="引导语",
         )
         ok_unk = unk_intent.task_type == "unknown" and unk_intent.ambiguity is not None
-    except Exception as e:
+    except Exception:
         ok_unk = False
     check("12.3 task_type=unknown + ambiguity 合法", ok_unk)
     return ok and ok_help and ok_unk

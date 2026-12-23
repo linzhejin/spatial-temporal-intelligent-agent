@@ -12,6 +12,7 @@ import pytest
 from werkzeug.serving import make_server
 
 from storage import database, vision_repository
+from tests.real_resources import model_resource, validation_resource
 
 DATABASE_URL = None
 pytestmark = pytest.mark.usefixtures('isolated_test_database')
@@ -27,12 +28,12 @@ def test_public_smoke_runs_real_trial_review_and_cancellation(monkeypatch, tmp_p
     from vision import worker
     from vision.specialized import DoodleverseFloodSegmenter
 
-    root = Path(r'D:\LuoJiaValidation')
+    root = validation_resource()
     source = root / 'model_comparison_20261109/flood/road_inundation_delta_ian_2024/samples_v1_2/test/HURRICANE-IAN_000352_image.png'
     flood_path = root / 'doodleverse_floodnet_v7_fp32.onnx'
     runtime = Path(os.getenv('VISION_FLOOD_TEST_RUNTIME',
                              str(root / 'flood_runtime_release_20261110/Scripts/python.exe')))
-    traffic = Path(r'D:\LuoJiaModels\visdrone-rtdetrv4-s.onnx')
+    traffic = model_resource('visdrone-rtdetrv4-s.onnx')
     assert all(path.is_file() for path in (source, flood_path, runtime, traffic))
     image = tmp_path / 'public-smoke.png'
     shutil.copy2(source, image)

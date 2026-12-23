@@ -12,7 +12,7 @@ registration 由调用方注入。camera_pose 与路网内部为 WGS-84，anchor
 import logging
 import math
 
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import Polygon
 
 from spatial.coord_transform import gcj02_to_wgs84, wgs84_to_gcj02
 from spatial.road_conditions import nearest_edges

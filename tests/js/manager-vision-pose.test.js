@@ -4,29 +4,12 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 function loadManagerPoseHelpers() {
-  const source = fs.readFileSync(require.resolve('../../static/js/manager.js'), 'utf8');
-  const marker = 'function transformLatitude(x, y) {';
-  const end = source.indexOf(marker);
-  assert.ok(end > 0, 'manager.js pose boundary exists');
+  const source = fs.readFileSync(require.resolve('../../static/js/dji-telemetry.js'), 'utf8');
   const context = vm.createContext({
-    window: {
-      sessionStorage: {
-        getItem() { return null; },
-        setItem() {},
-        removeItem() {},
-      },
-    },
+    window: {},
   });
-  vm.runInContext(source.slice(0, end) + `
-    globalThis.managerPose = {
-      parseDjiSubtitle: parseDjiSubtitle,
-      parseDjiPoseTrack: parseDjiPoseTrack,
-      convertPoseForUpload: convertPoseForUpload,
-      poseForUpload: poseForUpload,
-      MAX_DJI_GPS_STORED_POINTS: MAX_DJI_GPS_STORED_POINTS,
-    };
-  ` + '\n})();', context);
-  return context.managerPose;
+  vm.runInContext(source, context);
+  return context.window.WHUManagerDjiTelemetry;
 }
 
 const helpers = loadManagerPoseHelpers();

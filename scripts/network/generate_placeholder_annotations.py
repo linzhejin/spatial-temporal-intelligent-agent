@@ -4,9 +4,7 @@ Scenery is derived from POI proximity and road names. Slope values are
 placeholders (2/3/4 by road type) to be replaced with real measurements later.
 """
 
-import json
 import math
-import os
 import sys
 from datetime import datetime
 from pathlib import Path

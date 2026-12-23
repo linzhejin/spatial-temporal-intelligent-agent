@@ -14,11 +14,10 @@ import time
 from flask import Flask, abort, send_from_directory, jsonify, Response, request
 from flask_cors import CORS
 from psycopg.conninfo import conninfo_to_dict
+import config
 
 # 部分系统（含 Linux 生产机）的 mimetypes 表不识别 .apk，浏览器下载时会变成未知文件
 mimetypes.add_type("application/vnd.android.package-archive", ".apk")
-
-import config
 
 logger = logging.getLogger(__name__)
 

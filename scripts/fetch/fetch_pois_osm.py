@@ -379,7 +379,7 @@ def main():
     with open(OUT_PATH, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=2)
 
-    print(f"\n===== 抓取完成 =====")
+    print("\n===== 抓取完成 =====")
     print(f"要素 {stats['total']} → 有名称 {stats['named']} → 校内保留 {stats['kept']}")
     print(f"与正式库名称/别名及位置匹配: {sum(1 for r in records if r['already_exists'])} 条")
     print(f"已写入: {OUT_PATH}")

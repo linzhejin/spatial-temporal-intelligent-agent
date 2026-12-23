@@ -1,6 +1,5 @@
 """Mode permissions must survive dense OSM road reconstruction."""
 import networkx as nx
-import pytest
 
 from spatial import routing
 

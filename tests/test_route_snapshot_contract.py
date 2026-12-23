@@ -1,4 +1,3 @@
-from types import SimpleNamespace
 
 import agents.tools as tools
 from agents.route_state import current_road_condition_version

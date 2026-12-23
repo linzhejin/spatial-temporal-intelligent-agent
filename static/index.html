@@ -593,7 +593,7 @@
     <!-- ====== 定位状态指示器（页面上可见，排查微信环境问题用） ====== -->
     <div id="loc-status" class="loc-status" style="display:none;"></div>
 
-    <!-- ====== PWA 安装引导横幅（满足条件时由 app.js 显示） ====== -->
+    <!-- ====== PWA 安装引导横幅（由 install-prompt.js 管理） ====== -->
     <div id="install-banner" class="install-banner" hidden>
         <div class="install-banner__icon luojia-mark" aria-hidden="true"></div>
         <div class="install-banner__text">
@@ -608,12 +608,23 @@
     <script src="/js/voice-output.js?v=20261205-priority-voice-v1"></script>
     <!-- 语音输入：Web Speech API / APK 原生 ASR -->
     <script src="/js/voice-input.js?v=20261129-voice-continuous-v1"></script>
+    <!-- 按住说话交互：指针、取消手势与输入框状态 -->
+    <script src="/js/voice-hold.js?v=20261221-quality-module-v1"></script>
     <!-- 实时导航引擎：投影/偏航重算/指令状态机/北朝上跟随 -->
     <script src="/js/navigation.js?v=20261220-live-traffic-monitor-v1"></script>
     <!-- 路线状态事务：切换方式/偏好时原子提交，失败保留原路线 -->
     <script src="/js/route-state.js?v=20260928b"></script>
     <script src="/js/route-delta.js?v=20261204-pareto-route-delta-v1"></script>
-    <script src="/js/app.js?v=20261221-amap-route-provenance-v2"></script>
+    <!-- 路况事件展示、版本监测与路线预览 -->
+    <script src="/js/road-condition-flow.js?v=20261221-road-condition-v1"></script>
+    <!-- 候选地点卡片、地图标记和澄清选项 -->
+    <script src="/js/candidate-cards.js?v=20261221-candidate-cards-v1"></script>
+    <script src="/js/app.js?v=20261221-app-modules-v1"></script>
+    <script src="/js/shortcut-highlight.js?v=20261221-shortcut-highlight-v1"></script>
+    <script src="/js/legacy-candidate-picker.js?v=20261221-legacy-candidate-picker-v1"></script>
+    <!-- 独立冷启动欢迎卡片与快捷查询交互 -->
+    <script src="/js/welcome-cold-start.js?v=20261221-welcome-cold-start-v1"></script>
+    <script src="/js/install-prompt.js?v=20261221-quality-module-v1"></script>
     <script>
         if ('serviceWorker' in navigator && window.isSecureContext) {
             window.addEventListener('load', function () {

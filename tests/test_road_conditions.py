@@ -2182,3 +2182,30 @@ def test_road_condition_review_api_requires_auth_and_records_review(client, G):
     public_item = client.get("/api/road-conditions").get_json()["data"]["conditions"][0]
     assert "review_due_at" not in public_item
     assert "last_review_note" not in public_item
+
+
+@pytest.mark.parametrize("body", [42, True, False, [], ["road_point"], "road_point", None])
+@pytest.mark.parametrize("method,path", [
+    ("PATCH", "/api/road-conditions/condition-1"),
+    ("POST", "/api/road-conditions/condition-1/review"),
+])
+def test_road_condition_write_rejects_non_object_json_without_writing(
+    client, monkeypatch, method, path, body,
+):
+    import api.routes as routes
+
+    writes = []
+    monkeypatch.setattr(routes, "update_condition", lambda *args, **kwargs: writes.append("update"))
+    monkeypatch.setattr(routes, "review_condition", lambda *args, **kwargs: writes.append("review"))
+    monkeypatch.setattr(
+        routes, "rebind_vision_condition_edge", lambda *args, **kwargs: writes.append("rebind"),
+    )
+
+    response = client.open(
+        path, method=method, data=json.dumps(body), content_type="application/json",
+        headers={"X-Admin-Token": "test-token-xyz"},
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["error"] == "invalid_body"
+    assert writes == []

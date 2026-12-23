@@ -229,7 +229,7 @@ def test_resuming_independent_preview_does_not_turn_its_anchor_into_user_origin(
 def test_model_understood_tour_stops_take_precedence_over_legacy_text_heuristic(monkeypatch):
     pois = {name: {"id": str(index), "name": name, "lon": 114.36, "lat": 30.54}
             for index, name in enumerate(STOPS)}
-    monkeypatch.setattr(tools, "_prepare_route_context", lambda ctx: (ctx, None))
+    monkeypatch.setattr(tools, "_prepare_route_context", lambda ctx, **_kwargs: (ctx, None))
     monkeypatch.setattr(tools, "_plan_common", lambda _args, _ctx: (object(), object(), "walk", None))
     monkeypatch.setattr(tools, "_infer_excluded_tour_poi_names", lambda _query: set())
     monkeypatch.setattr(tools, "_infer_explicit_tour_poi_names",

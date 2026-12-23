@@ -7,7 +7,7 @@ from collections import defaultdict
 from copy import deepcopy
 import hashlib
 import json
-import math
+from dataclasses import dataclass
 
 
 def _parse(value):
@@ -151,8 +151,6 @@ def _query_indices(tree, geometries, geometry_index, query_geometry):
 def _nearest_attachment(point, graph, node_points, node_refs, node_tree,
                         edge_records, edge_tree, edge_geometries, edge_index,
                         tolerance_m):
-    from shapely.geometry import Point
-
     nearby_node_indices = _query_indices(
         node_tree, node_points, {id(g): i for i, g in enumerate(node_points)},
         point.buffer(tolerance_m),
@@ -882,27 +880,33 @@ def apply_course_junction_overrides(graph, migration, policy):
     return applied
 
 
-def fuse_network(old_graph, course_features, match_report, *, attachment_tolerance_m=2.0,
-                 trusted_walk_source_rows=None, preserved_source_rows=(),
-                 walkable_construction_source_rows=(),
-                 walkable_construction_overrides=None):
-    """Fuse only unique matches and well-anchored new course components.
+@dataclass(frozen=True)
+class _CourseMatchPolicyState:
+    features_by_source: dict
+    match_by_source: dict
+    source_match_actions: dict
+    activation_policies: dict
+    trusted_rows: set[int]
+    preserved_rows: set[int]
+    walkable_construction_rows: set[int]
+    construction_override_details: dict
 
-    Ambiguous features remain in the review layer. New components are published
-    only when two distinct endpoints attach to existing topology, and grade-
-    separated edges cannot be split or connected by a course endpoint.
-    """
-    from pyproj import Transformer
-    from shapely.geometry import Point, shape
-    from shapely.ops import transform
-    from shapely.strtree import STRtree
 
-    graph = deepcopy(old_graph)
-    to_metric = Transformer.from_crs("EPSG:4326", "EPSG:4547", always_xy=True).transform
-    from_metric = Transformer.from_crs("EPSG:4547", "EPSG:4326", always_xy=True).transform
+def _prepare_course_match_policy_state(
+    course_features,
+    match_report,
+    trusted_walk_source_rows,
+    preserved_source_rows,
+    walkable_construction_source_rows,
+    walkable_construction_overrides,
+):
+    """Validate source-row policy and classify which course matches may activate."""
     match_rows = match_report.get("matches", []) if isinstance(match_report, dict) else match_report
-    source_matches = {row["source_id"]: deepcopy(row)
-                      for row in match_rows if row.get("source_id")}
+    source_matches = {
+        row["source_id"]: deepcopy(row)
+        for row in match_rows
+        if row.get("source_id")
+    }
     trusted_rows = {int(row) for row in (trusted_walk_source_rows or [])}
     preserved_rows = {int(row) for row in (preserved_source_rows or [])}
     walkable_construction_rows = {
@@ -952,8 +956,7 @@ def fuse_network(old_graph, course_features, match_report, *, attachment_toleran
                 raise ValueError(
                     f"walkable construction exception row {source_row} is not construction"
                 )
-            # Preserve the source line as a separate walk-only route edge. Do
-            # not use a possibly ambiguous OSM match to replace other modes.
+            # Keep this as a separate walk-only edge instead of replacing other modes.
             match["action"] = "new_candidate"
             activation_policies[source_id] = "explicit_user_walkable_construction_override"
         elif source_row in trusted_rows and road_class == "construction":
@@ -974,6 +977,52 @@ def fuse_network(old_graph, course_features, match_report, *, attachment_toleran
         raise ValueError(
             f"OSM match report references unknown course features: {sorted(missing_course_ids)}"
         )
+    return _CourseMatchPolicyState(
+        features_by_source=features_by_source,
+        match_by_source=match_by_source,
+        source_match_actions=source_match_actions,
+        activation_policies=activation_policies,
+        trusted_rows=trusted_rows,
+        preserved_rows=preserved_rows,
+        walkable_construction_rows=walkable_construction_rows,
+        construction_override_details=construction_override_details,
+    )
+
+
+def fuse_network(old_graph, course_features, match_report, *, attachment_tolerance_m=2.0,
+                 trusted_walk_source_rows=None, preserved_source_rows=(),
+                 walkable_construction_source_rows=(),
+                 walkable_construction_overrides=None):
+    """Fuse only unique matches and well-anchored new course components.
+
+    Ambiguous features remain in the review layer. New components are published
+    only when two distinct endpoints attach to existing topology, and grade-
+    separated edges cannot be split or connected by a course endpoint.
+    """
+    from pyproj import Transformer
+    from shapely.geometry import Point, shape
+    from shapely.ops import transform
+    from shapely.strtree import STRtree
+
+    graph = deepcopy(old_graph)
+    to_metric = Transformer.from_crs("EPSG:4326", "EPSG:4547", always_xy=True).transform
+    from_metric = Transformer.from_crs("EPSG:4547", "EPSG:4326", always_xy=True).transform
+    policy_state = _prepare_course_match_policy_state(
+        course_features,
+        match_report,
+        trusted_walk_source_rows,
+        preserved_source_rows,
+        walkable_construction_source_rows,
+        walkable_construction_overrides,
+    )
+    trusted_rows = policy_state.trusted_rows
+    preserved_rows = policy_state.preserved_rows
+    walkable_construction_rows = policy_state.walkable_construction_rows
+    construction_override_details = policy_state.construction_override_details
+    features_by_source = policy_state.features_by_source
+    match_by_source = policy_state.match_by_source
+    source_match_actions = policy_state.source_match_actions
+    activation_policies = policy_state.activation_policies
     old_edge_ids = [(str(u), str(v), int(k)) for u, v, k in old_graph.edges(keys=True)]
     old_edge_dispositions = {
         tuple(edge_id): {"edge_id": list(edge_id), "disposition": "unchanged",

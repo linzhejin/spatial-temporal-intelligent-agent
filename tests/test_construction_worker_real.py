@@ -7,6 +7,7 @@ from pathlib import Path
 import os
 
 import pytest
+from tests.real_resources import model_resource, validation_resource
 
 
 @pytest.mark.skipif(os.getenv("RUN_REAL_CONSTRUCTION_WORKER") != "1", reason="explicit real-model opt-in")
@@ -19,9 +20,9 @@ def test_real_campus_image_runs_through_worker_without_publishing(monkeypatch, i
     from vision.construction_model_child import RUNTIME_VERSION, TOKENIZERS_VERSION, TRANSFORMERS_VERSION
 
     image_dir = Path("output/experiments/scene_sources_audit/field_day4_images").resolve()
-    model_dir = Path(r"D:\LuoJiaValidation\owlvit_onnx_int8_20261221_opset18")
-    runtime = Path(r"D:\LuoJiaValidation\construction_onnx_runtime_20261221\Scripts\python.exe")
-    traffic_model = Path(r"D:\LuoJiaModels\visdrone-rtdetrv4-s.onnx")
+    model_dir = validation_resource("owlvit_onnx_int8_20261221_opset18")
+    runtime = validation_resource("construction_onnx_runtime_20261221", "Scripts", "python.exe")
+    traffic_model = model_resource("visdrone-rtdetrv4-s.onnx")
     assert all(path.is_file() for path in (image_dir / image_name, model_dir / "model.int8.onnx",
                                            runtime, traffic_model))
     monkeypatch.setattr(config, "VISION_UPLOAD_DIR", str(image_dir))

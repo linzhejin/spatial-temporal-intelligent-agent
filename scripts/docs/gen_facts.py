@@ -29,7 +29,7 @@ SHANGHAI = timezone(timedelta(hours=8))
 
 # (key, 表格事实名, 来源说明)；key 同时用于标记块正则的比对
 STABLE_FIELDS = (
-    ("tools", "Agent 工具数", "agents/tools.py 的 TOOL_SCHEMAS"),
+    ("tools", "Agent 工具数", "agents/tool_schemas.py 的 TOOL_SCHEMAS"),
     ("pois", "POI 总数", "data/pois.json 的 pois 数组"),
     ("gates", "校门数", 'data/pois.json 中 type=="gate" 的条目'),
     ("nodes", "路网节点数", "data/whu_road_network.graphml"),
@@ -70,8 +70,9 @@ def run_git(args: list[str]) -> str | None:
 
 
 def _count_tool_schemas() -> int:
-    """用 AST 静态解析 TOOL_SCHEMAS 列表长度，避免 import agents.tools 的副作用。"""
-    source = (ROOT / "agents" / "tools.py").read_text(encoding="utf-8")
+    """用 AST 静态解析 Schema 列表长度，避免导入工具执行模块。"""
+    source_path = ROOT / "agents" / "tool_schemas.py"
+    source = source_path.read_text(encoding="utf-8")
     tree = ast.parse(source)
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(
@@ -79,8 +80,8 @@ def _count_tool_schemas() -> int:
         ):
             if isinstance(node.value, ast.List):
                 return len(node.value.elts)
-            raise SystemExit("agents/tools.py: TOOL_SCHEMAS 不是列表字面量，无法静态解析")
-    raise SystemExit("agents/tools.py: 未找到 TOOL_SCHEMAS")
+            raise SystemExit("agents/tool_schemas.py: TOOL_SCHEMAS 不是列表字面量，无法静态解析")
+    raise SystemExit("agents/tool_schemas.py: 未找到 TOOL_SCHEMAS")
 
 
 def _count_network() -> tuple[int, int]:

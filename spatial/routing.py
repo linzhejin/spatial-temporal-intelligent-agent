@@ -19,9 +19,9 @@ import heapq
 import itertools
 import logging
 import math
-import os
 import time
-from typing import Optional
+from dataclasses import dataclass
+from typing import Any, Callable, Optional
 
 import networkx as nx
 
@@ -527,7 +527,6 @@ def _bearing(p1, p2) -> float:
 
 def _classify_turn(in_bearing: float, out_bearing: float) -> tuple:
     """根据进入/离开方位角返回 (action, 中文口令)。"""
-    import math
     # 带符号夹角：[-180, 180)，正=右转
     delta = (out_bearing - in_bearing + 540.0) % 360.0 - 180.0
     a = abs(delta)
@@ -1936,9 +1935,508 @@ def _raise_no_path(G, start_node, end_node, filter_status, G_filtered, mode="wal
             "骑行无法到达该地点（附近可能只有台阶/陡坡），建议切换步行～"
         )
     raise RouteNoPathError(
-        f"该两点之间没有完全在校内的步行路线，"
-        f"可能需要经过校外市政道路。"
-        f"可试试选择附近的其他校门或地点作为起终点。"
+        "该两点之间没有完全在校内的步行路线，"
+        "可能需要经过校外市政道路。"
+        "可试试选择附近的其他校门或地点作为起终点。"
+    )
+
+
+@dataclass(slots=True)
+class _RoutePreparation:
+    constraints: dict
+    disable_hard_filter: bool
+    max_distance_m: float | None
+    max_duration_s: float | None
+    mode: str
+    detour_cap: float
+    resolved_weights: dict
+    weather_applied: bool
+    annotation_degraded: Any
+    graph: nx.MultiDiGraph
+    filter_status: str
+    norm_lengths: dict
+    max_len: float
+    penalty_map: dict
+    duration_penalty_map: dict
+    road_conditions_applied: int
+    outside_penalty: float
+    edge_weight: Callable
+    graph_prepare_ms: float
+
+
+@dataclass(slots=True)
+class _RoutePathSelection:
+    shortest: list
+    shortest_edges: list
+    recommended: list
+    recommended_edges: list
+    recommended_len: float
+    shortest_len: float
+    recommended_duration: float
+    shortest_duration: float
+    dijkstra_runs: int
+    length_capped: bool
+    hard_budget_fallback: bool
+    shortest_baseline_feasible: bool
+
+
+@dataclass(slots=True)
+class _ParetoRouteSelection:
+    recommended: list
+    recommended_edges: list
+    recommended_len: float
+    recommended_duration: float
+    length_capped: bool
+    decision: dict
+    frontier: dict | None
+
+
+def _prepare_route(
+    G: nx.MultiDiGraph,
+    start_node: int,
+    end_node: int,
+    constraints: Optional[dict],
+    weights: Optional[dict],
+    mode: str,
+    road_conditions: Optional[list],
+    weather_info: Optional[dict],
+    disable_hard_filter: bool,
+    strategy_name: str,
+    prepared,
+    detour_cap: float,
+    timing_started: float,
+) -> _RoutePreparation:
+    """Build the mode-filtered graph, effective penalties and route cost."""
+    constraints = constraints or {}
+    max_distance_m = positive_budget(constraints, "max_distance_m")
+    max_duration_s = positive_budget(constraints, "max_duration_s")
+    mode = normalize_mode(mode)
+
+    if strategy_name == "shortest":
+        resolved_weights = {"distance": 1.0, "slope": 0.0, "scenery": 0.0}
+        detour_cap = 1.0
+    elif strategy_name == "greenery" and weights is None:
+        resolved_weights = {
+            "distance": 0.35, "slope": 0.05, "scenery": 0.1, "greenery": 0.5,
+        }
+    elif weights is None:
+        resolved_weights = dict(MODE_DEFAULT_WEIGHTS[mode])
+    else:
+        resolved_weights = resolve_weights(weights)
+
+    weather_penalty = {}
+    weather_applied = False
+    if weather_info:
+        try:
+            from spatial.weather import classify_weather
+            weather_applied = bool(classify_weather(weather_info).get("label"))
+        except Exception as exc:
+            logger.warning("天气分类失败，跳过: %s", exc)
+
+    annotation_degraded = _should_degrade_annotations()
+    if prepared is None:
+        from spatial.routing_index import get_routing_index
+        prepared = get_routing_index(G).for_mode(mode)
+    G_mode = prepared.graph
+    mode_status = prepared.mode_status
+    mode_penalty = dict(prepared.mode_penalty)
+    max_len = prepared.max_len
+    norm_lengths = prepared.norm_lengths
+
+    if start_node not in G_mode or end_node not in G_mode:
+        _raise_no_path(G, start_node, end_node, mode_status, G_mode, mode=mode)
+
+    road_penalty = {}
+    road_conditions_applied = 0
+    closed_edges = set()
+    if road_conditions is None:
+        from spatial.road_conditions import list_conditions
+        road_conditions = list_conditions(strict=True)
+    if road_conditions:
+        from spatial.road_conditions import apply_conditions_to_graph
+        G_mode, road_penalty, closed_edges, road_conditions_applied = (
+            apply_conditions_to_graph(G_mode, road_conditions, mode, strict=True)
+        )
+        if closed_edges:
+            mode_status = f"{mode_status}+road_closure"
+        if road_penalty:
+            mode_status = f"{mode_status}+road_penalty"
+        if start_node not in G_mode or end_node not in G_mode:
+            _raise_no_path(G, start_node, end_node, f"{mode_status}+road_blocked", G_mode, mode=mode)
+
+    if disable_hard_filter:
+        G_filtered, filter_status, constraint_penalty = G_mode, "no_filter", {}
+    else:
+        G_filtered, filter_status, constraint_penalty = _filter_by_constraints(G_mode, constraints)
+
+    if weather_info:
+        try:
+            from spatial.weather import weather_slope_penalty
+            slope_pen = weather_slope_penalty(weather_info)
+            if slope_pen:
+                for u, v, k, data in G_filtered.edges(keys=True, data=True):
+                    lvl = data.get("slope_level", 3)
+                    mult = slope_pen.get(lvl)
+                    if mult:
+                        weather_penalty[(u, v, k)] = mult
+        except Exception as exc:
+            logger.warning("天气湿滑惩罚应用失败，跳过: %s", exc)
+
+    penalty_map = _merge_penalty_maps(mode_penalty, road_penalty)
+    penalty_map = _merge_penalty_maps(penalty_map, weather_penalty)
+    penalty_map = _merge_penalty_maps(penalty_map, constraint_penalty)
+    duration_penalty_map = _merge_penalty_maps(road_penalty, weather_penalty)
+
+    if mode == "walk":
+        status_parts = [mode_status] if mode_status != "no_filter" else []
+        if filter_status != "no_filter":
+            status_parts.append(filter_status)
+        if annotation_degraded is not None:
+            status_parts.append(annotation_degraded)
+        filter_status = "+".join(status_parts) if status_parts else "no_filter"
+    else:
+        status_parts = [mode_status]
+        if filter_status != "no_filter":
+            status_parts.append(filter_status)
+        if annotation_degraded is not None:
+            status_parts.append(annotation_degraded)
+        filter_status = "+".join(status_parts)
+
+    outside_penalty = MODE_OUTSIDE_ROAD_PENALTY[mode]
+    edge_weight = _edge_cost_factory(
+        G_filtered, norm_lengths, resolved_weights, penalty_map,
+        annotation_degraded, outside_road_penalty=outside_penalty,
+    )
+    graph_prepare_ms = (time.perf_counter() - timing_started) * 1000
+    return _RoutePreparation(
+        constraints=constraints,
+        disable_hard_filter=disable_hard_filter,
+        max_distance_m=max_distance_m,
+        max_duration_s=max_duration_s,
+        mode=mode,
+        detour_cap=detour_cap,
+        resolved_weights=resolved_weights,
+        weather_applied=weather_applied,
+        annotation_degraded=annotation_degraded,
+        graph=G_filtered,
+        filter_status=filter_status,
+        norm_lengths=norm_lengths,
+        max_len=max_len,
+        penalty_map=penalty_map,
+        duration_penalty_map=duration_penalty_map,
+        road_conditions_applied=road_conditions_applied,
+        outside_penalty=outside_penalty,
+        edge_weight=edge_weight,
+        graph_prepare_ms=graph_prepare_ms,
+    )
+
+
+def _within_route_budget(length_m: float, duration_min: float,
+                         max_distance_m: float | None,
+                         max_duration_s: float | None) -> bool:
+    return ((max_distance_m is None or length_m <= max_distance_m + 0.15)
+            and (max_duration_s is None or duration_min * 60 <= max_duration_s + 3))
+
+
+def _select_scalar_routes(
+    G: nx.MultiDiGraph,
+    start_node: int,
+    end_node: int,
+    preparation: _RoutePreparation,
+    strategy_name: str,
+    reuse_exact_shortest_edges,
+) -> _RoutePathSelection:
+    """Find the shortest baseline and budget-checked scalar recommendation."""
+    graph = preparation.graph
+    reusable_edges = None
+    if (strategy_name == "shortest"
+            and preparation.max_distance_m is None
+            and preparation.max_duration_s is None
+            and isinstance(reuse_exact_shortest_edges, (list, tuple))):
+        candidate_edges = [tuple(edge) for edge in reuse_exact_shortest_edges
+                           if isinstance(edge, (list, tuple)) and len(edge) == 3]
+        previous_node = start_node
+        if len(candidate_edges) == len(reuse_exact_shortest_edges):
+            valid_chain = True
+            for u, v, key in candidate_edges:
+                if u != previous_node or not graph.has_edge(u, v, key):
+                    valid_chain = False
+                    break
+                previous_node = v
+            if valid_chain and previous_node == end_node:
+                reusable_edges = candidate_edges
+
+    if reusable_edges is not None:
+        shortest_edges = reusable_edges
+        shortest = [start_node, *(edge[1] for edge in shortest_edges)]
+        dijkstra_runs = 0
+    else:
+        try:
+            shortest, shortest_edges = _run_path(
+                graph, start_node, end_node, _length_weight,
+            )
+        except nx.NetworkXNoPath:
+            filter_status = preparation.filter_status
+            if (preparation.constraints.get("slope") == "avoid"
+                    and not preparation.disable_hard_filter):
+                filter_status = f"{filter_status}+slope_avoid"
+            _raise_no_path(G, start_node, end_node, filter_status, graph, mode=preparation.mode)
+        dijkstra_runs = 1
+
+    if strategy_name == "shortest":
+        recommended, recommended_edges = shortest, shortest_edges
+    else:
+        try:
+            recommended, recommended_edges = _run_path(
+                graph, start_node, end_node, preparation.edge_weight,
+            )
+            dijkstra_runs += 1
+        except nx.NetworkXNoPath:
+            filter_status = preparation.filter_status
+            if (preparation.constraints.get("slope") == "avoid"
+                    and not preparation.disable_hard_filter):
+                filter_status = f"{filter_status}+slope_avoid"
+            _raise_no_path(G, start_node, end_node, filter_status, graph, mode=preparation.mode)
+
+    recommended_len = _path_length(G, recommended, recommended_edges)
+    shortest_len = _path_length(G, shortest, shortest_edges)
+    length_capped = False
+    length_limit = shortest_len * max(1.0, float(preparation.detour_cap))
+    if strategy_name != "shortest" and shortest_len > 0 and recommended_len > length_limit:
+        length_capped = True
+        logger.info(
+            "推荐路径 %.0fm 超过最短路径 %.0fm 的 %.2f 倍上限，开始收敛偏好",
+            recommended_len, shortest_len, preparation.detour_cap,
+        )
+        for factor in (0.75, 0.50, 0.25):
+            candidate_weights = _interpolate_to_distance(preparation.resolved_weights, factor)
+            candidate_weight = _edge_cost_factory(
+                graph,
+                preparation.norm_lengths,
+                candidate_weights,
+                preparation.penalty_map,
+                preparation.annotation_degraded,
+                outside_road_penalty=preparation.outside_penalty,
+            )
+            candidate, candidate_edges = _run_path(
+                graph, start_node, end_node, candidate_weight,
+            )
+            dijkstra_runs += 1
+            candidate_len = _path_length(G, candidate, candidate_edges)
+            if candidate_len <= length_limit:
+                recommended, recommended_edges = candidate, candidate_edges
+                recommended_len = candidate_len
+                break
+        else:
+            recommended, recommended_edges = shortest, shortest_edges
+            recommended_len = shortest_len
+
+    recommended_duration = estimate_duration_min(
+        None, preparation.mode, G=G, route_nodes=recommended,
+        route_edges=recommended_edges, penalty_map=preparation.duration_penalty_map,
+    )
+    shortest_duration = estimate_duration_min(
+        None, preparation.mode, G=G, route_nodes=shortest,
+        route_edges=shortest_edges, penalty_map=preparation.duration_penalty_map,
+    )
+
+    max_distance_m = preparation.max_distance_m
+    max_duration_s = preparation.max_duration_s
+    hard_budget_fallback = False
+    if not _within_route_budget(
+            recommended_len, recommended_duration, max_distance_m, max_duration_s):
+        feasible = _budgeted_path(
+            graph, start_node, end_node, mode=preparation.mode,
+            penalty_map=preparation.penalty_map, edge_weight=preparation.edge_weight,
+            max_distance_m=max_distance_m, max_duration_s=max_duration_s,
+            duration_penalty_map=preparation.duration_penalty_map,
+        )
+        if feasible is None:
+            limit_name = ("距离和时间" if max_distance_m is not None and max_duration_s is not None
+                          else "距离" if max_distance_m is not None else "时间")
+            raise ValueError(f"当前条件下没有满足{limit_name}上限的可通行路线。")
+        recommended, recommended_edges = feasible
+        recommended_len = _path_length(G, recommended, recommended_edges)
+        recommended_duration = estimate_duration_min(
+            None, preparation.mode, G=G, route_nodes=recommended,
+            route_edges=recommended_edges, penalty_map=preparation.duration_penalty_map,
+        )
+        if not _within_route_budget(
+                recommended_len, recommended_duration, max_distance_m, max_duration_s):
+            raise BudgetSearchIncomplete("预算路线与公开估时结果不一致，暂时无法确认可行路线。")
+        hard_budget_fallback = True
+    shortest_baseline_feasible = _within_route_budget(
+        shortest_len, shortest_duration, max_distance_m, max_duration_s,
+    )
+
+    return _RoutePathSelection(
+        shortest=shortest,
+        shortest_edges=shortest_edges,
+        recommended=recommended,
+        recommended_edges=recommended_edges,
+        recommended_len=recommended_len,
+        shortest_len=shortest_len,
+        recommended_duration=recommended_duration,
+        shortest_duration=shortest_duration,
+        dijkstra_runs=dijkstra_runs,
+        length_capped=length_capped,
+        hard_budget_fallback=hard_budget_fallback,
+        shortest_baseline_feasible=shortest_baseline_feasible,
+    )
+
+
+def _select_pareto_routes(
+    G: nx.MultiDiGraph,
+    start_node: int,
+    end_node: int,
+    preparation: _RoutePreparation,
+    scalar_selection: _RoutePathSelection,
+    strategy_name: str,
+    include_pareto_frontier: bool,
+    frontier_detour_cap: Optional[float],
+    max_pareto_labels: int,
+    use_pareto_decision: Optional[bool],
+) -> _ParetoRouteSelection | None:
+    use_pareto = include_pareto_frontier or (
+        use_pareto_decision is not False and strategy_name in {
+            "recommended", "scenery", "flat", "greenery",
+        }
+    )
+    if not use_pareto:
+        return None
+
+    include_greenery_objective = (
+        strategy_name == "greenery" or preparation.resolved_weights.get("greenery", 0.0) > 0
+    )
+    greenery_policy = strategy_name == "greenery"
+    frontier_cap = (preparation.detour_cap if frontier_detour_cap is None
+                    else frontier_detour_cap)
+    frontier_distance_limit = preparation.max_distance_m
+    # Keep the route strategy's detour guard when the shortest route is feasible.
+    # If it is not, the explicit user budget is the bound.
+    if scalar_selection.shortest_baseline_feasible and scalar_selection.shortest_len > 0:
+        detour_limit = scalar_selection.shortest_len * max(1.0, float(frontier_cap))
+        frontier_distance_limit = (
+            min(frontier_distance_limit, detour_limit)
+            if frontier_distance_limit is not None else detour_limit
+        )
+    try:
+        frontier = _pareto_routes(
+            preparation.graph, start_node, end_node,
+            preparation.mode, preparation.duration_penalty_map,
+            max_distance_m=frontier_distance_limit,
+            max_duration_s=preparation.max_duration_s,
+            max_labels=max_pareto_labels,
+            include_greenery=include_greenery_objective,
+            greenery_policy=greenery_policy,
+        )
+        feasible_frontier = [
+            route for route in frontier["routes"]
+            if _within_route_budget(
+                route["distance_m"], route["duration_min"],
+                preparation.max_distance_m, preparation.max_duration_s,
+            )
+        ]
+        if not feasible_frontier:
+            raise BudgetSearchIncomplete(
+                "非支配路线搜索没有找到满足当前距离、时间和绕行限制的完整路线。",
+                labels_generated=frontier["labels_generated"],
+            )
+    except BudgetSearchIncomplete as exc:
+        # Keep the already-computed, budget-checked scalar route available.
+        # Never present a truncated search as a complete Pareto frontier.
+        pareto_decision = {
+            "algorithm": "exact_multiobjective_label_setting",
+            "status": "incomplete",
+            "reason": str(exc),
+            "labels_generated": getattr(exc, "labels_generated", 0),
+            "fallback": "previously_verified_scalar_strategy_route",
+            "field_truth_verified": False,
+        }
+        pareto_frontier = None
+        if include_pareto_frontier:
+            pareto_frontier = {
+                "status": "incomplete",
+                "reason": str(exc),
+                "objective_names": list(
+                    (_GREENERY_STRATEGY_BUDGET_OBJECTIVES
+                     if preparation.max_duration_s is not None else _GREENERY_STRATEGY_OBJECTIVES)
+                    if greenery_policy else _GREENERY_PARETO_OBJECTIVES
+                    if include_greenery_objective
+                    else _PARETO_OBJECTIVES
+                ),
+                "labels_generated": getattr(exc, "labels_generated", 0),
+                "field_truth_verified": False,
+            }
+        return _ParetoRouteSelection(
+            recommended=scalar_selection.recommended,
+            recommended_edges=scalar_selection.recommended_edges,
+            recommended_len=scalar_selection.recommended_len,
+            recommended_duration=scalar_selection.recommended_duration,
+            length_capped=scalar_selection.length_capped,
+            decision=pareto_decision,
+            frontier=pareto_frontier,
+        )
+
+    selected, selection_rule = _select_pareto_route(
+        feasible_frontier, strategy_name, preparation.resolved_weights,
+    )
+    recommended = selected["nodes"]
+    recommended_edges = selected["edges"]
+    recommended_len = selected["distance_m"]
+    recommended_duration = selected["duration_min"]
+    if not _within_route_budget(
+            recommended_len, recommended_duration,
+            preparation.max_distance_m, preparation.max_duration_s):
+        raise BudgetSearchIncomplete(
+            "所选非支配路线与公开距离或用时上限规则不一致。",
+            labels_generated=frontier["labels_generated"],
+        )
+    length_capped = scalar_selection.length_capped or bool(
+        scalar_selection.shortest_len > 0
+        and recommended_len > scalar_selection.shortest_len * max(
+            1.0, float(preparation.detour_cap),
+        ) + 0.15
+    )
+    pareto_decision = {
+        "algorithm": "exact_multiobjective_label_setting",
+        "status": "complete",
+        "objective_names": frontier["objective_names"],
+        "frontier_size": len(feasible_frontier),
+        "labels_generated": frontier["labels_generated"],
+        "selection_rule": selection_rule,
+        "detour_cap": float(frontier_cap),
+        "field_truth_verified": False,
+        "unknown_annotation_m": round(selected["unknown_annotation_m"], 1),
+        "outside_road_m": round(selected["outside_road_m"], 1),
+    }
+    pareto_frontier = None
+    if include_pareto_frontier:
+        representatives = _pareto_representatives(feasible_frontier)
+        for alternative in representatives:
+            summary = path_environment_summary(
+                G, alternative["nodes"], alternative["edges"],
+            )
+            alternative.update({
+                "greenery_level_avg": summary["greenery_level_avg"],
+                "greenery_ndvi_avg": summary["greenery_ndvi_avg"],
+                "greenery_coverage": summary["greenery_coverage"],
+            })
+        pareto_frontier = {
+            "status": "complete",
+            "objective_names": frontier["objective_names"],
+            "frontier_size": len(feasible_frontier),
+            "labels_generated": frontier["labels_generated"],
+            "alternatives": representatives,
+        }
+    return _ParetoRouteSelection(
+        recommended=recommended,
+        recommended_edges=recommended_edges,
+        recommended_len=recommended_len,
+        recommended_duration=recommended_duration,
+        length_capped=length_capped,
+        decision=pareto_decision,
+        frontier=pareto_frontier,
     )
 
 
@@ -2010,354 +2508,55 @@ def compute_route(
         ValueError: 起终点不可达时
     """
     timing_started = time.perf_counter()
-    constraints = constraints or {}
-    max_distance_m = positive_budget(constraints, "max_distance_m")
-    max_duration_s = positive_budget(constraints, "max_duration_s")
-    mode = normalize_mode(mode)
-
-    if strategy_name == "shortest":
-        resolved_weights = {"distance": 1.0, "slope": 0.0, "scenery": 0.0}
-        detour_cap = 1.0
-    elif strategy_name == "greenery" and weights is None:
-        resolved_weights = {
-            "distance": 0.35, "slope": 0.05, "scenery": 0.1, "greenery": 0.5,
-        }
-    elif weights is None:
-        resolved_weights = dict(MODE_DEFAULT_WEIGHTS[mode])
-    else:
-        resolved_weights = resolve_weights(weights)
-
-    # 天气只提供状态与路段安全惩罚，不修改默认或用户指定的偏好权重。
-    weather_penalty = {}
-    weather_applied = False
-    if weather_info:
-        try:
-            from spatial.weather import classify_weather
-            weather_applied = bool(classify_weather(weather_info).get("label"))
-        except Exception as e:
-            logger.warning("天气分类失败，跳过: %s", e)
-
-    annotation_degraded = _should_degrade_annotations()
-
-    # 1) 出行方式过滤（所有模式先剔真校外边；bike/drive 再按方式删边+删孤立节点）
-    if prepared is None:
-        from spatial.routing_index import get_routing_index
-        prepared = get_routing_index(G).for_mode(mode)
-    G_mode = prepared.graph
-    mode_status = prepared.mode_status
-    mode_penalty = dict(prepared.mode_penalty)
-    max_len = prepared.max_len
-    norm_lengths = prepared.norm_lengths
-
-    # 起终点在过滤后被作为孤立节点移除（如驾车时起终点只连台阶/步行道，
-    # 或步行时起终点只连校外路段）→ 该方式不可达，给友好提示
-    if start_node not in G_mode or end_node not in G_mode:
-        _raise_no_path(G, start_node, end_node, mode_status, G_mode, mode=mode)
-
-    # 1.5) 特殊路况处理：按 CONDITION_EFFECTS 分模式施加硬封/软惩罚
-    # （道路封闭、深积水等对步行同样不可通行，不再豁免步行模式）
-    road_penalty = {}
-    road_conditions_applied = 0
-    closed_edges = set()
-    if road_conditions is None:
-        from spatial.road_conditions import list_conditions
-        road_conditions = list_conditions(strict=True)
-    if road_conditions:
-        from spatial.road_conditions import apply_conditions_to_graph
-        G_mode, road_penalty, closed_edges, road_conditions_applied = (
-            apply_conditions_to_graph(G_mode, road_conditions, mode, strict=True)
-        )
-        if closed_edges:
-            mode_status = f"{mode_status}+road_closure"
-        if road_penalty:
-            mode_status = f"{mode_status}+road_penalty"
-        # 路况封闭边可能导致起终点变成孤立节点
-        if start_node not in G_mode or end_node not in G_mode:
-            _raise_no_path(G, start_node, end_node, f"{mode_status}+road_blocked", G_mode, mode=mode)
-
-    # 2) 硬约束过滤（坡度等），在方式过滤图上进行
-    if disable_hard_filter:
-        G_filtered, filter_status, constraint_penalty = G_mode, "no_filter", {}
-    else:
-        G_filtered, filter_status, constraint_penalty = _filter_by_constraints(G_mode, constraints)
-
-    # 天气湿滑惩罚：雨雪天对陡坡/台阶边（slope_level 4/5）施加额外成本，智能避坡
-    if weather_info:
-        try:
-            from spatial.weather import weather_slope_penalty
-            slope_pen = weather_slope_penalty(weather_info)
-            if slope_pen:
-                for u, v, k, data in G_filtered.edges(keys=True, data=True):
-                    lvl = data.get("slope_level", 3)
-                    mult = slope_pen.get(lvl)
-                    if mult:
-                        weather_penalty[(u, v, k)] = mult
-        except Exception as e:
-            logger.warning("天气湿滑惩罚应用失败，跳过: %s", e)
-
-    # 方式惩罚 + 路况惩罚 + 天气惩罚 + 约束惩罚合并（同一 key 相乘）
-    penalty_map = _merge_penalty_maps(mode_penalty, road_penalty)
-    penalty_map = _merge_penalty_maps(penalty_map, weather_penalty)
-    penalty_map = _merge_penalty_maps(penalty_map, constraint_penalty)
-    # Mode/constraint penalties guide path choice, while ETA separately applies
-    # physical slope/step factors. Only real slowdown conditions affect time,
-    # otherwise steps and steep-bike penalties would be counted twice.
-    duration_penalty_map = _merge_penalty_maps(road_penalty, weather_penalty)
-
-    if mode == "walk":
-        status_parts = [mode_status] if mode_status != "no_filter" else []
-        if filter_status != "no_filter":
-            status_parts.append(filter_status)
-        if annotation_degraded is not None:
-            status_parts.append(annotation_degraded)
-        filter_status = "+".join(status_parts) if status_parts else "no_filter"
-    else:
-        status_parts = [mode_status]
-        if filter_status != "no_filter":
-            status_parts.append(filter_status)
-        if annotation_degraded is not None:
-            status_parts.append(annotation_degraded)
-        filter_status = "+".join(status_parts)
-
-    outside_penalty = MODE_OUTSIDE_ROAD_PENALTY[mode]
-
-    edge_weight = _edge_cost_factory(
-        G_filtered, norm_lengths, resolved_weights, penalty_map,
-        annotation_degraded, outside_road_penalty=outside_penalty,
+    preparation = _prepare_route(
+        G, start_node, end_node, constraints, weights, mode, road_conditions,
+        weather_info, disable_hard_filter, strategy_name, prepared, detour_cap,
+        timing_started,
     )
-
-    graph_prepare_ms = (time.perf_counter() - timing_started) * 1000
+    constraints = preparation.constraints
+    mode = preparation.mode
+    detour_cap = preparation.detour_cap
+    resolved_weights = preparation.resolved_weights
+    weather_applied = preparation.weather_applied
+    annotation_degraded = preparation.annotation_degraded
+    filter_status = preparation.filter_status
+    norm_lengths = preparation.norm_lengths
+    max_len = preparation.max_len
+    road_conditions_applied = preparation.road_conditions_applied
+    graph_prepare_ms = preparation.graph_prepare_ms
     path_search_started = time.perf_counter()
-
-    # 最短基线与推荐路线使用同一张已经完成方式、管制和硬约束过滤的图。
-    # 普通通勤直接复用这一次搜索，避免再运行一遍软成本 Dijkstra。
-    reusable_edges = None
-    if (strategy_name == "shortest" and max_distance_m is None and max_duration_s is None
-            and isinstance(reuse_exact_shortest_edges, (list, tuple))):
-        candidate_edges = [tuple(edge) for edge in reuse_exact_shortest_edges
-                           if isinstance(edge, (list, tuple)) and len(edge) == 3]
-        previous_node = start_node
-        if len(candidate_edges) == len(reuse_exact_shortest_edges):
-            valid_chain = True
-            for u, v, key in candidate_edges:
-                if u != previous_node or not G_filtered.has_edge(u, v, key):
-                    valid_chain = False
-                    break
-                previous_node = v
-            if valid_chain and previous_node == end_node:
-                reusable_edges = candidate_edges
-
-    if reusable_edges is not None:
-        shortest_edges = reusable_edges
-        shortest = [start_node, *(edge[1] for edge in shortest_edges)]
-        dijkstra_runs = 0
-    else:
-        try:
-            shortest, shortest_edges = _run_path(
-                G_filtered, start_node, end_node, _length_weight
-            )
-        except nx.NetworkXNoPath:
-            if constraints.get("slope") == "avoid" and not disable_hard_filter:
-                filter_status = f"{filter_status}+slope_avoid"
-            _raise_no_path(G, start_node, end_node, filter_status, G_filtered, mode=mode)
-        dijkstra_runs = 1
-
-    if strategy_name == "shortest":
-        recommended, recommended_edges = shortest, shortest_edges
-    else:
-        try:
-            recommended, recommended_edges = _run_path(
-                G_filtered, start_node, end_node, edge_weight
-            )
-            dijkstra_runs += 1
-        except nx.NetworkXNoPath:
-            if constraints.get("slope") == "avoid" and not disable_hard_filter:
-                filter_status = f"{filter_status}+slope_avoid"
-            _raise_no_path(G, start_node, end_node, filter_status, G_filtered, mode=mode)
-
-    recommended_len = _path_length(G, recommended, recommended_edges)
-    shortest_len = _path_length(G, shortest, shortest_edges)
-
-    length_capped = False
-    length_limit = shortest_len * max(1.0, float(detour_cap))
-    if strategy_name != "shortest" and shortest_len > 0 and recommended_len > length_limit:
-        length_capped = True
-        logger.info(
-            "推荐路径 %.0fm 超过最短路径 %.0fm 的 %.2f 倍上限，开始收敛偏好",
-            recommended_len, shortest_len, detour_cap,
-        )
-        for factor in (0.75, 0.50, 0.25):
-            candidate_weights = _interpolate_to_distance(resolved_weights, factor)
-            candidate_weight = _edge_cost_factory(
-                G_filtered,
-                norm_lengths,
-                candidate_weights,
-                penalty_map,
-                annotation_degraded,
-                outside_road_penalty=outside_penalty,
-            )
-            candidate, candidate_edges = _run_path(
-                G_filtered, start_node, end_node, candidate_weight
-            )
-            dijkstra_runs += 1
-            candidate_len = _path_length(G, candidate, candidate_edges)
-            if candidate_len <= length_limit:
-                recommended, recommended_edges = candidate, candidate_edges
-                recommended_len = candidate_len
-                break
-        else:
-            recommended, recommended_edges = shortest, shortest_edges
-            recommended_len = shortest_len
-
-    recommended_duration = estimate_duration_min(
-        None, mode, G=G, route_nodes=recommended,
-        route_edges=recommended_edges, penalty_map=duration_penalty_map,
+    path_selection = _select_scalar_routes(
+        G, start_node, end_node, preparation, strategy_name,
+        reuse_exact_shortest_edges,
     )
-    shortest_duration = estimate_duration_min(
-        None, mode, G=G, route_nodes=shortest,
-        route_edges=shortest_edges, penalty_map=duration_penalty_map,
+    shortest = path_selection.shortest
+    shortest_edges = path_selection.shortest_edges
+    recommended = path_selection.recommended
+    recommended_edges = path_selection.recommended_edges
+    recommended_len = path_selection.recommended_len
+    shortest_len = path_selection.shortest_len
+    recommended_duration = path_selection.recommended_duration
+    shortest_duration = path_selection.shortest_duration
+    dijkstra_runs = path_selection.dijkstra_runs
+    length_capped = path_selection.length_capped
+    hard_budget_fallback = path_selection.hard_budget_fallback
+    shortest_baseline_feasible = path_selection.shortest_baseline_feasible
+
+    pareto_selection = _select_pareto_routes(
+        G, start_node, end_node, preparation, path_selection,
+        strategy_name, include_pareto_frontier, frontier_detour_cap,
+        max_pareto_labels, use_pareto_decision,
     )
-
-    def within_budget(length_m, duration_min):
-        return ((max_distance_m is None or length_m <= max_distance_m + 0.15)
-                and (max_duration_s is None or duration_min * 60 <= max_duration_s + 3))
-
-    hard_budget_fallback = False
-    if not within_budget(recommended_len, recommended_duration):
-        feasible = _budgeted_path(
-            G_filtered, start_node, end_node, mode=mode,
-            penalty_map=penalty_map, edge_weight=edge_weight,
-            max_distance_m=max_distance_m, max_duration_s=max_duration_s,
-            duration_penalty_map=duration_penalty_map,
-        )
-        if feasible is None:
-            limit_name = ("距离和时间" if max_distance_m is not None and max_duration_s is not None
-                          else "距离" if max_distance_m is not None else "时间")
-            raise ValueError(f"当前条件下没有满足{limit_name}上限的可通行路线。")
-        recommended, recommended_edges = feasible
-        recommended_len = _path_length(G, recommended, recommended_edges)
-        recommended_duration = estimate_duration_min(
-            None, mode, G=G, route_nodes=recommended,
-            route_edges=recommended_edges, penalty_map=duration_penalty_map,
-        )
-        if not within_budget(recommended_len, recommended_duration):
-            raise BudgetSearchIncomplete("预算路线与公开估时结果不一致，暂时无法确认可行路线。")
-        hard_budget_fallback = True
-    shortest_baseline_feasible = within_budget(shortest_len, shortest_duration)
-
     pareto_decision = None
     pareto_frontier = None
-    use_pareto = include_pareto_frontier or (
-        use_pareto_decision is not False and strategy_name in {
-            "recommended", "scenery", "flat", "greenery",
-        }
-    )
-    include_greenery_objective = (
-        strategy_name == "greenery" or resolved_weights.get("greenery", 0.0) > 0
-    )
-    greenery_policy = strategy_name == "greenery"
-    if use_pareto:
-        frontier_cap = (detour_cap if frontier_detour_cap is None
-                        else frontier_detour_cap)
-        frontier_distance_limit = max_distance_m
-        # Preserve the route strategy's detour guard when the shortest route is
-        # itself feasible. If it is not, the explicit user budget is the bound;
-        # do not make an impossible shortest route a hidden feasibility gate.
-        if shortest_baseline_feasible and shortest_len > 0:
-            detour_limit = shortest_len * max(1.0, float(frontier_cap))
-            frontier_distance_limit = (
-                min(frontier_distance_limit, detour_limit)
-                if frontier_distance_limit is not None else detour_limit
-            )
-        try:
-            frontier = _pareto_routes(
-                G_filtered, start_node, end_node, mode, duration_penalty_map,
-                max_distance_m=frontier_distance_limit,
-                max_duration_s=max_duration_s,
-                max_labels=max_pareto_labels,
-                include_greenery=include_greenery_objective,
-                greenery_policy=greenery_policy,
-            )
-            feasible_frontier = [route for route in frontier["routes"] if within_budget(
-                route["distance_m"], route["duration_min"],
-            )]
-            if not feasible_frontier:
-                raise BudgetSearchIncomplete(
-                    "非支配路线搜索没有找到满足当前距离、时间和绕行限制的完整路线。",
-                    labels_generated=frontier["labels_generated"],
-                )
-        except BudgetSearchIncomplete as exc:
-            # Keep the already-computed, budget-checked scalar route available.
-            # Never present a truncated search as a complete Pareto frontier.
-            pareto_decision = {
-                "algorithm": "exact_multiobjective_label_setting",
-                "status": "incomplete",
-                "reason": str(exc),
-                "labels_generated": getattr(exc, "labels_generated", 0),
-                "fallback": "previously_verified_scalar_strategy_route",
-                "field_truth_verified": False,
-            }
-            if include_pareto_frontier:
-                pareto_frontier = {
-                    "status": "incomplete",
-                    "reason": str(exc),
-                    "objective_names": list(
-                        (_GREENERY_STRATEGY_BUDGET_OBJECTIVES
-                         if max_duration_s is not None else _GREENERY_STRATEGY_OBJECTIVES)
-                        if greenery_policy else _GREENERY_PARETO_OBJECTIVES
-                        if include_greenery_objective
-                        else _PARETO_OBJECTIVES
-                    ),
-                    "labels_generated": getattr(exc, "labels_generated", 0),
-                    "field_truth_verified": False,
-                }
-        else:
-            selected, selection_rule = _select_pareto_route(
-                feasible_frontier, strategy_name, resolved_weights,
-            )
-            recommended = selected["nodes"]
-            recommended_edges = selected["edges"]
-            recommended_len = selected["distance_m"]
-            recommended_duration = selected["duration_min"]
-            if not within_budget(recommended_len, recommended_duration):
-                raise BudgetSearchIncomplete(
-                    "所选非支配路线与公开距离或用时上限规则不一致。",
-                    labels_generated=frontier["labels_generated"],
-                )
-            length_capped = length_capped or bool(
-                shortest_len > 0
-                and recommended_len > shortest_len * max(1.0, float(detour_cap)) + 0.15
-            )
-            pareto_decision = {
-                "algorithm": "exact_multiobjective_label_setting",
-                "status": "complete",
-                "objective_names": frontier["objective_names"],
-                "frontier_size": len(feasible_frontier),
-                "labels_generated": frontier["labels_generated"],
-                "selection_rule": selection_rule,
-                "detour_cap": float(frontier_cap),
-                "field_truth_verified": False,
-                "unknown_annotation_m": round(selected["unknown_annotation_m"], 1),
-                "outside_road_m": round(selected["outside_road_m"], 1),
-            }
-            if include_pareto_frontier:
-                representatives = _pareto_representatives(feasible_frontier)
-                for alternative in representatives:
-                    summary = path_environment_summary(
-                        G, alternative["nodes"], alternative["edges"],
-                    )
-                    alternative.update({
-                        "greenery_level_avg": summary["greenery_level_avg"],
-                        "greenery_ndvi_avg": summary["greenery_ndvi_avg"],
-                        "greenery_coverage": summary["greenery_coverage"],
-                    })
-                pareto_frontier = {
-                    "status": "complete",
-                    "objective_names": frontier["objective_names"],
-                    "frontier_size": len(feasible_frontier),
-                    "labels_generated": frontier["labels_generated"],
-                    "alternatives": representatives,
-                }
+    if pareto_selection is not None:
+        recommended = pareto_selection.recommended
+        recommended_edges = pareto_selection.recommended_edges
+        recommended_len = pareto_selection.recommended_len
+        recommended_duration = pareto_selection.recommended_duration
+        length_capped = pareto_selection.length_capped
+        pareto_decision = pareto_selection.decision
+        pareto_frontier = pareto_selection.frontier
 
     path_search_ms = (time.perf_counter() - path_search_started) * 1000
     response_build_started = time.perf_counter()

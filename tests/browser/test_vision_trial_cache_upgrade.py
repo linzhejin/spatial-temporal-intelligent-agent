@@ -27,11 +27,16 @@ def test_manager_assets_survive_real_cache_upgrade_and_rollback(tmp_path):
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as bundle:
         bundle.extractall(baseline_root, filter="data")
     old, new = baseline_root / "static", repo / "static"
-    cache_name = lambda root: re.search(r"var CACHE_NAME = '([^']+)'",
-                                        (root / "sw.js").read_text(encoding="utf8")).group(1)
+    def cache_name(root):
+        source = (root / "sw.js").read_text(encoding="utf8")
+        return re.search(r"var CACHE_NAME = '([^']+)'", source).group(1)
+
     old_cache, new_cache = cache_name(old), cache_name(new)
-    manager_asset = lambda root: re.search(r'src="(/js/manager\.js\?[^\"]+)"',
-                                           (root / "manager.html").read_text(encoding="utf8")).group(1)
+
+    def manager_asset(root):
+        html = (root / "manager.html").read_text(encoding="utf8")
+        return re.search(r'src="(/js/manager\.js\?[^\"]+)"', html).group(1)
+
     old_asset, new_asset = manager_asset(old), manager_asset(new)
     assert old_cache != new_cache
     # A deployed checkout gives the incoming files newer mtimes. Git archives

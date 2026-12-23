@@ -207,12 +207,12 @@ def main():
             print(f"        返回 {len(raw1)} 条")
 
             # ② place/around 按类型码
-            print(f"  [2/3] place/around 网格化 (types) ...")
+            print("  [2/3] place/around 网格化 (types) ...")
             raw2 = fetch_by_grid(client, key, polygon, types=TYPE_CODES)
             print(f"        返回 {len(raw2)} 条")
 
             # ③ place/around 按关键词
-            print(f"  [3/3] place/around 关键词补搜 ...")
+            print("  [3/3] place/around 关键词补搜 ...")
             raw3 = fetch_by_grid(client, key, polygon, keywords=KEYWORDS)
             print(f"        返回 {len(raw3)} 条")
 
@@ -256,7 +256,7 @@ def main():
                 }
                 stats["kept"] += 1
 
-    print(f"\n===== 拉取完成 =====")
+    print("\n===== 拉取完成 =====")
     print(f"原始 {stats['raw']} 条 → 过滤 {stats['filtered_out']} 条 → 保留 {stats['kept']} 条")
 
     # 合并
@@ -277,7 +277,7 @@ def main():
             "type": c["category"],
             "campus": c["campus"],
             "category": c["category"],
-            "description": old.get("description", c["address"] or f"武汉大学校园内地点。"),
+            "description": old.get("description", c["address"] or "武汉大学校园内地点。"),
             "season_tags": old.get("season_tags", ["all"]),
             "scenery_score": old.get("scenery_score", 1),
             "source": f"amap:{c['amap_id']}",

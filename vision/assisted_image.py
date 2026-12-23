@@ -79,11 +79,12 @@ def _analyze_assisted_flood_image(media_path, media_kind, anchor_gcj, *,
     traffic_result = None
     if traffic_required:
         if detector_factory is None:
-            detector_factory = lambda: OnnxDetector(
-                config.VISION_MODEL_PATH,
-                model_id=getattr(config, "VISION_MODEL_ID", "visdrone-rtdetrv4-s"),
-                model_version=getattr(config, "VISION_MODEL_REVISION", "unspecified"),
-            )
+            def detector_factory():
+                return OnnxDetector(
+                    config.VISION_MODEL_PATH,
+                    model_id=getattr(config, "VISION_MODEL_ID", "visdrone-rtdetrv4-s"),
+                    model_version=getattr(config, "VISION_MODEL_REVISION", "unspecified"),
+                )
         traffic_detector = None
         try:
             traffic_detector = detector_factory()

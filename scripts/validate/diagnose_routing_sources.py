@@ -17,23 +17,23 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import logging
-from pathlib import Path
 import random
 import sys
+from pathlib import Path
+
+import networkx as nx
+from pyproj import Geod, Transformer
+from shapely.geometry import LineString
+from shapely.ops import transform
+from shapely.wkt import loads as wkt_loads
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-import networkx as nx
-from pyproj import Geod, Transformer
-from shapely.geometry import LineString, Point
-from shapely.ops import transform
-from shapely.wkt import loads as wkt_loads
-
-from spatial.coord_transform import gcj02_to_wgs84
-from spatial.network import _merge_annotations, get_nearest_node, load_or_download_network
-from spatial.poi import get_poi
-from spatial import routing
+from spatial.coord_transform import gcj02_to_wgs84  # noqa: E402
+from spatial.network import _merge_annotations, get_nearest_node, load_or_download_network  # noqa: E402
+from spatial.poi import get_poi  # noqa: E402
+from spatial import routing  # noqa: E402
 
 GEOD = Geod(ellps="WGS84")
 PROJECT = Transformer.from_crs(4326, 32650, always_xy=True).transform

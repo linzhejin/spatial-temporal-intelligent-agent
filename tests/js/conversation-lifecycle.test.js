@@ -78,9 +78,15 @@ function harness(storage = new Map(), nativeSession = null) {
         fetch: async () => ({ ok: true, json: async () => ({ data: {} }) }),
     });
     const source = fs.readFileSync(require.resolve('../../static/js/app.js'), 'utf8');
+    const voiceHoldSource = fs.readFileSync(require.resolve('../../static/js/voice-hold.js'), 'utf8');
+    const roadConditionSource = fs.readFileSync(require.resolve('../../static/js/road-condition-flow.js'), 'utf8');
+    const candidateCardsSource = fs.readFileSync(require.resolve('../../static/js/candidate-cards.js'), 'utf8');
     const marker = "    if (document.readyState === 'loading') {";
     const end = source.indexOf(marker);
     assert.ok(end > 0);
+    vm.runInContext(voiceHoldSource, context);
+    vm.runInContext(roadConditionSource, context);
+    vm.runInContext(candidateCardsSource, context);
     vm.runInContext(source.slice(0,end) + `
         var realApiRequest = apiRequest;
         var realRenderRoute = renderRoute;
@@ -124,7 +130,7 @@ function harness(storage = new Map(), nativeSession = null) {
             setMapPoint: setMapPoint,
             refreshPage: refreshPage,
             setTravelMode: setTravelMode,
-            checkRoadConditionVersion: checkRouteConditionVersion,
+            checkRoadConditionVersion: roadConditionFlow.checkRouteConditionVersion,
             loadRoadConditions: loadAndRenderRoadConditions,
             submitRoadReport: handleRoadReportSubmit,
             roadConditionEffect: getRoadConditionModeEffect,

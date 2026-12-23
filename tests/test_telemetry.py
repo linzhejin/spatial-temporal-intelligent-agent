@@ -6,7 +6,6 @@ from unittest.mock import patch
 import pytest
 
 from agents import profile
-from api.routes import _TELEMETRY_PATH
 
 
 @pytest.fixture(autouse=True)

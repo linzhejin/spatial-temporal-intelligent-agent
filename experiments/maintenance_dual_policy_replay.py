@@ -26,7 +26,6 @@ from pathlib import Path
 import re
 import subprocess
 import time
-from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT / "data"

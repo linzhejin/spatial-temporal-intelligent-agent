@@ -1110,7 +1110,8 @@ def test_category_via_candidates_use_current_open_and_constraint_filtered_networ
     ranked_graphs = []
     snapped_graphs = []
 
-    monkeypatch.setattr(tools, "_prepare_route_context", lambda _ctx: (context, None))
+    monkeypatch.setattr(tools, "_prepare_route_context",
+                        lambda _ctx, **_kwargs: (context, None))
     monkeypatch.setattr(tools, "_plan_common", lambda _args, _ctx: (graph, graph, "walk", None))
     monkeypatch.setattr(tools, "_resolve_endpoint",
                         lambda ref, _graph: (0 if ref["name"] == "起点" else 3, ref["name"], None))

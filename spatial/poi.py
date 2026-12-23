@@ -269,7 +269,9 @@ def same_display_place(left: dict, right: dict) -> bool:
     """
     if not isinstance(left, dict) or not isinstance(right, dict):
         return False
-    normalize = lambda value: re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(value or ""))).casefold()
+    def normalize(value):
+        normalized = unicodedata.normalize("NFKC", str(value or ""))
+        return re.sub(r"\s+", "", normalized).casefold()
     name = normalize(left.get("name"))
     if not name or name != normalize(right.get("name")):
         return False

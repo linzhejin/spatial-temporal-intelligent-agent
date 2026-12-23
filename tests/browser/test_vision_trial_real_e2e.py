@@ -2,13 +2,13 @@
 import json
 import os
 import threading
-from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
 from werkzeug.serving import make_server
 
 from storage import database, vision_repository
+from tests.real_resources import experiment_resource, model_resource, validation_resource
 
 try:
     from playwright.sync_api import expect, sync_playwright
@@ -28,14 +28,19 @@ def test_public_image_real_inference_review_and_missed_case(monkeypatch, tmp_pat
     from vision import worker
     from vision.engine import OnnxDetector
 
-    base = Path(r"D:\LuoJiaExperimentData\WHUWalker_vision_research")
-    image = Path(r"D:\LuoJiaValidation\public_vision_20261109\fwisd\images\00324.png")
-    detector_path = Path(r"D:\LuoJiaModels\visdrone-rtdetrv4-s.onnx")
+    base = experiment_resource("WHUWalker_vision_research")
+    image = validation_resource("public_vision_20261109", "fwisd", "images", "00324.png")
+    detector_path = model_resource("visdrone-rtdetrv4-s.onnx")
     flood_path = base / "Floodwater/visible_water_run_20261011/visible-water-mobilenetv3-unet.onnx"
     if flood_variant == "segformer_b0":
-        flood_path = Path(r"D:\LuoJiaValidation\model_trials_20261109\segformer_b0_fwisd_head\segformer-b0-fwisd.onnx")
-        image = image.with_name("00270.png")
-    accident_path = base / "AIDER_artifacts/mobilenetv3_run_20261010_seed20261010/aider-mobilenetv3-small.onnx"
+        flood_path = validation_resource(
+            "model_trials_20261109", "segformer_b0_fwisd_head", "segformer-b0-fwisd.onnx",
+        )
+        image = validation_resource("public_vision_20261109", "fwisd", "images", "00270.png")
+    accident_path = experiment_resource(
+        "WHUWalker_vision_research", "AIDER_artifacts", "mobilenetv3_run_20261010_seed20261010",
+        "aider-mobilenetv3-small.onnx",
+    )
     assert all(path.is_file() for path in (image, detector_path, flood_path, accident_path))
     monkeypatch.setenv("DATABASE_URL", DATABASE_URL)
     monkeypatch.setenv("FLASK_ENV", "development")
@@ -145,9 +150,12 @@ def test_public_video_resume_cancel_retry_and_real_inference(monkeypatch, tmp_pa
     from vision import worker
     from vision.engine import OnnxDetector
 
-    video = Path(r"D:\LuoJiaValidation\public_vision_20261109\accident\2wUrP2wgXhs_00.mp4")
-    detector_path = Path(r"D:\LuoJiaModels\visdrone-rtdetrv4-s.onnx")
-    accident_path = Path(r"D:\LuoJiaExperimentData\WHUWalker_vision_research\AIDER_artifacts\mobilenetv3_run_20261010_seed20261010\aider-mobilenetv3-small.onnx")
+    video = validation_resource("public_vision_20261109", "accident", "2wUrP2wgXhs_00.mp4")
+    detector_path = model_resource("visdrone-rtdetrv4-s.onnx")
+    accident_path = experiment_resource(
+        "WHUWalker_vision_research", "AIDER_artifacts", "mobilenetv3_run_20261010_seed20261010",
+        "aider-mobilenetv3-small.onnx",
+    )
     assert all(path.is_file() for path in (video, detector_path, accident_path))
     monkeypatch.setenv("DATABASE_URL", DATABASE_URL)
     monkeypatch.setenv("FLASK_ENV", "development")
@@ -250,9 +258,9 @@ def test_temporal_video_trial_uses_whole_window_and_cannot_publish(monkeypatch, 
     from vision import worker
     from vision.engine import OnnxDetector
 
-    video = Path(r"D:\LuoJiaValidation\public_vision_20261109\accident\7QawsvO1F1M_00.mp4")
-    detector_path = Path(r"D:\LuoJiaModels\visdrone-rtdetrv4-s.onnx")
-    temporal_path = Path(r"D:\LuoJiaValidation\model_trials_20261109\temporal-crash-trial.onnx")
+    video = validation_resource("public_vision_20261109", "accident", "7QawsvO1F1M_00.mp4")
+    detector_path = model_resource("visdrone-rtdetrv4-s.onnx")
+    temporal_path = validation_resource("model_trials_20261109", "temporal-crash-trial.onnx")
     assert all(path.is_file() for path in (video, detector_path, temporal_path))
     monkeypatch.setenv("DATABASE_URL", DATABASE_URL)
     monkeypatch.setenv("FLASK_ENV", "development")
@@ -335,10 +343,12 @@ def test_trial_video_can_run_flood_and_temporal_models_together(monkeypatch, tmp
     from app import create_app
     from vision import worker
 
-    video = Path(r"D:\LuoJiaValidation\public_vision_20261109\accident\2wUrP2wgXhs_00.mp4")
-    detector_path = Path(r"D:\LuoJiaModels\visdrone-rtdetrv4-s.onnx")
-    temporal_path = Path(r"D:\LuoJiaValidation\model_trials_20261109\temporal-crash-trial.onnx")
-    flood_path = Path(r"D:\LuoJiaValidation\model_trials_20261109\segformer_b0_fwisd_head\segformer-b0-fwisd.onnx")
+    video = validation_resource("public_vision_20261109", "accident", "2wUrP2wgXhs_00.mp4")
+    detector_path = model_resource("visdrone-rtdetrv4-s.onnx")
+    temporal_path = validation_resource("model_trials_20261109", "temporal-crash-trial.onnx")
+    flood_path = validation_resource(
+        "model_trials_20261109", "segformer_b0_fwisd_head", "segformer-b0-fwisd.onnx",
+    )
     assert all(path.is_file() for path in (video, detector_path, temporal_path, flood_path))
     monkeypatch.setenv("DATABASE_URL", DATABASE_URL)
     monkeypatch.setenv("FLASK_ENV", "development")

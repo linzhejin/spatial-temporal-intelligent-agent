@@ -21,13 +21,12 @@ from collections import Counter
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import networkx as nx
-from shapely.geometry import LineString, shape
+from shapely.geometry import LineString
 from shapely.ops import transform as sh_transform
 from shapely.wkt import loads as wkt_loads
 
 from spatial.network import load_or_download_network, get_node_coords
-from spatial.routing import filter_graph_for_mode, _edge_highway_tags, _road_name_list
+from spatial.routing import filter_graph_for_mode, _edge_highway_tags
 from spatial.coord_transform import wgs84_to_gcj02
 
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "audit_output")

@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import time
 import traceback
 from functools import partial
@@ -40,15 +41,20 @@ for name, value in _PROVIDER_ENV.items():
         os.environ[name] = value
 os.environ["AGENT_DIALOGUE_MODE"] = "model"
 
-import httpx
-from langgraph.checkpoint.postgres import PostgresSaver
-from playwright.sync_api import expect, sync_playwright
-from agents import planner, workflow
-from agents.dialogue import Dialogue
-from jobs.worker import process_next_run
-from storage import database
-from storage.task_repository import get_run_input
-from tests.db_safety import verify_isolated_test_database
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+# Provider configuration must be set before importing modules that read it.
+import httpx  # noqa: E402
+from langgraph.checkpoint.postgres import PostgresSaver  # noqa: E402
+from playwright.sync_api import expect, sync_playwright  # noqa: E402
+from agents import planner, workflow  # noqa: E402
+from agents.dialogue import Dialogue  # noqa: E402
+from jobs.worker import process_next_run  # noqa: E402
+from storage import database  # noqa: E402
+from storage.task_repository import get_run_input  # noqa: E402
+from tests.db_safety import verify_isolated_test_database  # noqa: E402
 
 
 def _safe_origin(url: str | None) -> str | None:
@@ -282,7 +288,6 @@ def main():
 
     def monitored_spatial(self, name, args):
         tracker["active_tool"][id(self)] = name
-        before = len(tracker["endpoint_observations"])
         try:
             result = original_spatial(self, name, args)
         finally:

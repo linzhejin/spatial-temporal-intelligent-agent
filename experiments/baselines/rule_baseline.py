@@ -20,7 +20,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from agents.parser import (
     _rule_based_classify,
-    _fuzzy_match_poi_name,
     TaskIntent,
     PoiRef,
     Constraints,

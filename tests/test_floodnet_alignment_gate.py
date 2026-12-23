@@ -27,6 +27,7 @@ def test_training_rejects_unresolved_orientation(tmp_path, image_orientation, ma
 
 
 def test_training_checks_replaced_source_before_loading(tmp_path):
+    pytest.importorskip("torch", reason="optional segmentation training tests require PyTorch")
     sample = make_pair(tmp_path)
     dataset = FloodNetSegmentationDataset(tmp_path, [sample], tile_size=8, overlap=0)
     make_pair(tmp_path, image_orientation=3)

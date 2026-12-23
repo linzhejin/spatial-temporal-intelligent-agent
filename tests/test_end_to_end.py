@@ -444,7 +444,6 @@ class TestEndToEnd:
             print(f"    [{h['id']:2d}] HIGH_OVERLAP  {h['overlap_rate']:.0%} | {h['query']}")
 
         # Individual checks: each query's overlap <= 0.7
-        violations = [h for h in high_overlap]
         # Allow some tolerance: if more than half have low overlap, we are ok
         # (some queries with default constraints naturally produce high overlap)
         low_overlap_count = sum(1 for r in overlap_rates if r <= 0.7)
@@ -585,7 +584,7 @@ class TestEndToEndOffline:
         default = [q for q in STANDARD_QUERIES if not q["expected_constraints"]]
 
         # Log distribution for visibility
-        print(f"\n  Constraint distribution:")
+        print("\n  Constraint distribution:")
         print(f"    slope=avoid:      {len(slope_avoid)} queries -> {[q['id'] for q in slope_avoid]}")
         print(f"    scenery=high:     {len(scenery_high)} queries -> {[q['id'] for q in scenery_high]}")
         print(f"    distance=short:   {len(distance_short)} queries -> {[q['id'] for q in distance_short]}")
@@ -927,7 +926,12 @@ if __name__ == "__main__":
 
     # O-10: Parser importable
     try:
-        from agents.parser import TaskIntent, Constraints, PoiRef
+        from agents import parser as parser_module
+        parser_symbols = ("TaskIntent", "Constraints", "PoiRef")
+        missing_symbols = [name for name in parser_symbols
+                           if not hasattr(parser_module, name)]
+        if missing_symbols:
+            raise ImportError(f"Parser symbols missing: {missing_symbols}")
         run_check("O-10: Parser module importable", True)
     except ImportError as e:
         run_check("O-10: Parser module importable", False, str(e))

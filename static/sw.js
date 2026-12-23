@@ -6,18 +6,25 @@
  *   3. network-only       → 第三方资源（高德 JS API / amap.com / amapw.com）
  * =========================================================== */
 
-var CACHE_NAME = 'whu-walker-v158';
+var CACHE_NAME = 'whu-walker-v163';
 var PRECACHE_URLS = [
     '/',
     '/index.html',
     '/css/style.css?v=20261220-live-traffic-monitor-v1',
     '/js/route-delta.js?v=20261204-pareto-route-delta-v1',
-    '/js/app.js?v=20261221-amap-route-provenance-v2',
+    '/js/road-condition-flow.js?v=20261221-road-condition-v1',
+    '/js/candidate-cards.js?v=20261221-candidate-cards-v1',
+    '/js/app.js?v=20261221-app-modules-v1',
+    '/js/shortcut-highlight.js?v=20261221-shortcut-highlight-v1',
+    '/js/legacy-candidate-picker.js?v=20261221-legacy-candidate-picker-v1',
+    '/js/welcome-cold-start.js?v=20261221-welcome-cold-start-v1',
     '/icons/luojia-mark.svg',
     '/js/config.js',
     '/js/voice-output.js?v=20261205-priority-voice-v1',
     '/js/voice-input.js?v=20261129-voice-continuous-v1',
+    '/js/voice-hold.js?v=20261221-quality-module-v1',
     '/js/navigation.js?v=20261220-live-traffic-monitor-v1',
+    '/js/install-prompt.js?v=20261221-quality-module-v1',
     '/manifest.json',
     '/icons/icon-192.png',
     '/icons/icon-512.png',

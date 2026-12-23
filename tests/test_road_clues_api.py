@@ -13,6 +13,7 @@ import pytest
 from spatial import road_clues
 from spatial import road_conditions as rc
 from spatial.coord_transform import wgs84_to_gcj02
+from tests.real_resources import model_resource, validation_resource
 
 HEADERS = {"X-Admin-Token": "test-token-xyz"}
 
@@ -185,6 +186,49 @@ def test_ugc_report_far_from_road_gets_no_verified_candidate(client):
     }, headers=HEADERS)
     assert patched.status_code == 400
     assert patched.get_json()["error"] == "too_far_from_road"
+
+
+def test_clue_patch_does_not_save_candidate_when_another_field_is_invalid(client, graph):
+    created = client.post("/api/manager/clues", json={
+        "kind": "ugc_report", "place": "未指定道路的测试线索",
+        "description": "用于验证失败修改不会留下部分数据。",
+    }, headers=HEADERS)
+    assert created.status_code == 201, created.get_json()
+    clue_id = created.get_json()["data"]["clues"][0]["clue_id"]
+    assert _detail(client, clue_id)["candidate_count"] == 0
+
+    lng, lat = _point_gcj(graph, 1, 2)
+    response = client.patch(f"/api/manager/clues/{clue_id}", json={
+        "candidate_point": {"lng": lng, "lat": lat},
+        "status": "adopted",
+    }, headers=HEADERS)
+
+    assert response.status_code == 400, response.get_json()
+    assert response.get_json()["error"] == "invalid_field"
+    assert _detail(client, clue_id)["candidate_count"] == 0
+
+
+@pytest.mark.parametrize(("changes", "expected_error"), [
+    ({"type": []}, "invalid_type"),
+    ({"direction": []}, "invalid_direction"),
+    ({"action": []}, "invalid_action"),
+    ({"affected_modes": [[]]}, "invalid_modes"),
+    ({"action": None, "blocked_modes": [{}]}, "invalid_modes"),
+])
+def test_adopt_rejects_unhashable_enum_inputs_as_bad_request(
+        client, changes, expected_error):
+    body = {
+        "type": "construction", "direction": "both", "action": "closure",
+        "affected_modes": ["walk"], "blocked_modes": ["walk"],
+        **changes,
+    }
+
+    response = client.post(
+        "/api/manager/clues/test-clue/adopt", json=body, headers=HEADERS,
+    )
+
+    assert response.status_code == 400, response.get_json()
+    assert response.get_json()["error"] == expected_error
 
 
 def test_management_registry_requires_traceable_review_record(client):
@@ -506,7 +550,6 @@ def test_construction_vision_clue_keeps_onsite_ocr_and_projected_road_evidence(
     from storage import database, vision_repository
     from spatial import notice_ocr
     import config
-    import api.routes as routes
 
     image_path = tmp_path / "field.jpg"
     image_path.write_bytes(b"validated by mocked OCR")
@@ -594,9 +637,10 @@ def test_historical_photo_real_model_through_isolated_clue_and_notice(client, gr
     import api.routes as routes
 
     image = Path("output/experiments/scene_sources_audit/field_day4_images/image1.jpeg").resolve()
+    model_dir = validation_resource("owlvit_onnx_int8_20261221_opset18")
+    runtime = validation_resource("construction_onnx_runtime_20261221", "Scripts", "python.exe")
     screened = run_construction_assist(
-        image, model_dir=r"D:\LuoJiaValidation\owlvit_onnx_int8_20261221_opset18",
-        runtime_python=r"D:\LuoJiaValidation\construction_onnx_runtime_20261221\Scripts\python.exe",
+        image, model_dir=str(model_dir), runtime_python=str(runtime),
         max_frame_pixels=12_500_000, deadline=time.monotonic()+120, cancel_check=lambda: False,
     )
     assert screened["candidate_count"] > 0
@@ -660,8 +704,10 @@ def test_historical_photo_real_worker_database_and_simulated_event(
     client.application.config["DATABASE_URL"] = db_url
     monkeypatch.setattr(config, "VISION_UPLOAD_DIR", str(tmp_path / "media"))
     monkeypatch.setattr(config, "VISION_CONSTRUCTION_ENABLED", True)
-    monkeypatch.setattr(config, "VISION_CONSTRUCTION_MODEL_DIR", r"D:\LuoJiaValidation\owlvit_onnx_int8_20261221_opset18")
-    monkeypatch.setattr(config, "VISION_CONSTRUCTION_RUNTIME_PYTHON", r"D:\LuoJiaValidation\construction_onnx_runtime_20261221\Scripts\python.exe")
+    model_dir = validation_resource("owlvit_onnx_int8_20261221_opset18")
+    runtime = validation_resource("construction_onnx_runtime_20261221", "Scripts", "python.exe")
+    monkeypatch.setattr(config, "VISION_CONSTRUCTION_MODEL_DIR", str(model_dir))
+    monkeypatch.setattr(config, "VISION_CONSTRUCTION_RUNTIME_PYTHON", str(runtime))
     monkeypatch.setattr(routes, "_vision_inference_readiness", lambda *_: (True, True, True, True))
     database.initialize(db_url)
     # A persistent, dedicated test database may contain an earlier queued
@@ -680,7 +726,7 @@ def test_historical_photo_real_worker_database_and_simulated_event(
     }, headers=HEADERS, content_type="multipart/form-data")
     assert uploaded.status_code == 202, uploaded.get_json()
     job_id = uploaded.get_json()["data"]["job"]["job_id"]
-    detector = OnnxDetector(r"D:\LuoJiaModels\visdrone-rtdetrv4-s.onnx")
+    detector = OnnxDetector(str(model_resource("visdrone-rtdetrv4-s.onnx")))
     outcome = worker.process_next_job(db_url, "isolated-real-construction", detector=detector)
     assert outcome == {"job_id": job_id, "status": "needs_review"}
     job = vision_repository.get_job(db_url, job_id)
@@ -812,8 +858,9 @@ def test_vision_trial_and_replay_cannot_be_adopted(client, graph, monkeypatch):
     base_job = {
         "job_id": "b7f6c6b1-d237-43fa-8ea2-b01ae48a3e8e",
         "purpose": "trial", "media_kind": "image",
-        "captured_at": datetime.now(timezone.utc),
-        "result": {"candidates": [candidate]},
+        "status": "queued",
+        "captured_at": datetime(2020, 1, 1, tzinfo=timezone.utc),
+        "result": {"candidates": [candidate], "research_replay": {"source": "test"}},
     }
     jobs = {}
 
@@ -838,7 +885,13 @@ def test_vision_trial_and_replay_cannot_be_adopted(client, graph, monkeypatch):
     assert created.status_code == 201
     data = created.get_json()["data"]
     assert data["publishable"] is False
-    assert "试用影像" in data["publish_blockers"]
+    assert data["publish_blockers"] == [
+        "试用影像",
+        "历史回放",
+        "拍摄时间过期",
+        "影像任务不在待复核状态",
+        "候选尚未单独确认",
+    ]
     rejected = _adopt(client, data["clues"][0]["clue_id"])
     assert rejected.status_code == 409
     assert rejected.get_json()["error"] == "clue_source_not_publishable"

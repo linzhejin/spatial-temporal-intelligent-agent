@@ -128,7 +128,7 @@ def check_connectivity(G):
     if not is_connected:
         print(f"  ⚠ 路网不连通: {len(components)} 个连通分量, 最大分量 {connectivity['largest_component_size']} 个节点")
     else:
-        print(f"  ✓ 路网完全连通")
+        print("  ✓ 路网完全连通")
 
     poi_names = list(WHU_POIS.keys())
     poi_nodes = _find_nearest_nodes(G, poi_names)
@@ -264,26 +264,26 @@ def generate_report(stats, connectivity, coverage):
     print("  OSM 路网验证报告 — 武汉大学步行道网络")
     print("=" * 60)
 
-    print(f"\n📊 统计信息:")
+    print("\n📊 统计信息:")
     print(f"  路段总数: {stats.get('total_segments', 'N/A')}")
     print(f"  总长度: {stats.get('total_length_m', 'N/A')} 米")
     print(f"  平均路段: {stats.get('avg_length_m', 'N/A')} 米")
     print(f"  最短路段: {stats.get('min_length_m', 'N/A')} 米")
     print(f"  最长路段: {stats.get('max_length_m', 'N/A')} 米")
 
-    print(f"\n🔗 连通性:")
+    print("\n🔗 连通性:")
     print(f"  路网完全连通: {'是' if connectivity.get('is_fully_connected') else '否'}")
     print(f"  连通分量数: {connectivity.get('num_components', 'N/A')}")
     print(f"  POI 可达率: {connectivity.get('poi_reachability_rate', 'N/A')}%")
 
-    print(f"\n🚶 关键路径:")
+    print("\n🚶 关键路径:")
     for path_name, path_info in connectivity.get("key_paths", {}).items():
         if path_info.get("reachable"):
             print(f"  ✓ {path_name}: {path_info['distance_m']} 米")
         else:
             print(f"  ✗ {path_name}: {path_info.get('error', '未知错误')}")
 
-    print(f"\n📈 覆盖率:")
+    print("\n📈 覆盖率:")
     print(f"  平均 POI 距离: {coverage.get('avg_poi_to_node_distance_m', 'N/A')} 米")
     print(f"  覆盖率: {coverage_rate:.0%}")
     print(f"  评价: {coverage.get('coverage_level', 'N/A')}")

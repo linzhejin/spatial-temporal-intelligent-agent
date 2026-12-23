@@ -5,6 +5,10 @@ const vm = require('node:vm');
 const { test } = require('node:test');
 
 const source = fs.readFileSync(path.join(__dirname, '../../static/js/manager.js'), 'utf8');
+const telemetrySource = fs.readFileSync(path.join(__dirname, '../../static/js/dji-telemetry.js'), 'utf8');
+const djiPreviewModuleSource = fs.readFileSync(path.join(__dirname, '../../static/js/manager-dji-preview.js'), 'utf8');
+const clueModuleSource = fs.readFileSync(path.join(__dirname, '../../static/js/manager-clues.js'), 'utf8');
+const visionUploadModuleSource = fs.readFileSync(path.join(__dirname, '../../static/js/manager-vision-upload.js'), 'utf8');
 const managerHtml = fs.readFileSync(path.join(__dirname, '../../static/manager.html'), 'utf8');
 const managerCss = fs.readFileSync(path.join(__dirname, '../../static/css/manager.css'), 'utf8');
 
@@ -271,6 +275,10 @@ function managerHarness(sessionSeed = []) {
       return { ok: true, json: async () => ({ data }) };
     },
   };
+  vm.runInNewContext(telemetrySource, context);
+  vm.runInNewContext(djiPreviewModuleSource, context);
+  vm.runInNewContext(clueModuleSource, context);
+  vm.runInNewContext(visionUploadModuleSource, context);
   vm.runInNewContext(source, context);
   return {
     elements, intervalCallbacks, mapListeners, map, mapLayers, removedMapLayers, requested, calls, document, window,
@@ -334,7 +342,7 @@ test('manager media summary has responsive preview styling and no rough-location
   assert.match(managerCss, /\.selected-media-preview\{[^}]*object-fit:contain/);
   assert.match(managerCss, /\.selected-media-copy strong\{[^}]*overflow-wrap:anywhere/);
   assert.match(managerHtml, /manager\.css\?v=20261220-notice-local-ocr-v1/);
-  assert.match(managerHtml, /manager\.js\?v=20261221-onsite-structured-draft-v1/);
+  assert.match(managerHtml, /manager\.js\?v=20261221-manager-modules-v4/);
   assert.match(managerHtml, /class="brand-mark" aria-hidden="true"/);
   assert.match(managerHtml, /<svg viewBox="0 0 24 24" focusable="false">/);
   assert.doesNotMatch(managerHtml, /id="event-name"/);

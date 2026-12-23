@@ -7,7 +7,6 @@ import signal
 import importlib.util
 import hashlib
 import json
-import sys
 import threading
 import time
 import uuid
@@ -21,7 +20,7 @@ from vision.evidence import attach_evidence_clips
 from vision.engine import OnnxDetector, VisionAnalysisCancelled, analyze_media
 from vision.assisted_image import (
     _TrialNoVehicleDetector, _release_inference_memory,
-    _analyze_assisted_flood_image, _merge_assisted_flood_results,
+    _analyze_assisted_flood_image, _merge_assisted_flood_results,  # noqa: F401
 )
 from vision.assisted_image_supervisor import run_supervised_assisted_image
 from vision.model_release import (assisted_flood_runtime_config, check_automatic_flood_release,

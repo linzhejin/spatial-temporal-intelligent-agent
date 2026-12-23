@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from storage import database, vision_repository
+from tests.real_resources import model_resource, validation_resource
 
 DATABASE_URL = None
 pytestmark = pytest.mark.usefixtures("isolated_test_database")
@@ -24,10 +25,12 @@ def test_distinct_worker_processes_keep_trial_and_campus_jobs_separate(monkeypat
     from vision.worker import VISION_CAPACITY_LOCK_KEY
 
     root = Path(__file__).resolve().parents[2]
-    detector = Path(r"D:\LuoJiaModels\visdrone-rtdetrv4-s.onnx")
-    flood = Path(r"D:\LuoJiaValidation\model_trials_20261109\segformer_b0_fwisd_head\segformer-b0-fwisd.onnx")
-    accident = Path(r"D:\LuoJiaValidation\model_trials_20261109\temporal-crash-trial.onnx")
-    image = Path(r"D:\LuoJiaValidation\public_vision_20261109\fwisd\images\00270.png")
+    detector = model_resource("visdrone-rtdetrv4-s.onnx")
+    flood = validation_resource(
+        "model_trials_20261109", "segformer_b0_fwisd_head", "segformer-b0-fwisd.onnx",
+    )
+    accident = validation_resource("model_trials_20261109", "temporal-crash-trial.onnx")
+    image = validation_resource("public_vision_20261109", "fwisd", "images", "00270.png")
     assert all(item.is_file() for item in (detector, flood, accident, image))
     uploads = tmp_path / "uploads"
     uploads.mkdir()

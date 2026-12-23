@@ -282,6 +282,7 @@ def test_visible_water_training_cli_help_does_not_load_torch_runtime():
 
 
 def test_visible_water_dataset_maps_255_to_foreground_class(tmp_path):
+    pytest.importorskip("torch", reason="optional CPU training tests require PyTorch")
     import numpy as np
     import torch
     from PIL import Image
@@ -307,6 +308,7 @@ def test_visible_water_dataset_maps_255_to_foreground_class(tmp_path):
 
 
 def test_visible_water_dataset_limits_campus_training_labels_to_road_roi(tmp_path):
+    pytest.importorskip("torch", reason="optional CPU training tests require PyTorch")
     import numpy as np
     import torch
     from PIL import Image
@@ -330,6 +332,7 @@ def test_visible_water_dataset_limits_campus_training_labels_to_road_roi(tmp_pat
 
 
 def test_binary_water_evaluator_reports_foreground_iou():
+    pytest.importorskip("torch", reason="optional CPU training tests require PyTorch")
     import torch
     from torch import nn
     from torch.utils.data import DataLoader, TensorDataset
@@ -353,6 +356,7 @@ def test_binary_water_evaluator_reports_foreground_iou():
 
 
 def test_binary_water_training_saves_state_dict_and_validation_iou(tmp_path):
+    pytest.importorskip("torch", reason="optional CPU training tests require PyTorch")
     import torch
     from torch import nn
     from torch.utils.data import DataLoader, TensorDataset

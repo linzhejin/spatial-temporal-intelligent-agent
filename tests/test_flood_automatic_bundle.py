@@ -1,6 +1,5 @@
 """Release evidence must correspond to the tested automatic workflow."""
 import hashlib
-import json
 
 import pytest
 

@@ -11,7 +11,6 @@ import os
 import sys
 import tempfile
 import shutil
-from typing import Optional
 
 import networkx as nx
 
@@ -204,7 +203,7 @@ def main():
         if ok:
             passed += 1
     print(f"\n总计: {passed}/{len(results)} 通过")
-    print(f"coverage_rate (实际空标注文件): 0.0 (后续修改后会更新)")
+    print("coverage_rate (实际空标注文件): 0.0 (后续修改后会更新)")
     return passed == len(results)
 
 

@@ -13,6 +13,7 @@ import pytest
 from werkzeug.serving import make_server
 
 from storage import database, vision_repository
+from tests.real_resources import model_resource, validation_resource
 
 try:
     from playwright.sync_api import expect, sync_playwright
@@ -34,12 +35,12 @@ def test_real_flood_image_upload_review_road_and_event(monkeypatch, tmp_path, im
     from vision import worker
     from vision.specialized import DoodleverseFloodSegmenter
 
-    evidence = Path(r"D:\LuoJiaValidation")
+    evidence = validation_resource()
     image = evidence / "model_comparison_20261109/flood/road_inundation_delta_ian_2024/samples_v1_2/test/HURRICANE-IAN_000352_image.png"
     flood_path = evidence / "doodleverse_floodnet_v7_fp32.onnx"
     runtime = Path(os.getenv("VISION_FLOOD_TEST_RUNTIME",
                              str(evidence / "flood_runtime_release_20261110/Scripts/python.exe")))
-    traffic_path = Path(r"D:\LuoJiaModels\visdrone-rtdetrv4-s.onnx")
+    traffic_path = model_resource("visdrone-rtdetrv4-s.onnx")
     assert all(path.is_file() for path in (image, flood_path, runtime, traffic_path))
     uploads = tmp_path / "uploads"
     uploads.mkdir()

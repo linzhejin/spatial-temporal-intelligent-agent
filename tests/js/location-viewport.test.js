@@ -39,6 +39,12 @@ function loadLocationHelpers() {
     locationStatus: status,
     console, setTimeout() { return 1; }, clearTimeout() {}, setInterval() { return 1; }, clearInterval() {}, AbortController,
   });
+  const voiceHoldSource = fs.readFileSync(require.resolve('../../static/js/voice-hold.js'), 'utf8');
+  const roadConditionSource = fs.readFileSync(require.resolve('../../static/js/road-condition-flow.js'), 'utf8');
+  const candidateCardsSource = fs.readFileSync(require.resolve('../../static/js/candidate-cards.js'), 'utf8');
+  vm.runInContext(voiceHoldSource, context);
+  vm.runInContext(roadConditionSource, context);
+  vm.runInContext(candidateCardsSource, context);
   vm.runInContext(source.slice(0, end) + `
     globalThis.locationViewport = {
       consumeFirstUserLocationFix: consumeFirstUserLocationFix,

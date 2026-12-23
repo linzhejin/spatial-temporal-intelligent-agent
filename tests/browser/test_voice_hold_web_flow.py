@@ -86,10 +86,14 @@ def test_voice_button_keeps_listening_and_submits_segments_after_release(static_
           window.__fakeRecognizers[1].onresult({resultIndex: 0, results: [result]});
         }""")
         expect(page.locator("#nl-input")).to_have_value("去图书馆再去樱顶")
-        page.mouse.up()
-        page.evaluate("window.__fakeRecognizers[1].onend()")
+        with page.expect_response(
+                lambda response: response.url.endswith("/messages")
+                and response.request.method == "POST") as message_response:
+            page.mouse.up()
+            page.evaluate("window.__fakeRecognizers[1].onend()")
         page.wait_for_function("document.querySelector('#chat-content .chat-bubble-user') !== null")
         expect(page.locator("#chat-content .chat-bubble-user").last).to_contain_text("去图书馆再去樱顶")
+        assert message_response.value.status == 200
         assert len(messages) == 1
         assert messages[0]["query"] == "去图书馆再去樱顶"
 

@@ -417,6 +417,7 @@ def test_greenery_strategy_button_stages_an_explicit_route_preference(static_sit
         page = browser.new_page(viewport={"width": 1280, "height": 900})
         page.on("pageerror", lambda error: pytest.fail(f"browser page error: {error}"))
         page.route("**/*", handle_request)
+        page.add_init_script("localStorage.setItem('whu_welcome_seen', 'true')")
         page.goto(static_site, wait_until="domcontentloaded")
         greenery = page.locator('.route-strategy-btn[data-route-strategy="greenery"]')
         expect(greenery).to_be_visible()

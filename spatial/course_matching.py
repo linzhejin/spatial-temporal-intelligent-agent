@@ -153,8 +153,6 @@ def _local_direction_difference(course_line, candidate_line):
 
 
 def _sample_line(line, spacing_m=5.0):
-    from shapely.geometry import Point
-
     count = max(2, int(math.ceil(line.length / spacing_m)) + 1)
     return [line.interpolate(index / (count - 1), normalized=True)
             for index in range(count)]
@@ -290,7 +288,7 @@ def match_course_features(course_features, graph, *, corridor_m=10.0):
     only high-confidence, unique tracks are marked as matched.
     """
     from pyproj import Transformer
-    from shapely.geometry import LineString, shape
+    from shapely.geometry import shape
     from shapely.ops import transform
     from shapely.strtree import STRtree
 

@@ -14,7 +14,6 @@ import re
 import time
 from uuid import uuid4
 
-import config
 from spatial.poi_taxonomy import normalize_amenity_subcategories
 
 
@@ -440,7 +439,9 @@ def _anchor_only_embedded_in_origin(query, origin, anchor):
     """Do not turn part of a stated origin into a separate center by itself."""
     if not isinstance(origin, dict) or not isinstance(anchor, dict):
         return False
-    normalize = lambda value: re.sub(r"\s+", "", str(value or "")).casefold()
+    def normalize(value):
+        return re.sub(r"\s+", "", str(value or "")).casefold()
+
     start_name, center_name, message = (normalize(origin.get("name")), normalize(anchor.get("name")),
                                         normalize(query))
     return bool(start_name and center_name and center_name != start_name and center_name in start_name
@@ -767,8 +768,7 @@ class Dialogue:
                          {"role": "system", "content": "服务器提供的已接受状态（历史并不代表用户当前的位置）：\n" + json.dumps(trusted, ensure_ascii=False)},
                          {"role": "user", "content": query}]
 
-    def update(self, args):
-        from agents.state_models import HardConstraints, PlaceRequestState
+    def _prepare_update_state(self, args):
         relation = args.get("relation")
         if relation not in {"new", "continue", "resume_route"}:
             raise ValueError("relation must be new, continue or resume_route")
@@ -824,6 +824,11 @@ class Dialogue:
             pending["strategy"] = strategy.get("name", "shortest") if isinstance(strategy, dict) else strategy
             pending.setdefault("semantic_request", {})["route_to_modify"] = deepcopy(state)
         intent = pending.setdefault("semantic_request", {}) or {}
+        return relation, pending, intent
+
+    def update(self, args):
+        from agents.state_models import HardConstraints, PlaceRequestState
+        relation, pending, intent = self._prepare_update_state(args)
         if isinstance(args.get("subcategories"), list):
             args["subcategories"] = normalize_amenity_subcategories(args["subcategories"])
         _expand_unqualified_sport_categories(args, pending, self.query)
@@ -868,9 +873,16 @@ class Dialogue:
             from agents import tools
             prior_orderings = ([_plain_ordered_stops(item) for item in intent.get("requirements") or []] +
                                [names for names, _ in prior_groups])
-            same_sequence = lambda left, right: len(left) == len(right) and all(
-                _same_accepted_location({"type": "poi", "name": a}, {"type": "poi", "name": b}, tools)
-                for a, b in zip(left, right))
+            def same_sequence(left, right):
+                return len(left) == len(right) and all(
+                    _same_accepted_location(
+                        {"type": "poi", "name": a},
+                        {"type": "poi", "name": b},
+                        tools,
+                    )
+                    for a, b in zip(left, right)
+                )
+
             fresh = []
             for order in new_orderings:
                 if not any(same_sequence(order, prior) for prior in prior_orderings if prior) and not any(
@@ -882,8 +894,13 @@ class Dialogue:
             if not old:
                 return False
             from agents import tools
-            same = lambda left, right: _same_accepted_location(
-                {"type": "poi", "name": left}, {"type": "poi", "name": right}, tools)
+            def same(left, right):
+                return _same_accepted_location(
+                    {"type": "poi", "name": left},
+                    {"type": "poi", "name": right},
+                    tools,
+                )
+
             for order in new_orderings:
                 if len(old) != len(order) or all(same(a, b) for a, b in zip(old, order)):
                     continue
@@ -1597,6 +1614,15 @@ class Dialogue:
                         "message": "上次地图检索仍有分页未完成，当前条件尚不能确认无匹配地点。"}
             self.place_search_count += 1
         result, artifact = self.execute_tool(name, args, context)
+        return self._apply_spatial_tool_result(name, args, context, result, artifact, search_key)
+
+    def _apply_spatial_tool_result(self, name, args, context, result, artifact, search_key):
+        from agents import tools
+
+        route_tools = {
+            "plan_route", "plan_via_route", "plan_itinerary",
+            "plan_multimodal_route", "plan_tour", "compare_routes",
+        }
         if not isinstance(result, dict):
             raise ValueError("invalid_tool_result")
         artifact = artifact or {}

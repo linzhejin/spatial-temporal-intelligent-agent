@@ -108,6 +108,32 @@ def test_video_upload_requires_admin_csrf_and_enforces_declared_size(monkeypatch
     assert denied.status_code == 401
 
 
+def test_resumable_upload_rejects_non_object_json_body(monkeypatch, tmp_path):
+    client, csrf = manager_client(monkeypatch, tmp_path)
+
+    response = client.post(
+        "/api/manager/vision-uploads",
+        json=[{"filename": "campus.mp4", "size": 12}],
+        headers={"X-CSRF-Token": csrf},
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["error"] == "invalid_observation_metadata"
+
+
+def test_missing_upload_is_reported_before_parsing_chunk_offset(monkeypatch, tmp_path):
+    client, csrf = manager_client(monkeypatch, tmp_path)
+
+    response = client.put(
+        "/api/manager/vision-uploads/not-an-upload-id/chunks",
+        data=b"chunk",
+        headers={"X-CSRF-Token": csrf, "Upload-Offset": "invalid"},
+    )
+
+    assert response.status_code == 404
+    assert response.get_json()["error"] == "upload_not_found"
+
+
 def test_manager_vision_status_distinguishes_unconfigured_missing_and_failed_optional_models(
     monkeypatch, tmp_path,
 ):

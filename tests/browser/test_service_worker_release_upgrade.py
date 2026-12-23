@@ -36,11 +36,16 @@ def test_production_service_worker_cache_upgrades_and_rolls_back(tmp_path):
     new_sw = (new_static / "sw.js").read_text(encoding="utf-8")
     old_cache = re.search(r"var CACHE_NAME = '([^']+)'", old_sw).group(1)
     new_cache = re.search(r"var CACHE_NAME = '([^']+)'", new_sw).group(1)
-    app_asset = lambda root: re.search(r'src="(/js/app\.js\?[^\"]+)"',
-                                       (root / "index.html").read_text(encoding="utf-8")).group(1)
+    def app_asset(root):
+        html = (root / "index.html").read_text(encoding="utf-8")
+        return re.search(r'src="(/js/app\.js\?[^\"]+)"', html).group(1)
+
     old_asset, new_asset = app_asset(old_static), app_asset(new_static)
-    style_asset = lambda root: re.search(r'href="(/css/style\.css\?[^\"]+)"',
-                                         (root / "index.html").read_text(encoding="utf-8")).group(1)
+
+    def style_asset(root):
+        html = (root / "index.html").read_text(encoding="utf-8")
+        return re.search(r'href="(/css/style\.css\?[^\"]+)"', html).group(1)
+
     old_style, new_style = style_asset(old_static), style_asset(new_static)
     assert old_cache != new_cache
     # A deployed checkout updates changed files' mtimes.  Git archives carry

@@ -22,7 +22,8 @@ def main():
     references = json.loads((DATA / "reference_route_rubric.json").read_text(encoding="utf-8"))["cases"]
     anchor_data = json.loads((DATA / "anchor_snapshot_60m.json").read_text(encoding="utf-8"))
     graph_path, poi_path = ROOT / "data/whu_road_network.graphml", ROOT / "data/pois.json"
-    sha = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
+    def sha(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
     if anchor_data["graph_sha256"] != sha(graph_path) or anchor_data["poi_sha256"] != sha(poi_path):
         raise ValueError("graph or POI snapshot changed")
     graph = nx.read_graphml(graph_path, node_type=int, force_multigraph=True)

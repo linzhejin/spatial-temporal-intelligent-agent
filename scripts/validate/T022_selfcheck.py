@@ -13,7 +13,6 @@ T-022 自检脚本 · 场景 3 候选 POI 交互闭环（v2 — 架构审核 N4 
 
 import ast
 import os
-import re
 import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))

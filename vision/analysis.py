@@ -5,6 +5,7 @@ Outputs are review candidates, never road closures or routing updates.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 import math
 from math import hypot
 from statistics import mean
@@ -440,181 +441,74 @@ def build_specialized_candidates(
     return candidates
 
 
-def analyze_observations(
-    frames: list[list[dict]], *, frame_width: int, frame_height: int,
-    sample_interval_s: float = 1.0,
-    frame_times_s: list[float] | None = None,
-    camera_stabilized: bool = False,
-    frame_transforms: list[list[list[float]] | None] | None = None,
-    region_transforms: list[list[list[float]] | None] | None = None,
-    accident_model_enabled: bool = False,
-    regions: list[dict] | None = None,
-    min_vehicle_count: int = 6,
-    stationary_ratio_threshold: float = 0.5,
-    min_congestion_duration_s: float = 15.0,
-    min_crowding_duration_s: float = 5.0,
-    min_crowding_cluster_size: int = 8,
-    tracking_high_threshold: float = 0.369,
-    tracking_low_threshold: float = 0.1,
-    include_preview_frames: bool = False,
-    preview_frame_interval_s: float = 1.0,
-) -> dict:
-    """Summarize detections and compensate vehicle motion for verified camera motion.
+@dataclass(frozen=True)
+class _PreparedObservationContext:
+    frame_times_s: list[float]
+    regions: list[dict]
+    regions_by_frame: list[list[dict]]
+    region_mapping_ratios: dict[str, float]
+    vehicle_regions: list[dict]
+    pedestrian_regions: list[dict]
+    valid_frames: list[list[dict]]
+    transition_count: int
+    valid_transition_count: int
+    valid_transition_ratio: float
+    motion_compensation_ready: bool
+    track_frames: list[list[dict]]
+    preview_frames: list[dict]
 
-    ``frame_transforms[i]`` maps coordinates in frame ``i-1`` to frame ``i``.
-    A missing transform is treated as failed camera-motion estimation. A video
-    track-motion estimate requires at least 80% valid frame-to-frame transforms,
-    unless the manager explicitly declares a fixed or already stabilized camera.
-    ``region_transforms[i]`` maps the manager's anchor-frame ROI into frame i.
-    Candidate events require reliable frame-to-frame motion compensation and a
-    fully visible ROI mapping for at least 80% of analyzed frames.
-    """
-    if frame_width <= 0 or frame_height <= 0 or sample_interval_s <= 0:
-        raise ValueError("valid frame dimensions and sample interval are required")
-    if frame_times_s is None:
-        frame_times_s = [index * sample_interval_s for index in range(len(frames))]
-    if (len(frame_times_s) != len(frames)
-            or any(isinstance(value, bool) or not isinstance(value, (int, float))
-                   or not math.isfinite(float(value)) for value in frame_times_s)
-            or any(float(right) <= float(left)
-                   for left, right in zip(frame_times_s, frame_times_s[1:]))):
-        raise ValueError("frame timestamps must be finite, increasing, and match the frames")
-    frame_times_s = [float(value) for value in frame_times_s]
-    if (isinstance(min_congestion_duration_s, bool)
-            or not isinstance(min_congestion_duration_s, (int, float))
-            or not math.isfinite(float(min_congestion_duration_s))
-            or min_congestion_duration_s <= 0):
-        raise ValueError("minimum congestion observation duration must be finite and positive")
-    if (isinstance(min_crowding_duration_s, bool)
-            or not isinstance(min_crowding_duration_s, (int, float))
-            or not math.isfinite(float(min_crowding_duration_s))
-            or min_crowding_duration_s <= 0):
-        raise ValueError("minimum crowd observation duration must be finite and positive")
-    if (isinstance(min_crowding_cluster_size, bool)
-            or not isinstance(min_crowding_cluster_size, int)
-            or min_crowding_cluster_size < 2):
-        raise ValueError("minimum image-space crowd cluster size must be an integer of at least two")
-    regions = _validated_regions(regions, frame_width, frame_height)
-    if region_transforms is not None and len(region_transforms) != len(frames):
-        raise ValueError("observation region transforms must match the analyzed frame count")
-    regions_by_frame = []
-    mapping_valid_by_region = {region["id"]: [] for region in regions}
-    for frame_index in range(len(frames)):
-        if region_transforms is not None:
-            frame_regions = _project_pixel_regions(
-                regions, region_transforms[frame_index], frame_width, frame_height,
-            )
-        elif camera_stabilized or len(frames) <= 1:
-            frame_regions = regions
-        elif frame_index == 0:
-            frame_regions = regions
-        else:
-            frame_regions = []
-        regions_by_frame.append(frame_regions)
-        visible_ids = {region["id"] for region in frame_regions}
-        for region_id in mapping_valid_by_region:
-            mapping_valid_by_region[region_id].append(region_id in visible_ids)
-    region_mapping_ratios = {
-        region_id: (sum(validity) / len(validity) if validity else 0.0)
-        for region_id, validity in mapping_valid_by_region.items()
-    }
 
-    def candidate_mapping_ratio(region):
-        required_kinds = {"exclude"}
-        if region["kind"] == "vehicle_lane":
-            required_kinds.add("parking")
-        required_ids = [region["id"]] + [item["id"] for item in regions
-            if item["kind"] in required_kinds
-            and _polygons_intersect(region["polygon"], item["polygon"])]
-        return min((region_mapping_ratios.get(region_id, 0.0) for region_id in required_ids),
-                   default=0.0)
+@dataclass(frozen=True)
+class _TrackMotionContext:
+    frame_times_s: list[float]
+    sample_interval_s: float
+    camera_stabilized: bool
+    frame_transforms: list[list[list[float]] | None] | None
+    frame_diagonal: float
+    min_vehicle_count: int
+    stationary_ratio_threshold: float
 
-    vehicle_regions = [region for region in regions if region["kind"] == "vehicle_lane"]
-    pedestrian_regions = [region for region in regions if region["kind"] == "pedestrian"]
 
-    valid_frames = []
-    for frame_index, frame in enumerate(frames):
-        exclusions = [region for region in regions_by_frame[frame_index]
-                      if region["kind"] == "exclude"]
-        valid_frames.append([
-            item for item in frame
-            if _valid_detection(item)
-            and not any(_in_regions(item, [region]) for region in exclusions)
-        ])
-    transition_count = max(0, len(valid_frames) - 1)
-    valid_transition_count = 0 if camera_stabilized else sum(
-        1 for index in range(1, len(valid_frames))
-        if frame_transforms and index < len(frame_transforms) and frame_transforms[index] is not None
-    )
-    valid_transition_ratio = (
-        1.0 if camera_stabilized and transition_count
-        else valid_transition_count / transition_count if transition_count else 0.0
-    )
-    motion_compensation_ready = (
-        camera_stabilized
-        or (transition_count > 0 and valid_transition_ratio >= 0.8)
-    )
-    track_frames = assign_track_ids(
-        valid_frames, frame_transforms=frame_transforms,
-        camera_stabilized=camera_stabilized,
-        high_threshold=tracking_high_threshold,
-        low_threshold=tracking_low_threshold,
-    )
-    preview_frames = []
-    if include_preview_frames:
-        if (isinstance(preview_frame_interval_s, bool)
-                or not isinstance(preview_frame_interval_s, (int, float))
-                or not math.isfinite(float(preview_frame_interval_s))
-                or preview_frame_interval_s <= 0):
-            raise ValueError("preview frame interval must be finite and positive")
-        last_preview_time = -float("inf")
-        for frame_index in range(len(track_frames)):
-            frame_time = frame_times_s[frame_index]
-            if frame_time + 1e-9 < last_preview_time + preview_frame_interval_s:
-                continue
-            detections = []
-            for item in track_frames[frame_index]:
-                label = str(item.get("label", "")).strip().lower()
-                if label not in PREVIEW_LABELS or not _valid_detection(item):
-                    continue
-                x1, y1, x2, y2 = map(float, item["box"])
-                box = [
-                    round(max(0.0, min(1.0, x1 / frame_width)), 5),
-                    round(max(0.0, min(1.0, y1 / frame_height)), 5),
-                    round(max(0.0, min(1.0, x2 / frame_width)), 5),
-                    round(max(0.0, min(1.0, y2 / frame_height)), 5),
-                ]
-                if box[2] <= box[0] or box[3] <= box[1]:
-                    continue
-                try:
-                    confidence = float(item.get("confidence", 0.0))
-                except (TypeError, ValueError, OverflowError):
-                    continue
-                if not math.isfinite(confidence) or not 0 <= confidence <= 1:
-                    continue
-                detection = {
-                    "label": label,
-                    "box": box,
-                    "confidence": round(confidence, 4),
-                }
-                track_id = item.get("track_id")
-                if (isinstance(track_id, (int, str)) and not isinstance(track_id, bool)
-                        and str(track_id).strip()):
-                    detection["track_id"] = str(track_id)[:24]
-                detections.append(detection)
-            detections.sort(key=lambda item: item["confidence"], reverse=True)
-            preview_frames.append({
-                "frame_index": frame_index,
-                "time_seconds": round(frame_time, 3),
-                "detections": detections[:MAX_PREVIEW_DETECTIONS_PER_FRAME],
-            })
-            last_preview_time = frame_time
-    vehicle_frames: list[list[dict]] = []
-    pedestrian_counts: list[int] = []
-    track_positions: dict[str, list[tuple[float, float, int]]] = defaultdict(list)
+@dataclass(frozen=True)
+class _FrameMeasurements:
+    vehicle_frames: list[list[dict]]
+    pedestrian_counts: list[int]
+    track_positions: dict[str, list[tuple[float, float, int]]]
+    vehicle_counts_by_region: dict[str, list[int]]
+    vehicle_area_by_region: dict[str, list[float]]
+    track_positions_by_region: dict[str, dict[str, list[tuple[float, float, int]]]]
+    pedestrian_counts_by_region: dict[str, list[int]]
+    pedestrian_group_sizes_by_region: dict[str, list[int]]
+    vehicle_observed_frames: dict[str, list[int]]
+    pedestrian_observed_frames: dict[str, list[int]]
+    pedestrian_track_positions_by_region: dict[
+        str, dict[str, list[tuple[float, float, int]]],
+    ]
+    nearby_peer_counts_by_region: dict[str, list[int]]
+    accident_detections: list[tuple[int, float, str, str]]
+    coverage_values: list[float]
+    class_counts: list[Counter]
+
+
+def _collect_frame_measurements(
+    track_frames: list[list[dict]], *,
+    regions_by_frame: list[list[dict]],
+    vehicle_regions: list[dict],
+    pedestrian_regions: list[dict],
+    frame_width: int,
+    frame_height: int,
+    tracking_high_threshold: float,
+    accident_model_enabled: bool,
+) -> _FrameMeasurements:
+    """Aggregate tracked detections into frame and observation-region series."""
+    vehicle_frames = []
+    pedestrian_counts = []
+    track_positions = defaultdict(list)
     vehicle_counts_by_region = {region["id"]: [] for region in vehicle_regions}
     vehicle_area_by_region = {region["id"]: [] for region in vehicle_regions}
-    track_positions_by_region = {region["id"]: defaultdict(list) for region in vehicle_regions}
+    track_positions_by_region = {
+        region["id"]: defaultdict(list) for region in vehicle_regions
+    }
     pedestrian_counts_by_region = {region["id"]: [] for region in pedestrian_regions}
     pedestrian_group_sizes_by_region = {region["id"]: [] for region in pedestrian_regions}
     vehicle_observed_frames = {region["id"]: [] for region in vehicle_regions}
@@ -623,9 +517,9 @@ def analyze_observations(
         region["id"]: defaultdict(list) for region in pedestrian_regions
     }
     nearby_peer_counts_by_region = {region["id"]: [] for region in pedestrian_regions}
-    accident_detections: list[tuple[int, float, str, str]] = []
-    coverage_values: list[float] = []
-    class_counts: list[Counter] = []
+    accident_detections = []
+    coverage_values = []
+    class_counts = []
 
     for frame_index, detections in enumerate(track_frames):
         frame_regions = regions_by_frame[frame_index]
@@ -675,7 +569,8 @@ def analyze_observations(
                 min(1.0, region_covered / (frame_width * frame_height))
             )
         class_counts.append(Counter(item["label"].strip().lower() for item in counted_detections))
-        people = [item for item in counted_detections if item["label"].strip().lower() in PEDESTRIAN_LABELS]
+        people = [item for item in counted_detections
+                  if item["label"].strip().lower() in PEDESTRIAN_LABELS]
         if pedestrian_regions:
             people = [item for item in people if _in_regions(item, frame_pedestrian_regions)]
         pedestrian_counts.append(len(people))
@@ -689,19 +584,20 @@ def analyze_observations(
                 if item["label"].strip().lower() in PEDESTRIAN_LABELS
                 and _in_regions(item, [mapped_region])
             ]
-            pedestrian_observed_frames[region["id"]].append(frame_index)
-            pedestrian_counts_by_region[region["id"]].append(len(region_people))
-            nearby_peer_counts_by_region[region["id"]].append(
+            region_id = region["id"]
+            pedestrian_observed_frames[region_id].append(frame_index)
+            pedestrian_counts_by_region[region_id].append(len(region_people))
+            nearby_peer_counts_by_region[region_id].append(
                 _count_people_with_nearby_peers(region_people)
             )
-            pedestrian_group_sizes_by_region[region["id"]].append(
+            pedestrian_group_sizes_by_region[region_id].append(
                 _largest_image_space_group(region_people)
             )
             for item in region_people:
                 track_id = item.get("track_id")
                 if track_id is not None:
                     cx, cy = _center(item["box"])
-                    pedestrian_track_positions_by_region[region["id"]][str(track_id)].append(
+                    pedestrian_track_positions_by_region[region_id][str(track_id)].append(
                         (cx, cy, frame_index)
                     )
         covered = 0.0
@@ -723,77 +619,418 @@ def analyze_observations(
                                 frame_index, float(item["confidence"]), label, region["id"],
                             ))
 
+    return _FrameMeasurements(
+        vehicle_frames=vehicle_frames,
+        pedestrian_counts=pedestrian_counts,
+        track_positions=track_positions,
+        vehicle_counts_by_region=vehicle_counts_by_region,
+        vehicle_area_by_region=vehicle_area_by_region,
+        track_positions_by_region=track_positions_by_region,
+        pedestrian_counts_by_region=pedestrian_counts_by_region,
+        pedestrian_group_sizes_by_region=pedestrian_group_sizes_by_region,
+        vehicle_observed_frames=vehicle_observed_frames,
+        pedestrian_observed_frames=pedestrian_observed_frames,
+        pedestrian_track_positions_by_region=pedestrian_track_positions_by_region,
+        nearby_peer_counts_by_region=nearby_peer_counts_by_region,
+        accident_detections=accident_detections,
+        coverage_values=coverage_values,
+        class_counts=class_counts,
+    )
+
+
+def _track_intervals(
+    positions: list[tuple[float, float, int]], context: _TrackMotionContext,
+):
+    positions.sort(key=lambda value: value[2])
+    for left, right in zip(positions, positions[1:]):
+        if right[2] != left[2] + 1:
+            continue
+        elapsed_s = context.frame_times_s[right[2]] - context.frame_times_s[left[2]]
+        if elapsed_s <= 0 or elapsed_s > max(0.5, context.sample_interval_s * 1.5):
+            continue
+        matrix = (
+            [[1, 0, 0], [0, 1, 0], [0, 0, 1]] if context.camera_stabilized
+            else context.frame_transforms[right[2]]
+            if context.frame_transforms and right[2] < len(context.frame_transforms)
+            else None
+        )
+        predicted = _transform_point(matrix, (left[0], left[1]))
+        if predicted is not None:
+            speed = hypot(right[0] - predicted[0], right[1] - predicted[1]) / elapsed_s
+            yield left[2], right[2], speed / context.frame_diagonal
+
+
+def _speeds_for_tracks(
+    track_groups: dict[str, list[tuple[float, float, int]]], context: _TrackMotionContext,
+) -> list[float]:
+    speeds = []
+    for positions in track_groups.values():
+        residuals = [speed for _, _, speed in _track_intervals(positions, context)]
+        if len(residuals) >= 2:
+            speeds.append(mean(residuals))
+    return speeds
+
+
+def _sustained_low_motion(
+    track_groups: dict[str, list[tuple[float, float, int]]],
+    counts_by_frame: dict[int, int],
+    context: _TrackMotionContext,
+) -> dict[str, float | int] | None:
+    """Find a contiguous interval supported by slow tracks, not ROI visibility."""
+    intervals = defaultdict(list)
+    for positions in track_groups.values():
+        for left, right, speed in _track_intervals(positions, context):
+            intervals[(left, right)].append(speed)
+    best = []
+    current = []
+    for (left, right), speeds in sorted(intervals.items()):
+        slow_count = sum(speed <= 0.0025 for speed in speeds)
+        supported = (
+            len(speeds) >= 3
+            and slow_count / len(speeds) >= context.stationary_ratio_threshold
+            and counts_by_frame.get(left, 0) >= context.min_vehicle_count
+            and counts_by_frame.get(right, 0) >= context.min_vehicle_count
+        )
+        if not supported:
+            current = []
+            continue
+        if current and current[-1][1] != left:
+            current = []
+        current.append((left, right, slow_count, len(speeds)))
+        if not best or (
+            context.frame_times_s[right] - context.frame_times_s[current[0][0]]
+            > context.frame_times_s[best[-1][1]] - context.frame_times_s[best[0][0]]
+        ):
+            best = current.copy()
+    if not best:
+        return None
+    start, end = best[0][0], best[-1][1]
+    slow = sum(item[2] for item in best)
+    tracked = sum(item[3] for item in best)
+    return {
+        "start_seconds": context.frame_times_s[start],
+        "end_seconds": context.frame_times_s[end],
+        "duration_seconds": context.frame_times_s[end] - context.frame_times_s[start],
+        "stationary_ratio": slow / tracked,
+        "supported_intervals": len(best),
+    }
+
+
+def _mapped_duration(frame_indices: list[int], frame_times_s: list[float]) -> float:
+    return max(0.0, frame_times_s[frame_indices[-1]] - frame_times_s[frame_indices[0]]) \
+        if len(frame_indices) >= 2 else 0.0
+
+
+def _is_contiguous(
+    previous_index: int, current_index: int, *,
+    frame_times_s: list[float], sample_interval_s: float,
+) -> bool:
+    return (
+        current_index == previous_index + 1
+        and frame_times_s[current_index] - frame_times_s[previous_index]
+        <= max(0.5, sample_interval_s * 1.5)
+    )
+
+
+def _longest_contiguous_duration(
+    frame_indices: list[int], *, frame_times_s: list[float], sample_interval_s: float,
+) -> float:
+    longest = []
+    current = []
+    for index in frame_indices:
+        if current and not _is_contiguous(
+            current[-1], index, frame_times_s=frame_times_s,
+            sample_interval_s=sample_interval_s,
+        ):
+            current = []
+        current.append(index)
+        if len(current) > len(longest):
+            longest = current
+    return _mapped_duration(longest, frame_times_s)
+
+
+def _prepare_observation_context(
+    frames: list[list[dict]], *, frame_width: int, frame_height: int,
+    sample_interval_s: float, frame_times_s: list[float] | None,
+    camera_stabilized: bool,
+    frame_transforms: list[list[list[float]] | None] | None,
+    region_transforms: list[list[list[float]] | None] | None,
+    regions: list[dict] | None,
+    min_congestion_duration_s: float,
+    min_crowding_duration_s: float,
+    min_crowding_cluster_size: int,
+    tracking_high_threshold: float,
+    tracking_low_threshold: float,
+    include_preview_frames: bool,
+    preview_frame_interval_s: float,
+) -> _PreparedObservationContext:
+    """Validate inputs and prepare frame, ROI, tracking, and preview state."""
+    if frame_width <= 0 or frame_height <= 0 or sample_interval_s <= 0:
+        raise ValueError("valid frame dimensions and sample interval are required")
+    if frame_times_s is None:
+        frame_times_s = [index * sample_interval_s for index in range(len(frames))]
+    if (len(frame_times_s) != len(frames)
+            or any(isinstance(value, bool) or not isinstance(value, (int, float))
+                   or not math.isfinite(float(value)) for value in frame_times_s)
+            or any(float(right) <= float(left)
+                   for left, right in zip(frame_times_s, frame_times_s[1:]))):
+        raise ValueError("frame timestamps must be finite, increasing, and match the frames")
+    frame_times_s = [float(value) for value in frame_times_s]
+    if (isinstance(min_congestion_duration_s, bool)
+            or not isinstance(min_congestion_duration_s, (int, float))
+            or not math.isfinite(float(min_congestion_duration_s))
+            or min_congestion_duration_s <= 0):
+        raise ValueError("minimum congestion observation duration must be finite and positive")
+    if (isinstance(min_crowding_duration_s, bool)
+            or not isinstance(min_crowding_duration_s, (int, float))
+            or not math.isfinite(float(min_crowding_duration_s))
+            or min_crowding_duration_s <= 0):
+        raise ValueError("minimum crowd observation duration must be finite and positive")
+    if (isinstance(min_crowding_cluster_size, bool)
+            or not isinstance(min_crowding_cluster_size, int)
+            or min_crowding_cluster_size < 2):
+        raise ValueError("minimum image-space crowd cluster size must be an integer of at least two")
+
+    regions = _validated_regions(regions, frame_width, frame_height)
+    if region_transforms is not None and len(region_transforms) != len(frames):
+        raise ValueError("observation region transforms must match the analyzed frame count")
+    regions_by_frame = []
+    mapping_valid_by_region = {region["id"]: [] for region in regions}
+    for frame_index in range(len(frames)):
+        if region_transforms is not None:
+            frame_regions = _project_pixel_regions(
+                regions, region_transforms[frame_index], frame_width, frame_height,
+            )
+        elif camera_stabilized or len(frames) <= 1:
+            frame_regions = regions
+        elif frame_index == 0:
+            frame_regions = regions
+        else:
+            frame_regions = []
+        regions_by_frame.append(frame_regions)
+        visible_ids = {region["id"] for region in frame_regions}
+        for region_id in mapping_valid_by_region:
+            mapping_valid_by_region[region_id].append(region_id in visible_ids)
+    region_mapping_ratios = {
+        region_id: (sum(validity) / len(validity) if validity else 0.0)
+        for region_id, validity in mapping_valid_by_region.items()
+    }
+
+    vehicle_regions = [region for region in regions if region["kind"] == "vehicle_lane"]
+    pedestrian_regions = [region for region in regions if region["kind"] == "pedestrian"]
+    valid_frames = []
+    for frame_index, frame in enumerate(frames):
+        exclusions = [region for region in regions_by_frame[frame_index]
+                      if region["kind"] == "exclude"]
+        valid_frames.append([
+            item for item in frame
+            if _valid_detection(item)
+            and not any(_in_regions(item, [region]) for region in exclusions)
+        ])
+
+    transition_count = max(0, len(valid_frames) - 1)
+    valid_transition_count = 0 if camera_stabilized else sum(
+        1 for index in range(1, len(valid_frames))
+        if frame_transforms and index < len(frame_transforms) and frame_transforms[index] is not None
+    )
+    valid_transition_ratio = (
+        1.0 if camera_stabilized and transition_count
+        else valid_transition_count / transition_count if transition_count else 0.0
+    )
+    motion_compensation_ready = (
+        camera_stabilized
+        or (transition_count > 0 and valid_transition_ratio >= 0.8)
+    )
+    track_frames = assign_track_ids(
+        valid_frames, frame_transforms=frame_transforms,
+        camera_stabilized=camera_stabilized,
+        high_threshold=tracking_high_threshold,
+        low_threshold=tracking_low_threshold,
+    )
+
+    preview_frames = []
+    if include_preview_frames:
+        if (isinstance(preview_frame_interval_s, bool)
+                or not isinstance(preview_frame_interval_s, (int, float))
+                or not math.isfinite(float(preview_frame_interval_s))
+                or preview_frame_interval_s <= 0):
+            raise ValueError("preview frame interval must be finite and positive")
+        last_preview_time = -float("inf")
+        for frame_index in range(len(track_frames)):
+            frame_time = frame_times_s[frame_index]
+            if frame_time + 1e-9 < last_preview_time + preview_frame_interval_s:
+                continue
+            detections = []
+            for item in track_frames[frame_index]:
+                label = str(item.get("label", "")).strip().lower()
+                if label not in PREVIEW_LABELS or not _valid_detection(item):
+                    continue
+                x1, y1, x2, y2 = map(float, item["box"])
+                box = [
+                    round(max(0.0, min(1.0, x1 / frame_width)), 5),
+                    round(max(0.0, min(1.0, y1 / frame_height)), 5),
+                    round(max(0.0, min(1.0, x2 / frame_width)), 5),
+                    round(max(0.0, min(1.0, y2 / frame_height)), 5),
+                ]
+                if box[2] <= box[0] or box[3] <= box[1]:
+                    continue
+                try:
+                    confidence = float(item.get("confidence", 0.0))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if not math.isfinite(confidence) or not 0 <= confidence <= 1:
+                    continue
+                detection = {
+                    "label": label,
+                    "box": box,
+                    "confidence": round(confidence, 4),
+                }
+                track_id = item.get("track_id")
+                if (isinstance(track_id, (int, str)) and not isinstance(track_id, bool)
+                        and str(track_id).strip()):
+                    detection["track_id"] = str(track_id)[:24]
+                detections.append(detection)
+            detections.sort(key=lambda item: item["confidence"], reverse=True)
+            preview_frames.append({
+                "frame_index": frame_index,
+                "time_seconds": round(frame_time, 3),
+                "detections": detections[:MAX_PREVIEW_DETECTIONS_PER_FRAME],
+            })
+            last_preview_time = frame_time
+
+    return _PreparedObservationContext(
+        frame_times_s=frame_times_s,
+        regions=regions,
+        regions_by_frame=regions_by_frame,
+        region_mapping_ratios=region_mapping_ratios,
+        vehicle_regions=vehicle_regions,
+        pedestrian_regions=pedestrian_regions,
+        valid_frames=valid_frames,
+        transition_count=transition_count,
+        valid_transition_count=valid_transition_count,
+        valid_transition_ratio=valid_transition_ratio,
+        motion_compensation_ready=motion_compensation_ready,
+        track_frames=track_frames,
+        preview_frames=preview_frames,
+    )
+
+
+def analyze_observations(
+    frames: list[list[dict]], *, frame_width: int, frame_height: int,
+    sample_interval_s: float = 1.0,
+    frame_times_s: list[float] | None = None,
+    camera_stabilized: bool = False,
+    frame_transforms: list[list[list[float]] | None] | None = None,
+    region_transforms: list[list[list[float]] | None] | None = None,
+    accident_model_enabled: bool = False,
+    regions: list[dict] | None = None,
+    min_vehicle_count: int = 6,
+    stationary_ratio_threshold: float = 0.5,
+    min_congestion_duration_s: float = 15.0,
+    min_crowding_duration_s: float = 5.0,
+    min_crowding_cluster_size: int = 8,
+    tracking_high_threshold: float = 0.369,
+    tracking_low_threshold: float = 0.1,
+    include_preview_frames: bool = False,
+    preview_frame_interval_s: float = 1.0,
+) -> dict:
+    """Summarize detections and compensate vehicle motion for verified camera motion.
+
+    ``frame_transforms[i]`` maps coordinates in frame ``i-1`` to frame ``i``.
+    A missing transform is treated as failed camera-motion estimation. A video
+    track-motion estimate requires at least 80% valid frame-to-frame transforms,
+    unless the manager explicitly declares a fixed or already stabilized camera.
+    ``region_transforms[i]`` maps the manager's anchor-frame ROI into frame i.
+    Candidate events require reliable frame-to-frame motion compensation and a
+    fully visible ROI mapping for at least 80% of analyzed frames.
+    """
+    prepared = _prepare_observation_context(
+        frames,
+        frame_width=frame_width,
+        frame_height=frame_height,
+        sample_interval_s=sample_interval_s,
+        frame_times_s=frame_times_s,
+        camera_stabilized=camera_stabilized,
+        frame_transforms=frame_transforms,
+        region_transforms=region_transforms,
+        regions=regions,
+        min_congestion_duration_s=min_congestion_duration_s,
+        min_crowding_duration_s=min_crowding_duration_s,
+        min_crowding_cluster_size=min_crowding_cluster_size,
+        tracking_high_threshold=tracking_high_threshold,
+        tracking_low_threshold=tracking_low_threshold,
+        include_preview_frames=include_preview_frames,
+        preview_frame_interval_s=preview_frame_interval_s,
+    )
+    frame_times_s = prepared.frame_times_s
+    regions = prepared.regions
+    regions_by_frame = prepared.regions_by_frame
+    region_mapping_ratios = prepared.region_mapping_ratios
+    vehicle_regions = prepared.vehicle_regions
+    pedestrian_regions = prepared.pedestrian_regions
+    valid_frames = prepared.valid_frames
+    transition_count = prepared.transition_count
+    valid_transition_count = prepared.valid_transition_count
+    valid_transition_ratio = prepared.valid_transition_ratio
+    motion_compensation_ready = prepared.motion_compensation_ready
+    track_frames = prepared.track_frames
+    preview_frames = prepared.preview_frames
+
+    def candidate_mapping_ratio(region):
+        required_kinds = {"exclude"}
+        if region["kind"] == "vehicle_lane":
+            required_kinds.add("parking")
+        required_ids = [region["id"]] + [item["id"] for item in regions
+            if item["kind"] in required_kinds
+            and _polygons_intersect(region["polygon"], item["polygon"])]
+        return min((region_mapping_ratios.get(region_id, 0.0) for region_id in required_ids),
+                   default=0.0)
+
+    measurements = _collect_frame_measurements(
+        track_frames,
+        regions_by_frame=regions_by_frame,
+        vehicle_regions=vehicle_regions,
+        pedestrian_regions=pedestrian_regions,
+        frame_width=frame_width,
+        frame_height=frame_height,
+        tracking_high_threshold=tracking_high_threshold,
+        accident_model_enabled=accident_model_enabled,
+    )
+    vehicle_frames = measurements.vehicle_frames
+    pedestrian_counts = measurements.pedestrian_counts
+    track_positions = measurements.track_positions
+    vehicle_counts_by_region = measurements.vehicle_counts_by_region
+    vehicle_area_by_region = measurements.vehicle_area_by_region
+    track_positions_by_region = measurements.track_positions_by_region
+    pedestrian_counts_by_region = measurements.pedestrian_counts_by_region
+    pedestrian_group_sizes_by_region = measurements.pedestrian_group_sizes_by_region
+    vehicle_observed_frames = measurements.vehicle_observed_frames
+    pedestrian_observed_frames = measurements.pedestrian_observed_frames
+    pedestrian_track_positions_by_region = measurements.pedestrian_track_positions_by_region
+    nearby_peer_counts_by_region = measurements.nearby_peer_counts_by_region
+    accident_detections = measurements.accident_detections
+    coverage_values = measurements.coverage_values
+    class_counts = measurements.class_counts
+
     vehicle_counts = [len(items) for items in vehicle_frames]
     diagonal = hypot(frame_width, frame_height)
 
-    def track_intervals(positions):
-        positions.sort(key=lambda value: value[2])
-        for left, right in zip(positions, positions[1:]):
-            if right[2] != left[2] + 1:
-                continue
-            elapsed_s = frame_times_s[right[2]] - frame_times_s[left[2]]
-            if elapsed_s <= 0 or elapsed_s > max(0.5, sample_interval_s * 1.5):
-                continue
-            matrix = (
-                [[1, 0, 0], [0, 1, 0], [0, 0, 1]] if camera_stabilized
-                else frame_transforms[right[2]]
-                if frame_transforms and right[2] < len(frame_transforms)
-                else None
-            )
-            predicted = _transform_point(matrix, (left[0], left[1]))
-            if predicted is not None:
-                speed = hypot(right[0] - predicted[0], right[1] - predicted[1]) / elapsed_s
-                yield left[2], right[2], speed / diagonal
-
-    def speeds_for_tracks(track_groups):
-        speeds = []
-        for positions in track_groups.values():
-            residuals = [speed for _, _, speed in track_intervals(positions)]
-            if len(residuals) >= 2:
-                speeds.append(mean(residuals))
-        return speeds
-
-    def sustained_low_motion(track_groups, counts_by_frame):
-        """Find a contiguous interval supported by slow tracks, not ROI visibility."""
-        intervals = defaultdict(list)
-        for positions in track_groups.values():
-            for left, right, speed in track_intervals(positions):
-                intervals[(left, right)].append(speed)
-        best = []
-        current = []
-        for (left, right), speeds in sorted(intervals.items()):
-            slow_count = sum(speed <= 0.0025 for speed in speeds)
-            supported = (
-                len(speeds) >= 3
-                and slow_count / len(speeds) >= stationary_ratio_threshold
-                and counts_by_frame.get(left, 0) >= min_vehicle_count
-                and counts_by_frame.get(right, 0) >= min_vehicle_count
-            )
-            if not supported:
-                current = []
-                continue
-            if current and current[-1][1] != left:
-                current = []
-            current.append((left, right, slow_count, len(speeds)))
-            if not best or (frame_times_s[right] - frame_times_s[current[0][0]]
-                            > frame_times_s[best[-1][1]] - frame_times_s[best[0][0]]):
-                best = current.copy()
-        if not best:
-            return None
-        start, end = best[0][0], best[-1][1]
-        slow = sum(item[2] for item in best)
-        tracked = sum(item[3] for item in best)
-        return {"start_seconds": frame_times_s[start], "end_seconds": frame_times_s[end],
-                "duration_seconds": frame_times_s[end] - frame_times_s[start],
-                "stationary_ratio": slow / tracked, "supported_intervals": len(best)}
-
-    track_speeds = speeds_for_tracks(track_positions)
+    motion_context = _TrackMotionContext(
+        frame_times_s=frame_times_s,
+        sample_interval_s=sample_interval_s,
+        camera_stabilized=camera_stabilized,
+        frame_transforms=frame_transforms,
+        frame_diagonal=diagonal,
+        min_vehicle_count=min_vehicle_count,
+        stationary_ratio_threshold=stationary_ratio_threshold,
+    )
+    track_speeds = _speeds_for_tracks(track_positions, motion_context)
     speeds_by_region = {
-        region_id: speeds_for_tracks(positions)
+        region_id: _speeds_for_tracks(positions, motion_context)
         for region_id, positions in track_positions_by_region.items()
     }
     pedestrian_speeds_by_region = {
-        region_id: speeds_for_tracks(positions)
+        region_id: _speeds_for_tracks(positions, motion_context)
         for region_id, positions in pedestrian_track_positions_by_region.items()
     }
 
@@ -804,28 +1041,6 @@ def analyze_observations(
     observed_duration_s = (
         max(0.0, frame_times_s[-1] - frame_times_s[0]) if frame_times_s else 0.0
     )
-
-    def mapped_duration(frame_indices):
-        return max(0.0, frame_times_s[frame_indices[-1]] - frame_times_s[frame_indices[0]]) \
-            if len(frame_indices) >= 2 else 0.0
-
-    def is_contiguous(previous_index, current_index):
-        return (
-            current_index == previous_index + 1
-            and frame_times_s[current_index] - frame_times_s[previous_index]
-            <= max(0.5, sample_interval_s * 1.5)
-        )
-
-    def longest_contiguous_duration(frame_indices):
-        longest = []
-        current = []
-        for index in frame_indices:
-            if current and not is_contiguous(current[-1], index):
-                current = []
-            current.append(index)
-            if len(current) > len(longest):
-                longest = current
-        return mapped_duration(longest)
 
     region_mapping_basis = (
         "operator_declared_stabilized" if camera_stabilized
@@ -841,8 +1056,13 @@ def analyze_observations(
         counts = vehicle_counts_by_region[region_id]
         mapping_ratio = region_mapping_ratios.get(region_id, 0.0)
         supporting_mapping_ratio = candidate_mapping_ratio(region)
-        region_observed_span_s = mapped_duration(vehicle_observed_frames[region_id])
-        region_duration_s = longest_contiguous_duration(vehicle_observed_frames[region_id])
+        region_observed_span_s = _mapped_duration(
+            vehicle_observed_frames[region_id], frame_times_s,
+        )
+        region_duration_s = _longest_contiguous_duration(
+            vehicle_observed_frames[region_id],
+            frame_times_s=frame_times_s, sample_interval_s=sample_interval_s,
+        )
         if len(valid_frames) == 1 and counts and counts[0] >= min_vehicle_count:
             candidates.append(_candidate(
                 "vehicle_cluster_review", min(0.9, counts[0] / (min_vehicle_count * 2)),
@@ -860,7 +1080,9 @@ def analyze_observations(
             region_stationary_count / len(region_speeds) if region_speeds else 0.0
         )
         counts_by_frame = dict(zip(vehicle_observed_frames[region_id], counts))
-        low_motion = sustained_low_motion(track_positions_by_region[region_id], counts_by_frame)
+        low_motion = _sustained_low_motion(
+            track_positions_by_region[region_id], counts_by_frame, motion_context,
+        )
         if (
             motion_compensation_ready and supporting_mapping_ratio >= 0.8
             and region_duration_s >= min_congestion_duration_s
@@ -898,7 +1120,9 @@ def analyze_observations(
         counts = pedestrian_counts_by_region[region["id"]]
         mapping_ratio = region_mapping_ratios.get(region["id"], 0.0)
         supporting_mapping_ratio = candidate_mapping_ratio(region)
-        region_duration_s = mapped_duration(pedestrian_observed_frames[region["id"]])
+        region_duration_s = _mapped_duration(
+            pedestrian_observed_frames[region["id"]], frame_times_s,
+        )
         peer_counts = nearby_peer_counts_by_region[region["id"]]
         group_sizes = pedestrian_group_sizes_by_region[region["id"]]
         pedestrian_speeds = pedestrian_speeds_by_region[region["id"]]
@@ -909,12 +1133,15 @@ def analyze_observations(
             if group_size < min_crowding_cluster_size:
                 current_cluster_run = []
                 continue
-            if current_cluster_run and not is_contiguous(current_cluster_run[-1], frame_index):
+            if current_cluster_run and not _is_contiguous(
+                current_cluster_run[-1], frame_index,
+                frame_times_s=frame_times_s, sample_interval_s=sample_interval_s,
+            ):
                 current_cluster_run = []
             current_cluster_run.append(frame_index)
             if len(current_cluster_run) > len(longest_cluster_run):
                 longest_cluster_run = list(current_cluster_run)
-        sustained_cluster_duration_s = mapped_duration(longest_cluster_run)
+        sustained_cluster_duration_s = _mapped_duration(longest_cluster_run, frame_times_s)
         longest_run_frames = set(longest_cluster_run)
         sustained_cluster_peak_size = max(
             (group_size for frame_index, group_size in zip(observed_frames, group_sizes)

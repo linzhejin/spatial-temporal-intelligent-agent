@@ -21,12 +21,10 @@ import mimetypes
 import os
 import re
 import secrets
-import shutil
 import tempfile
 import time
 import uuid
 from datetime import datetime, timezone
-from contextlib import contextmanager
 from pathlib import Path
 
 import networkx as nx
@@ -34,6 +32,93 @@ from flask import Blueprint, request, jsonify, session, current_app, send_file
 from werkzeug.utils import secure_filename
 
 import config
+from api import (
+    legacy_route_endpoints,
+    road_condition_creation,
+    road_condition_query,
+    road_condition_publish,
+    road_condition_preview,
+    road_condition_rebind,
+    road_clue_adoption,
+    route_publication,
+    route_execution,
+    vision_job_submission,
+)
+from api.agent_response_adapter import _agent_response_to_legacy
+from api.condition_request import InvalidConditionAdoption, parse_condition_adoption_options
+from api.route_endpoint import resolve_route_endpoint
+from api.route_publication import (
+    verify_direct_route_paths,
+)
+from api.route_response import (
+    RouteResponseDependencies,
+    build_route_steps,
+    build_route_response_fields,
+    convert_route_response_coordinates,
+    prepare_route_response_parts,
+)
+from api.legacy_route_response import (
+    LegacyRouteResponseDependencies,
+    build_legacy_chat_route_response,
+)
+from api.vision_condition_source import (
+    VisionConditionSourceDependencies,
+    VisionConditionSourceError,
+    VisionConditionSourceStorageUnavailable,
+    resolve_vision_condition_source,
+)
+from api.vision_input import (
+    parse_camera_pose as _parse_vision_camera_pose,
+    parse_observation_regions as _parse_vision_observation_regions,
+    prepare_camera_pose as _prepare_vision_camera_pose,
+)
+from api.vision_review import (
+    build_review_evidence as _vision_review_evidence,
+    iso_review_time as _iso_review_time,
+    valid_review_only_candidate as _valid_review_only_candidate,
+)
+from api.vision_upload_storage import (
+    _VISION_UPLOAD_TTL_SECONDS,
+    _lock_vision_upload,
+    _read_vision_upload,
+    _vision_upload_session_dir,
+    _vision_video_header_valid,
+    _write_vision_upload,
+    VisionUploadSessionError,
+    append_vision_upload_chunk,
+    create_vision_upload_session,
+    get_vision_upload_status,
+)
+from api import vision_submission_policy
+from api.vision_status_response import build_vision_status_payload
+from api.vision_scene_resolution import (
+    VisionSceneResolutionDependencies,
+    resolve_reusable_vision_scene,
+)
+from api.vision_scene_request import (
+    VisionSceneRequestDependencies,
+    prepare_vision_scene_request,
+)
+from api.vision_resumable_upload_request import (
+    ResumableVisionUploadDependencies,
+    prepare_resumable_vision_upload,
+)
+from api.vision_scene_road_links import (
+    VisionSceneRoadLinkError,
+    attach_scene_road_links,
+)
+from api.road_condition_snap_request import (
+    RoadConditionSnapRequestError,
+    RoadConditionSnapRequestDependencies,
+    prepare_road_condition_snap_request,
+)
+from api import road_condition_update, road_clue_candidate_update
+from api.vision_job_submission import VideoUploadSubmissionDependencies
+from api.vision_media_ingest import (
+    IMAGE_EXTENSIONS as _VISION_IMAGE_EXTENSIONS,
+    VIDEO_EXTENSIONS as _VISION_VIDEO_EXTENSIONS,
+    store_uploaded_vision_media,
+)
 from agents.parser import parse_query, detect_travel_mode
 from agents.planner import PlannerError
 from agents import route_reuse as route_reuse_module
@@ -48,6 +133,7 @@ from agents.route_state import (
     route_state_to_context,
     validate_route_state,
 )
+from agents.replan_request import build_replan_tool_request as _replan_tool_request
 from agents.timings import normalize_timings
 from agents.explainer import generate_explanation, generate_chat_response, generate_suggestions, generate_poi_guidance
 from spatial.poi import get_poi, search_pois, list_all_pois, load_pois, find_poi_ambiguous, importance_score
@@ -75,6 +161,10 @@ from spatial.road_conditions import (
     _directional_corridor_edges,
 )
 from spatial import road_clues
+from spatial.vision_publication import (
+    job_publication_blocker,
+    vision_flag_blocker,
+)
 from spatial.road_clues import (
     ClueExtractionError, ClueNotPublishable, ClueSourceUnavailable, ClueStoreUnavailable,
     NoticeImageUnavailable,
@@ -91,13 +181,6 @@ _ADMIN_IDLE_SECONDS = 30 * 60
 _ADMIN_MAX_SECONDS = 8 * 60 * 60
 _ADMIN_POLL_PATHS = {"/api/manager/vision-status", "/api/manager/vision-jobs"}
 _ADMIN_PASSIVE_ENDPOINTS = {"api.manager_vision_media"}
-_VISION_REVIEW_CANDIDATE_KINDS = {
-    "vehicle_cluster_review", "possible_congestion", "possible_crowding", "possible_accident",
-    "possible_flooding", "possible_construction",
-}
-_VISION_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
-_VISION_VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".webm"}
-_VISION_UPLOAD_TTL_SECONDS = 24 * 60 * 60
 _VISION_SCENE_MAX_SIGNATURE_DISTANCE = 8
 _VISION_SCENE_LINKED_REGION_KINDS = {"vehicle_lane", "pedestrian", "road_surface"}
 
@@ -171,374 +254,38 @@ def _resolve_vision_scene(scene_id: str, media_path: Path, media_kind: str, *,
                           anchor_override=None, camera_stabilized_override=None,
                           observation_regions_override=None) -> dict:
     """Load a reusable scene, verify its view signature and re-check each road link."""
-    try:
-        from storage import database
-        from vision.scene_signature import media_signature, signature_hamming_distance
+    from vision.scene_signature import media_signature, signature_hamming_distance
 
-        database_url = current_app.config.get("DATABASE_URL")
-        database.initialize(database_url)
-        scene = vision_scene_repository.get_scene(database_url, scene_id)
-        if not scene:
-            raise _VisionSceneError("vision_scene_not_found", "观察场景不存在，请重新选择场景。", 404)
-        actual_signature = media_signature(media_path, media_kind)
-        distance = signature_hamming_distance(scene["frame_signature"], actual_signature)
-        if distance > _VISION_SCENE_MAX_SIGNATURE_DISTANCE:
-            raise _VisionSceneError(
-                "vision_scene_view_mismatch",
-                f"当前画面与“{scene['name']}”差异较大（指纹差异 {distance}/64），请重新圈选区域或换用匹配机位。",
-            )
-        anchor_gcj = _valid_scene_anchor(anchor_override if anchor_override is not None else scene.get("anchor_gcj"))
-        camera_stabilized = (
-            bool(camera_stabilized_override) if camera_stabilized_override is not None
-            else bool(scene.get("camera_stabilized"))
-        )
-        regions = _parse_scene_regions(
-            observation_regions_override if observation_regions_override is not None
-            else scene.get("observation_regions"),
-        )
-        if not regions:
-            raise _VisionSceneError("vision_scene_regions_required", "观察场景没有可用区域，请重新圈选。", 400)
-        needs_graph = any(region["kind"] in _VISION_SCENE_LINKED_REGION_KINDS for region in regions)
-        graph = _ensure_network()[0] if needs_graph else None
-        for region in regions:
-            if region["kind"] not in _VISION_SCENE_LINKED_REGION_KINDS:
-                continue
-            expected = region.get("road_link") or {}
-            point = region["road_point_gcj"]
-            bbox = config.WHU_BBOX
-            if not (bbox["west"] - .01 <= point["lng"] <= bbox["east"] + .01
-                    and bbox["south"] - .01 <= point["lat"] <= bbox["north"] + .01):
-                raise _VisionSceneError("vision_scene_road_link_required", "观察区域道路点位不在校园范围附近。", 400)
-            current = snap_to_edge(graph, point["lng"], point["lat"])
-            if not current:
-                raise _VisionSceneError("vision_scene_road_stale", "场景绑定的道路已无法匹配，请重新绑定后再用。")
-            expected_edges = expected.get("edges")
-            if not expected_edges or json.dumps(expected_edges, sort_keys=True) != json.dumps(current.get("edges"), sort_keys=True):
-                raise _VisionSceneError("vision_scene_road_stale", "路网已变化，场景中的道路绑定已过期，请重新绑定。")
-            region["road_link"] = {
-                "edges": current.get("edges"), "road_name": current.get("road_name"),
-                "geometry_gcj": current.get("geometry_gcj"),
-                "snap_lng_gcj": current.get("snap_lng_gcj"),
-                "snap_lat_gcj": current.get("snap_lat_gcj"),
-                "dist_m": current.get("dist_m"),
-                "chain_length_m": current.get("chain_length_m"),
-            }
-        return {
-            "scene_id": str(scene["scene_id"]), "anchor_gcj": anchor_gcj,
-            "camera_stabilized": camera_stabilized,
-            "observation_regions": regions,
-            "signature_distance": distance,
-        }
-    except _VisionSceneError:
-        raise
-    except (ValueError, RuntimeError):
-        raise
-    except Exception as error:
-        logger.exception("读取或核对无人机观察场景失败")
-        raise _VisionSceneError("vision_scene_unavailable", "观察场景暂时无法核对，请稍后重试。", 503) from error
-
-
-def _valid_review_only_candidate(candidate) -> bool:
-    return (
-        isinstance(candidate, dict)
-        and candidate.get("kind") in _VISION_REVIEW_CANDIDATE_KINDS
-        and candidate.get("review_required") is True
-        and candidate.get("auto_publish") is False
+    return resolve_reusable_vision_scene(
+        scene_id,
+        media_path,
+        media_kind,
+        anchor_override=anchor_override,
+        camera_stabilized_override=camera_stabilized_override,
+        observation_regions_override=observation_regions_override,
+        dependencies=VisionSceneResolutionDependencies(
+            database_url=current_app.config.get("DATABASE_URL"),
+            initialize_database=_initialize_vision_database,
+            get_scene=vision_scene_repository.get_scene,
+            media_signature=media_signature,
+            signature_hamming_distance=signature_hamming_distance,
+            max_signature_distance=_VISION_SCENE_MAX_SIGNATURE_DISTANCE,
+            valid_anchor=_valid_scene_anchor,
+            parse_regions=_parse_scene_regions,
+            linked_region_kinds=_VISION_SCENE_LINKED_REGION_KINDS,
+            ensure_network=_ensure_network,
+            snap_to_edge=snap_to_edge,
+            campus_bounds=config.WHU_BBOX,
+            scene_error_type=_VisionSceneError,
+            logger=logger,
+        ),
     )
 
 
-def _vision_review_evidence(candidate: dict, candidate_index: int,
-                            *, onsite_notice_ocr: dict | None = None,
-                            field_notice_extraction: dict | None = None) -> dict:
-    """Keep a small, privacy-safe evidence pointer when an image candidate is published."""
-    evidence = candidate.get("evidence") if isinstance(candidate.get("evidence"), dict) else {}
-    segments = []
-    for segment in (evidence.get("segments") or [])[:8]:
-        if not isinstance(segment, dict):
-            continue
-        start, end = segment.get("start_seconds"), segment.get("end_seconds")
-        if (isinstance(start, bool) or isinstance(end, bool)
-                or not isinstance(start, (int, float)) or not isinstance(end, (int, float))
-                or not math.isfinite(float(start)) or not math.isfinite(float(end))
-                or start < 0 or end < start):
-            continue
-        segments.append({"start_seconds": round(float(start), 3),
-                         "end_seconds": round(float(end), 3)})
-    raw_summary = evidence.get("summary") if isinstance(evidence.get("summary"), dict) else {}
-    numeric_summary = {}
-    for key in ("peak_vehicle_count", "peak_person_count", "mean_vehicle_count",
-                "max_vehicle_count", "peak_flood_area_ratio", "frames_observed"):
-        value = raw_summary.get(key)
-        if (isinstance(value, (int, float)) and not isinstance(value, bool)
-                and math.isfinite(float(value))):
-            numeric_summary[key] = round(float(value), 4) if isinstance(value, float) else value
-    result = {
-        "candidate_index": candidate_index,
-        "candidate_kind": str(candidate.get("kind") or "unknown")[:80],
-        "segments": segments,
-        "summary": numeric_summary,
-    }
-    confidence = candidate.get("confidence")
-    if (isinstance(confidence, (int, float)) and not isinstance(confidence, bool)
-            and math.isfinite(float(confidence)) and 0 <= confidence <= 1):
-        result["model_score"] = round(float(confidence), 4)
-    reason = candidate.get("reason")
-    if isinstance(reason, str) and reason.strip():
-        result["candidate_note"] = reason.strip()[:300]
-    if candidate.get("kind") == "possible_construction":
-        for key, limit in (("model_revision", 160), ("model_label", 120)):
-            value = raw_summary.get(key)
-            if isinstance(value, str) and value.strip():
-                result[key] = value.strip()[:limit]
-        polygon = raw_summary.get("region_polygon")
-        if (isinstance(polygon, list) and len(polygon) == 4
-                and all(isinstance(point, list) and len(point) == 2
-                        and all(isinstance(value, (int, float)) and not isinstance(value, bool)
-                                and math.isfinite(value) and 0 <= value <= 1 for value in point)
-                        for point in polygon)):
-            result["region_polygon"] = polygon
-    raw_association = candidate.get("road_association")
-    if isinstance(raw_association, dict):
-        association = {
-            "status": str(raw_association.get("status") or "unknown")[:32],
-            "basis": str(raw_association.get("basis") or "unknown")[:64],
-            "calibration_status": str(raw_association.get("calibration_status") or "unknown")[:32],
-            "score_semantics": str(raw_association.get("score_semantics") or "")[:96],
-        }
-        margin = raw_association.get("score_margin")
-        if (isinstance(margin, (int, float)) and not isinstance(margin, bool)
-                and math.isfinite(float(margin)) and 0 <= float(margin) <= 1):
-            association["score_margin"] = round(float(margin), 4)
-        ranked = []
-        for item in (raw_association.get("ranked_edges") or [])[:5]:
-            if not isinstance(item, dict):
-                continue
-            edge = {}
-            valid = True
-            for key in ("u", "v", "key"):
-                value = item.get(key, 0 if key == "key" else None)
-                if isinstance(value, bool) or not isinstance(value, int):
-                    valid = False
-                    break
-                edge[key] = value
-            score = item.get("score")
-            if (not valid or isinstance(score, bool) or not isinstance(score, (int, float))
-                    or not math.isfinite(float(score)) or not 0 <= float(score) <= 1):
-                continue
-            edge["score"] = round(float(score), 4)
-            for field in ("ground_contact_overlap_ratio", "region_overlap_ratio"):
-                value = item.get(field)
-                if (isinstance(value, (int, float)) and not isinstance(value, bool)
-                        and math.isfinite(float(value)) and 0 <= float(value) <= 1):
-                    edge[field] = round(float(value), 4)
-            road_name = item.get("road_name")
-            if isinstance(road_name, str) and road_name.strip():
-                edge["road_name"] = road_name.strip()[:120]
-            ranked.append(edge)
-        association["ranked_edges"] = ranked
-        selected = raw_association.get("selected_edge")
-        if isinstance(selected, dict):
-            selected_ref = {}
-            for key in ("u", "v", "key"):
-                value = selected.get(key, 0 if key == "key" else None)
-                if isinstance(value, bool) or not isinstance(value, int):
-                    selected_ref = {}
-                    break
-                selected_ref[key] = value
-            score = selected.get("score")
-            if (selected_ref and isinstance(score, (int, float)) and not isinstance(score, bool)
-                    and math.isfinite(float(score)) and 0 <= float(score) <= 1):
-                selected_ref["score"] = round(float(score), 4)
-                for field in ("ground_contact_overlap_ratio", "region_overlap_ratio"):
-                    value = selected.get(field)
-                    if (isinstance(value, (int, float)) and not isinstance(value, bool)
-                            and math.isfinite(float(value)) and 0 <= float(value) <= 1):
-                        selected_ref[field] = round(float(value), 4)
-                road_name = selected.get("road_name")
-                if isinstance(road_name, str) and road_name.strip():
-                    selected_ref["road_name"] = road_name.strip()[:120]
-                association["selected_edge"] = selected_ref
-        result["road_association"] = association
-    if isinstance(onsite_notice_ocr, dict):
-        status = onsite_notice_ocr.get("status")
-        line_count = onsite_notice_ocr.get("line_count")
-        if (status in {"recognized", "no_text", "unavailable", "not_applicable"}
-                and isinstance(line_count, int) and not isinstance(line_count, bool)
-                and 0 <= line_count <= 100):
-            result["onsite_notice_ocr"] = {"status": status, "line_count": line_count}
-    if isinstance(field_notice_extraction, dict):
-        status = field_notice_extraction.get("status")
-        fields = field_notice_extraction.get("fields")
-        allowed_fields = {
-            "event_type", "name", "description", "place", "road_hint", "direction",
-            "action", "blocked_modes", "affected_modes", "cost_multiplier",
-            "valid_from", "valid_to", "evidence",
-        }
-        if (status in {"draft_ready", "no_fields", "unavailable", "not_run", "not_applicable"}
-                and isinstance(fields, list) and len(fields) <= len(allowed_fields)
-                and all(isinstance(field, str) and field in allowed_fields for field in fields)):
-            result["field_notice_extraction"] = {"status": status, "fields": fields}
-    return result
+def _initialize_vision_database(database_url: str | None) -> None:
+    from storage import database
 
-
-def _iso_review_time(value):
-    if isinstance(value, datetime):
-        if value.tzinfo is None:
-            value = value.replace(tzinfo=timezone.utc)
-        return value.isoformat()
-    return str(value)[:64] if value else None
-
-
-def _parse_vision_observation_regions(value) -> list[dict]:
-    """Validate normalized polygons supplied by the admin's media annotation UI."""
-    if value is None or value == "":
-        return []
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except (TypeError, json.JSONDecodeError) as error:
-            raise ValueError("观察区域数据格式无效。") from error
-    if not isinstance(value, list) or len(value) > 24:
-        raise ValueError("最多可以标注 24 个观察区域。")
-    allowed_kinds = {"vehicle_lane", "pedestrian", "road_surface", "parking", "exclude"}
-    normalized = []
-    seen_ids = set()
-    for index, region in enumerate(value):
-        if not isinstance(region, dict) or region.get("kind") not in allowed_kinds:
-            raise ValueError("观察区域类型无效。")
-        polygon = region.get("polygon")
-        if not isinstance(polygon, list) or not 3 <= len(polygon) <= 128:
-            raise ValueError("每个观察区域需要 3 到 128 个顶点。")
-        points = []
-        for point in polygon:
-            if not isinstance(point, (list, tuple)) or len(point) != 2:
-                raise ValueError("观察区域坐标无效。")
-            x, y = point
-            if (isinstance(x, bool) or isinstance(y, bool)
-                    or not isinstance(x, (int, float)) or not isinstance(y, (int, float))
-                    or not math.isfinite(x) or not math.isfinite(y)
-                    or not 0 <= x <= 1 or not 0 <= y <= 1):
-                raise ValueError("观察区域坐标必须是 0 到 1 之间的画面比例。")
-            points.append([float(x), float(y)])
-        region_id = str(region.get("id") or f"region-{index + 1}")[:64]
-        if not region_id or region_id in seen_ids:
-            raise ValueError("观察区域标识必须非空且唯一。")
-        seen_ids.add(region_id)
-        normalized.append({
-            "id": region_id,
-            "kind": region["kind"], "polygon": points,
-        })
-    if normalized and not any(region["kind"] != "exclude" for region in normalized):
-        raise ValueError("排除区域不能单独作为识别范围，请再圈选道路、人行或停车区域。")
-    return normalized
-
-
-def _camera_pose_finite_number(value) -> bool:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return False
-    try:
-        return math.isfinite(float(value))
-    except (OverflowError, ValueError):
-        return False
-
-
-def _parse_vision_camera_pose(value) -> dict | None:
-    """宽容解析无人机相机姿态；非法结构或越界点直接丢弃，不中断上传。"""
-    if value is None:
-        return None
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except (TypeError, ValueError):
-            return None
-    if not isinstance(value, dict):
-        return None
-    trajectory = value.get("trajectory")
-    if not isinstance(trajectory, list) or not 1 <= len(trajectory) <= 20000:
-        return None
-    cleaned_points = []
-    for point in trajectory:
-        if not isinstance(point, dict):
-            continue
-        lng, lat = point.get("lng"), point.get("lat")
-        if (not _camera_pose_finite_number(lng) or not _camera_pose_finite_number(lat)
-                or not -180 <= lng <= 180 or not -90 <= lat <= 90):
-            continue
-        rel_alt_m, abs_alt_m = point.get("rel_alt_m"), point.get("abs_alt_m")
-        height_agl_m = point.get("height_agl_m")
-        yaw_deg = point.get("yaw_deg")
-        gb_yaw_deg, gb_pitch_deg = point.get("gb_yaw_deg"), point.get("gb_pitch_deg")
-        gb_roll_deg = point.get("gb_roll_deg")
-        focal_len_35mm = point.get("focal_len_35mm")
-        seconds = point.get("seconds")
-        cleaned_points.append({
-            "lng": lng, "lat": lat,
-            "rel_alt_m": rel_alt_m if (_camera_pose_finite_number(rel_alt_m)
-                                       and -500 <= rel_alt_m <= 9000) else None,
-            "abs_alt_m": abs_alt_m if (_camera_pose_finite_number(abs_alt_m)
-                                       and -500 <= abs_alt_m <= 9000) else None,
-            "height_agl_m": height_agl_m if (_camera_pose_finite_number(height_agl_m)
-                                             and -500 <= height_agl_m <= 9000) else None,
-            "yaw_deg": yaw_deg if (_camera_pose_finite_number(yaw_deg)
-                                   and -360 <= yaw_deg <= 360) else None,
-            "gb_yaw_deg": gb_yaw_deg if (_camera_pose_finite_number(gb_yaw_deg)
-                                         and -360 <= gb_yaw_deg <= 360) else None,
-            "gb_pitch_deg": gb_pitch_deg if (_camera_pose_finite_number(gb_pitch_deg)
-                                             and -360 <= gb_pitch_deg <= 360) else None,
-            "gb_roll_deg": gb_roll_deg if (_camera_pose_finite_number(gb_roll_deg)
-                                           and -180 <= gb_roll_deg <= 180) else None,
-            "focal_len_35mm": focal_len_35mm if (
-                _camera_pose_finite_number(focal_len_35mm) and 0 < focal_len_35mm <= 2000) else None,
-            "seconds": seconds if _camera_pose_finite_number(seconds) else None,
-        })
-    if not cleaned_points:
-        return None
-    result = dict(value)
-    result["trajectory"] = cleaned_points
-    return result
-
-
-def _vision_pose_calibration() -> dict:
-    path = (getattr(config, "VISION_POSE_CALIBRATION_PATH", "") or "").strip()
-    if not path:
-        return {}
-    candidate = Path(path)
-    if not candidate.is_file():
-        return {}
-    try:
-        data = json.loads(candidate.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        logger.info("姿态标定文件无法读取，按未标定处理", exc_info=True)
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def _prepare_vision_camera_pose(value, media_path, media_kind) -> dict | None:
-    """合并客户端 SRT 与照片 EXIF/XMP，并补离地高度。"""
-    from vision import pose_metadata
-
-    client_pose = _parse_vision_camera_pose(value)
-    image_pose = None
-    if media_kind == "image":
-        try:
-            image_pose = pose_metadata.parse_image_pose(media_path)
-        except Exception:
-            logger.info("照片 EXIF/XMP 姿态读取失败", exc_info=True)
-    merged = pose_metadata.merge_camera_pose(client_pose, image_pose)
-    if merged is None:
-        return None
-    calibration = _vision_pose_calibration()
-    ground_elevation = calibration.get("ground_elevation_m")
-    try:
-        ground_elevation = float(ground_elevation) if ground_elevation is not None else None
-    except (TypeError, ValueError):
-        ground_elevation = None
-    prepared = pose_metadata.with_height_agl(
-        merged,
-        ground_offset_m=float(getattr(config, "VISION_GROUND_OFFSET_M", 0.0) or 0.0),
-        ground_elevation_m=ground_elevation,
-    )
-    return _parse_vision_camera_pose(prepared)
+    database.initialize(database_url)
 
 
 def _parse_vision_capture_time(value, *, required: bool) -> datetime | None:
@@ -995,6 +742,28 @@ def _find_pois_along_route(G, route_nodes, threshold_m=100.0, limit=8, min_impor
     return along[:limit]
 
 
+def _route_response_dependencies() -> RouteResponseDependencies:
+    """Bind response assembly to current helpers and their test substitutions."""
+    return RouteResponseDependencies(
+        path_to_coords=_path_to_coords,
+        compute_route_costs=_compute_route_costs,
+        find_pois_along_route=_find_pois_along_route,
+        coords_to_gcj=_coords_wgs_to_gcj,
+        build_steps_gcj=_build_steps_gcj,
+    )
+
+
+def _route_computation_dependencies() -> route_execution.RouteComputationDependencies:
+    """Bind route search to the current module's helpers and test substitutions."""
+    return route_execution.RouteComputationDependencies(
+        compute_route=compute_route,
+        budget_search_incomplete_error=BudgetSearchIncomplete,
+        road_conditions_unavailable_error=RoadConditionsUnavailableError,
+        make_error=_err,
+        logger=logger,
+    )
+
+
 def _ensure_network():
     global _network_initialized
     G = get_network()
@@ -1053,112 +822,6 @@ def _persist_agent_provenance(resp: dict) -> None:
         # 溯源是旁路观测，绝不影响主链路响应
         logger.warning("溯源记录持久化失败（忽略）", exc_info=True)
 
-
-def _agent_response_to_legacy(resp: dict, coord_start=None, coord_end=None) -> dict:
-    """Agent 循环响应 → 前端兼容结构（P4 前端再按 response_kind 细分渲染）。
-
-    response_kind:
-      route      → task_type=path_planning，透传路径包（含 via/tour 扩展字段）
-      candidates → task_type=candidates，携带候选 POI 列表（P4 渲染卡片）
-      clarify    → task_type=unknown，message 为澄清问题，附 clarify.options
-      chat       → task_type=chat，reply 为答复
-    """
-    kind = resp.get("response_kind", "chat")
-    route = resp.get("route")
-
-    if kind == "route" and route:
-        out = {
-            "task_type": "path_planning",
-            "response_kind": kind,
-            "route_kind": resp.get("route_kind", "direct"),
-            "explanation": resp.get("message", ""),
-            "start": {"name": route.get("start_name", ""), "type": "coord" if coord_start else "poi"},
-            "end": {"name": route.get("end_name", ""), "type": "coord" if coord_end else "poi"},
-        }
-        # 坐标端点：透传原始 GPS 坐标（前端地图聚焦用）
-        if coord_start:
-            out["start"]["coordinates"] = {"lng": coord_start.get("lng"), "lat": coord_start.get("lat")}
-        if coord_end:
-            out["end"]["coordinates"] = {"lng": coord_end.get("lng"), "lat": coord_end.get("lat")}
-        for k in ("recommended", "recommended_edge_ids", "shortest", "steps", "pois", "filter_status", "overlap_rate",
-                  "recommended_length_m", "shortest_length_m", "length_capped", "degraded",
-                  "hard_budget_fallback", "shortest_baseline_feasible",
-                  "distance_m", "shortest_distance_m", "applied_weights", "mode",
-                  "road_conditions_applied", "road_condition_overview", "road_condition_scope",
-                  "route_events", "route_events_status",
-                  "duration_min", "shortest_duration_min", "speed_kmh",
-                  "legs", "via", "tour", "detour_ratio", "direct_reference_length_m",
-                  "direct_reference_verified", "strategy", "route_state",
-                  "endpoint_access", "timings_ms", "route_verification"):
-            if k in route:
-                out[k] = route[k]
-        out.setdefault("shortest", out.get("recommended", []))
-        out.setdefault("costs", {})
-        if resp.get("suggestions"):
-            out["suggestions"] = resp["suggestions"]
-        else:
-            out.setdefault("suggestions", [])
-        if isinstance(resp.get("weather"), dict):
-            out["weather"] = resp["weather"]
-        if isinstance(resp.get("recommendation_candidates"), list):
-            out["recommendation_candidates"] = resp["recommendation_candidates"]
-        if resp.get("sources"):
-            out["sources"] = resp["sources"]
-        return out
-
-    if kind == "candidates":
-        return {
-            "task_type": "candidates",
-            "response_kind": kind,
-            "message": resp.get("message", ""),
-            "candidates": resp.get("candidates") or [],
-            "place_request": resp.get("place_request"),
-            "sources": resp.get("sources") or [],
-        }
-
-    if kind == "no_route":
-        return {
-            "task_type": "chat", "response_kind": "no_route",
-            "message": resp.get("message", ""), "reply": resp.get("message", ""),
-            "route_state": resp.get("route_state"),
-            "no_path_evidence": resp.get("no_path_evidence"),
-        }
-
-    if kind == "clarify":
-        clarify = resp.get("clarify") or {}
-        out = {
-            "task_type": "unknown",
-            "response_kind": kind,
-            "message": clarify.get("question") or resp.get("message", ""),
-            "clarify": clarify,
-            "place_request": resp.get("place_request"),
-            "sources": resp.get("sources") or [],
-        }
-        if resp.get("route_verification") is not None:
-            out["route_verification"] = resp["route_verification"]
-        return out
-
-    if kind == "route_comparison":
-        return {
-            "task_type": "chat",
-            "response_kind": kind,
-            "reply": resp.get("message", ""),
-            "route_comparison": resp.get("route_comparison"),
-            "sources": resp.get("sources") or [],
-        }
-
-    out = {
-        "task_type": "chat",
-        "response_kind": kind,
-        "query": "",
-        "reply": resp.get("message", ""),
-        "sources": resp.get("sources") or [],
-    }
-    if isinstance(resp.get("weather"), dict):
-        out["weather"] = resp["weather"]
-    if resp.get("route_verification") is not None:
-        out["route_verification"] = resp["route_verification"]
-    return out
 
 
 @api_bp.route("/weather", methods=["GET"])
@@ -1360,56 +1023,24 @@ def route():
         endpoint_access[label] = evidence
         return None
 
-    def _resolve_endpoint(ep, label):
-        """端点 → (node, display_name, poi_or_None, error_response_or_None)。
-
-        支持两种端点：
-          - POI：{"name": "樱顶"} → 查 pois.json，坐标 GCJ-02 转 WGS-84
-          - 坐标：{"type": "coord", "coordinates": {"lng","lat"}} → 直接 WGS-84 snap
-        """
-        coords = ep.get("coordinates")
-        is_coord = ep.get("type") == "coord" or (coords and coords.get("lng") is not None)
-        if is_coord:
-            if not coords:
-                coords = ep
-            try:
-                lng = float(coords.get("lng", ep.get("lng")))
-                lat = float(coords.get("lat", ep.get("lat")))
-            except (TypeError, ValueError):
-                return None, None, None, _err("invalid_coordinates", f"{label}坐标无效", 400)
-            if not (math.isfinite(lng) and math.isfinite(lat)
-                    and -180 <= lng <= 180 and -90 <= lat <= 90):
-                return None, None, None, _err("invalid_coordinates", f"{label}坐标超出有效范围", 400)
-            try:
-                node = get_nearest_node(G_mode, lng, lat)
-            except RuntimeError as e:
-                return None, None, None, _err("nearest_node_failed", f"{label}最近节点查找失败: {e}", 500)
-            evidence_error = _record_endpoint_access(label, ep.get("name") or label, node, lng, lat)
-            if evidence_error:
-                return None, None, None, evidence_error
-            return node, ep.get("name") or label, None, None
-
-        name = ep.get("name")
-        if not name:
-            return None, None, None, _err("missing_poi_names", "端点需提供 name 或 coordinates", 400)
-        poi = get_poi(name)
-        if poi is None:
-            return None, None, None, _err("poi_not_found", f"{label} '{name}' 未找到", 404)
-        lon_wgs, lat_wgs = navigation_wgs(poi, final_mode)
-        try:
-            node = get_nearest_node(G_mode, lon_wgs, lat_wgs)
-        except RuntimeError as e:
-            return None, None, None, _err("nearest_node_failed", f"{label}最近节点查找失败: {e}", 500)
-        evidence_error = _record_endpoint_access(label, poi["name"], node, lon_wgs, lat_wgs)
-        if evidence_error:
-            return None, None, None, evidence_error
-        return node, poi["name"], poi, None
-
     poi_started = time.perf_counter()
-    start_node, start_name, start_poi, start_err = _resolve_endpoint(start, "起点")
+    endpoint_resolver_args = {
+        "graph": G_mode,
+        "travel_mode": final_mode,
+        "get_poi": get_poi,
+        "navigation_wgs": navigation_wgs,
+        "get_nearest_node": get_nearest_node,
+        "record_access": _record_endpoint_access,
+        "make_error": _err,
+    }
+    start_node, start_name, start_poi, start_err = resolve_route_endpoint(
+        start, "起点", **endpoint_resolver_args,
+    )
     if start_err:
         return start_err
-    end_node, end_name, end_poi, end_err = _resolve_endpoint(end, "终点")
+    end_node, end_name, end_poi, end_err = resolve_route_endpoint(
+        end, "终点", **endpoint_resolver_args,
+    )
     if end_err:
         return end_err
     poi_resolution_ms = (time.perf_counter() - poi_started) * 1000
@@ -1431,8 +1062,6 @@ def route():
         strategy_source=body.get("strategy_source", "explicit_nl"),
         custom_weights=raw_weights,
     )
-    weights = decision.weights
-
     try:
         route_conditions = list_conditions(strict=True)
     except RoadConditionsUnavailableError:
@@ -1443,264 +1072,71 @@ def route():
     weather_snap = _weather_snapshot()
     weather_info = weather_snap["live"] if weather_snap else None
 
-    try:
-        route_result = compute_route(
-            G=G,
-            start_node=start_node,
-            end_node=end_node,
-            constraints=constraints,
-            weights=weights,
-            mode=final_mode,
-            weather_info=weather_info,
-            road_conditions=route_conditions,
-            strategy_name=decision.name,
-            detour_cap=decision.detour_cap,
-        )
-    except BudgetSearchIncomplete as e:
-        return _err("route_search_incomplete", str(e), 503)
-    except ValueError as e:
-        # 如驾车不可达："驾车无法到达…建议切换骑行或步行"，消息原样透传给前端
-        return _err("route_not_found", str(e), 404)
-    except RoadConditionsUnavailableError:
-        logger.exception("路况事件无法匹配当前路网，拒绝生成路线")
-        return _err("road_conditions_unavailable", "当前管制信息无法与路网对应，暂时不能可靠规划路线", 503)
-    except Exception as e:
-        logger.exception("路径计算异常")
-        return _err("route_computation_failed", f"路径计算失败: {e}", 500)
-
-    # Audit exact directed edges against this request's graph and road-event
-    # snapshot before geometry expansion; an invalid edge key cannot be drawn.
-    route_state = build_route_state(
-        route_kind="direct",
-        original_query=body.get("query", ""),
+    # Audit exact directed edges before response geometry is expanded.
+    execution = route_execution.execute_verified_route(
+        G,
+        query=body.get("query", ""),
         start=start,
         end=end,
+        start_node=start_node,
+        end_node=end_node,
+        constraints=constraints,
         travel_mode=final_mode,
-        hard_constraints=constraints,
-        strategy=decision.as_dict(),
-        data_version=_current_data_version(G),
-        road_condition_version=_current_road_condition_version(route_conditions),
+        decision=decision,
+        road_conditions=route_conditions,
+        weather_info=weather_info,
+        dependencies=route_execution.RouteExecutionDependencies(
+            computation=_route_computation_dependencies(),
+            build_route_state=build_route_state,
+            current_data_version=_current_data_version,
+            current_road_condition_version=_current_road_condition_version,
+            verify_direct_route_paths=verify_direct_route_paths,
+            verify_route_result=verify_route_result,
+            route_verification_message=_route_verification_message,
+            make_verification_response=lambda payload: (jsonify(payload), 503),
+        ),
     )
-    route_verification = None
-    for path_name, edge_field, length_field in (
-        ("recommended", "recommended_edges", "recommended_length_m"),
-        ("shortest", "shortest_edges", "shortest_length_m"),
-    ):
-        audit_input = {
-            "recommended_edge_ids": route_result.get(edge_field),
-            "recommended_length_m": route_result.get(length_field),
-            "duration_min": route_result.get(
-                "duration_min" if path_name == "recommended" else "shortest_duration_min"
-            ),
-            "mode": route_result.get("mode"),
-            "route_state": route_state,
-            "road_condition_version": route_state["road_condition_version"],
-        }
-        try:
-            report = verify_route_result(
-                G, audit_input, road_conditions=route_conditions,
-                expected_start_node=start_node, expected_end_node=end_node,
-                enforce_budgets=(path_name == "recommended" or
-                                 route_result.get("shortest_baseline_feasible") is not False),
-                duration_context_available=True, weather_info=weather_info,
-            )
-        except Exception:
-            logger.exception("直达路线结果核验不可用，拒绝发布")
-            report = {
-                "status": "unknown", "valid": False,
-                "issues": ["verification_unavailable"],
-                "scope": "internal_graph_and_event_snapshot",
-                "data_version_scope": "metadata_only",
-                "field_truth_verified": False,
-                "endpoint_status": "unknown",
-            }
-        if report["status"] != "pass":
-            route_verification = {**report, "path": path_name}
-            break
-        if route_verification is None:
-            route_verification = report
-    else:
-        route_verification = {
-            **route_verification,
-            "checked_paths": ["recommended", "shortest"],
-        }
-    if route_verification["status"] != "pass":
-        unknown = route_verification["status"] == "unknown"
-        return jsonify({
-            "error": "route_verification_unknown" if unknown else "route_verification_failed",
-            "message": _route_verification_message(route_verification),
-            "route_verification": route_verification,
-        }), 503
+    if execution.response is not None:
+        return execution.response
+    route_result = execution.route_result
+    route_state = execution.route_state
+    route_verification = execution.route_verification
 
     response_started = time.perf_counter()
-    recommended_nodes = route_result["recommended"]
-    shortest_nodes = route_result["shortest"]
-    resolved_weights = route_result["applied_weights"]
-
-    recommended_edges = route_result["recommended_edges"]
-    shortest_edges = route_result["shortest_edges"]
-    recommended_coords = _path_to_coords(G, recommended_nodes, recommended_edges)
-    shortest_coords = _path_to_coords(G, shortest_nodes, shortest_edges)
-
-    costs = _compute_route_costs(
-        G, recommended_nodes, resolved_weights, route_result.get("max_len", 0.0),
-        recommended_edges,
+    publication = route_publication.build_verified_route_publication(
+        G,
+        route_result,
+        route_state,
+        route_verification,
+        route_conditions,
+        travel_mode=final_mode,
+        end_name=end_name,
+        weather_snapshot=weather_snap,
+        endpoint_access=endpoint_access,
+        strategy=decision.as_dict(),
+        response_started=response_started,
+        api_graph_prepare_ms=api_graph_prepare_ms,
+        poi_resolution_ms=poi_resolution_ms,
+        dependencies=route_publication.RoutePublicationDependencies(
+            response_dependencies=_route_response_dependencies(),
+            verify_display_geometry=verify_display_geometry,
+            prepare_response_parts=prepare_route_response_parts,
+            convert_response_coordinates=convert_route_response_coordinates,
+            build_route_steps=build_route_steps,
+            build_response_fields=build_route_response_fields,
+            weather_public=_weather_public,
+            current_condition_version=_current_road_condition_version,
+            route_condition_notices=route_condition_notices,
+            get_routing_index=get_routing_index,
+            issue_reuse_certificate=route_reuse_module.issue_shortest_path_reuse_certificate,
+            authenticated_proof_identity=route_reuse_module.authenticated_proof_identity,
+            normalize_timings=normalize_timings,
+            max_snap_m=_MAX_ROUTE_ENDPOINT_SNAP_M,
+        ),
     )
-
-    pois_along = _find_pois_along_route(G, recommended_nodes)
-
-    # WGS-84 → GCJ-02：路网路径坐标转成高德坐标系再返回前端
-    # 注意：pois_along 里的 POI 本身来自 pois.json(GCJ-02)，不需要再转！
-    recommended_coords = _coords_wgs_to_gcj(recommended_coords)
-    shortest_coords = _coords_wgs_to_gcj(shortest_coords)
-    for path_name, edge_ids, coordinates in (
-        ("recommended", recommended_edges, recommended_coords),
-        ("shortest", shortest_edges, shortest_coords),
-    ):
-        geometry_report = verify_display_geometry(G, edge_ids, coordinates)
-        if geometry_report["status"] != "pass":
-            unknown = geometry_report["status"] == "unknown"
-            return jsonify({
-                "error": "route_verification_unknown" if unknown else "route_verification_failed",
-                "message": "路线画线与实际选用道路无法核对，暂时不能可靠展示。",
-                "route_verification": {
-                    **route_verification,
-                    "status": geometry_report["status"], "path": path_name,
-                    "issues": geometry_report["issues"],
-                },
-            }), 503
-    route_verification["display_geometry_checked"] = ["recommended", "shortest"]
-
-    # 逐步转向指令（动作点同步转 GCJ-02），供前端实时导航与语音播报
-    steps = _build_steps_gcj(
-        G, recommended_nodes, final_mode, end_name=end_name,
-        route_edges=recommended_edges,
-    )
-
-    response = {
-        "recommended": recommended_coords,
-        "shortest": shortest_coords,
-        "recommended_edge_ids": recommended_edges,
-        "shortest_edge_ids": shortest_edges,
-        "steps": steps,
-        "costs": costs,
-        "pois": pois_along,
-        "filter_status": route_result["filter_status"],
-        "overlap_rate": route_result["overlap_rate"],
-        "recommended_length_m": route_result["recommended_length_m"],
-        "shortest_length_m": route_result["shortest_length_m"],
-        "length_capped": route_result["length_capped"],
-        "hard_budget_fallback": route_result.get("hard_budget_fallback", False),
-        "shortest_baseline_feasible": route_result.get("shortest_baseline_feasible", True),
-        "degraded": route_result["degraded"],
-        "distance_m": route_result["recommended_length_m"],
-        "shortest_distance_m": route_result["shortest_length_m"],
-        "applied_weights": route_result.get("applied_weights", resolved_weights),
-        "degraded_count": route_result.get("degraded_count", 0),
-        # 出行方式与预计用时
-        "mode": route_result["mode"],
-        "duration_min": route_result["duration_min"],
-        "shortest_duration_min": route_result["shortest_duration_min"],
-        "speed_kmh": route_result["speed_kmh"],
-        "road_conditions_applied": route_result.get("road_conditions_applied", 0),
-        "weather_applied": route_result.get("weather_applied", False),
-        "weather": _weather_public(weather_snap),
-        "road_condition_version": _current_road_condition_version(route_conditions),
-        "endpoint_access": {**endpoint_access, "max_snap_m": _MAX_ROUTE_ENDPOINT_SNAP_M},
-        "strategy": decision.as_dict(),
-    }
-
-    response["route_verification"] = route_verification
-    response["route_events"], _ = route_condition_notices(
-        get_routing_index(G).for_mode(final_mode).graph, route_conditions, final_mode,
-        response["recommended_edge_ids"],
-    )
-    response["route_state"] = route_reuse_module.issue_shortest_path_reuse_certificate(
-        route_state, response, G, route_conditions, verified=True,
-        proof_identity=route_reuse_module.authenticated_proof_identity(),
-    )
-
-    timings = normalize_timings(route_result.get("timings_ms"))
-    timings["graph_prepare"] += api_graph_prepare_ms
-    timings["poi_resolution"] += poi_resolution_ms
-    timings["response_build"] += (time.perf_counter() - response_started) * 1000
-    response["timings_ms"] = normalize_timings(timings, agent=0.0)
-
-    return _ok(response)
-
-
-def _replan_tool_request(state):
-    """Convert validated route semantics into one deterministic tool request."""
-    common = {
-        "start": state["start"],
-        "constraints": state["hard_constraints"],
-        "strategy": state["strategy"]["name"],
-        "strategy_source": state["strategy"].get("source", "button"),
-    }
-    if state["strategy"]["name"] == "custom":
-        common["weights"] = state["strategy"].get("weights")
-
-    kind = state["route_kind"]
-    if kind == "direct":
-        return "plan_route", {
-            **common,
-            "end": state["end"],
-            "mode": state["travel_mode"],
-        }
-    if kind == "via":
-        via = state["via"]
-        args = {
-            **common,
-            "end": state["end"],
-            "mode": state["travel_mode"],
-        }
-        if via.get("type") == "multi":
-            args["via_points"] = via.get("points", [])
-            return "plan_via_route", args
-        if via.get("poi_id"):
-            # Passing only a name drops the selected stable identity and the
-            # audited result can no longer match the original route state.
-            args["via_points"] = [via]
-            return "plan_via_route", args
-        coords = via.get("coordinates") if isinstance(via, dict) else None
-        if coords:
-            args["via_coord"] = coords
-        else:
-            args["via_name"] = via.get("name", "")
-        return "plan_via_route", args
-    if kind == "itinerary":
-        via = state["via"]
-        stops = via.get("points", []) if via.get("type") == "multi" else [via]
-        itinerary = state["itinerary"]
-        return "plan_itinerary", {
-            **common,
-            "end": state["end"],
-            "mode": state["travel_mode"],
-            "stops": stops,
-            "time_budget_min": itinerary["time_budget_min"],
-            "stop_duration_min": itinerary["stop_duration_min"],
-            "_execution_deadline_epoch": itinerary.get("deadline_epoch"),
-        }
-    if kind == "tour":
-        tour = state["tour"]
-        return "plan_tour", {
-            **common,
-            "mode": state["travel_mode"],
-            "theme": tour.get("theme", "scenery"),
-            "loop": bool(tour.get("loop", True)),
-            "poi_names": [p.get("name") for p in tour.get("pois", []) if p.get("name")],
-            "max_pois": max(2, len(tour.get("pois", []))),
-        }
-
-    legs = []
-    for leg in state["legs"]:
-        legs.append({
-            "end": leg.get("end"),
-            "mode": leg.get("travel_mode") or leg.get("mode") or state["travel_mode"],
-            **({"via_name": leg["via"]["name"]}
-               if isinstance(leg.get("via"), dict) and leg["via"].get("name") else {}),
-        })
-    return "plan_multimodal_route", {**common, "legs": legs}
+    if publication.error_payload is not None:
+        return jsonify(publication.error_payload), publication.error_status
+    return _ok(publication.response)
 
 
 def _replan_result_matches_request(requested, payload):
@@ -1879,6 +1315,145 @@ def _normalize_chat_context(context):
     return merged
 
 
+def _legacy_chat_route_fallback(body, query, intent_data, fallback_agent_ms):
+    """Build the deterministic route response when the agent service is unavailable."""
+    start = intent_data.get("start")
+    end = intent_data.get("end")
+    if not start or not end:
+        # 缺起终点不是"错误"，而是信息不完整——用对话式引导，而非报错弹窗
+        if not start and not end:
+            guide = "想从哪走到哪呢？告诉我起点和终点，我就能帮你规划啦～比如「从珞珈门到樱顶」😊"
+            ambiguity = "请指定起点和终点"
+        elif not start:
+            guide = "从哪出发呢？告诉我起点就好啦～比如「从珞珈门出发」"
+            ambiguity = "请指定起点"
+        else:
+            guide = "要去哪儿呢？告诉我目的地，我帮你规划路线～比如「到樱顶」"
+            ambiguity = "请指定终点"
+        return _ok({
+            "task_type": "unknown",
+            "message": guide,
+            "start": start,
+            "end": end,
+            "constraints": intent_data.get("constraints", {}),
+            "weights": intent_data.get("weights"),
+            "ambiguity": ambiguity,
+            "example_queries": ["从珞珈门到樱顶", "从教五到总图书馆", "去樱顶"],
+        })
+
+    G, err = _ensure_network()
+    if err:
+        return err
+
+    # 出行方式优先级：NL 显式关键词（骑车/开车/步行…）> body.travel_mode > intent.mode（含上下文继承）> walk
+    final_mode = _resolve_travel_mode(
+        query=query,
+        body_mode=body.get("travel_mode"),
+        intent_mode=intent_data.get("mode"),
+    )
+
+    endpoint_result = legacy_route_endpoints.resolve_legacy_chat_endpoints(
+        start,
+        end,
+        query,
+        G,
+        final_mode,
+        dependencies=legacy_route_endpoints.LegacyChatEndpointDependencies(
+            find_poi_ambiguous=find_poi_ambiguous,
+            generate_poi_guidance=generate_poi_guidance,
+            mode_filtered_graph=_mode_filtered_graph,
+            endpoint_to_wgs=_endpoint_to_wgs,
+            haversine=_haversine,
+            get_nearest_node=get_nearest_node,
+            route_endpoint_access=_route_endpoint_access,
+            ok_response=_ok,
+            error_response=_err,
+        ),
+    )
+    if endpoint_result.response is not None:
+        return endpoint_result.response
+    endpoints = endpoint_result.endpoints
+    end_poi = endpoints["end_poi"]
+    start_node = endpoints["start_node"]
+    end_node = endpoints["end_node"]
+    endpoint_access = endpoints["endpoint_access"]
+
+    constraints = intent_data.get("constraints", {})
+    # 旧管道仅作为 Agent 不可用时的保险，也必须使用同一策略中心。
+    raw_weights = intent_data.get("weights")
+    explicit_strategy = intent_data.get("strategy_hint")
+    if explicit_strategy is None and raw_weights is not None:
+        explicit_strategy = "custom"
+    decision = select_route_strategy(
+        query=query,
+        end_poi=end_poi,
+        explicit_strategy=explicit_strategy,
+        strategy_source=("explicit_nl" if explicit_strategy else "commute_default"),
+        custom_weights=raw_weights,
+    )
+    weights = decision.weights
+
+    try:
+        route_conditions = list_conditions(strict=True)
+    except RoadConditionsUnavailableError:
+        logger.exception("路况快照不可用，拒绝生成无法核验封路状态的路线")
+        return _err("road_conditions_unavailable", "当前路况无法确认，暂时不能可靠规划路线", 503)
+
+    # 实时天气：雨雪天自动避陡坡、高温倾向树荫（失败不影响规划）
+    weather_snap = _weather_snapshot()
+    weather_info = weather_snap["live"] if weather_snap else None
+
+    computation = route_execution.compute_route_result(
+        G,
+        start_node=start_node,
+        end_node=end_node,
+        constraints=constraints,
+        travel_mode=final_mode,
+        decision=decision,
+        road_conditions=route_conditions,
+        weather_info=weather_info,
+        dependencies=_route_computation_dependencies(),
+        road_condition_log_message="回退规划无法将路况事件匹配到当前路网",
+    )
+    if computation.response is not None:
+        return computation.response
+    route_result = computation.route_result
+
+    response_dependencies = _route_response_dependencies()
+    return build_legacy_chat_route_response(
+        G,
+        route_result,
+        query=query,
+        intent_data=intent_data,
+        start=start,
+        end=end,
+        end_poi=end_poi,
+        constraints=constraints,
+        weights=weights,
+        strategy=decision.as_dict(),
+        travel_mode=final_mode,
+        weather_snapshot=weather_snap,
+        endpoint_access=endpoint_access,
+        route_conditions=route_conditions,
+        fallback_agent_ms=fallback_agent_ms,
+        dependencies=LegacyRouteResponseDependencies(
+            route_response=response_dependencies,
+            generate_explanation=generate_explanation,
+            generate_suggestions=generate_suggestions,
+            weather_public=_weather_public,
+            max_endpoint_snap_m=_MAX_ROUTE_ENDPOINT_SNAP_M,
+            route_condition_notices=route_condition_notices,
+            get_routing_index=get_routing_index,
+            build_route_state=build_route_state,
+            current_data_version=_current_data_version,
+            current_road_condition_version=_current_road_condition_version,
+            normalize_timings=normalize_timings,
+            success_response=_ok,
+            logger=logger,
+        ),
+    )
+
+
 @api_bp.route("/chat", methods=["POST"])
 def chat():
     """POST /api/chat — 一站式 NL → 完整流程（解析 + 路径 + 解释）
@@ -2016,287 +1591,12 @@ def chat():
     if task_type != "path_planning":
         return _err("unsupported_task", f"暂不支持的任务类型: {task_type}", 400)
 
-    start = intent_data.get("start")
-    end = intent_data.get("end")
-    if not start or not end:
-        # 缺起终点不是"错误"，而是信息不完整——用对话式引导，而非报错弹窗
-        if not start and not end:
-            guide = "想从哪走到哪呢？告诉我起点和终点，我就能帮你规划啦～比如「从珞珈门到樱顶」😊"
-            ambiguity = "请指定起点和终点"
-        elif not start:
-            guide = "从哪出发呢？告诉我起点就好啦～比如「从珞珈门出发」"
-            ambiguity = "请指定起点"
-        else:
-            guide = "要去哪儿呢？告诉我目的地，我帮你规划路线～比如「到樱顶」"
-            ambiguity = "请指定终点"
-        return _ok({
-            "task_type": "unknown",
-            "message": guide,
-            "start": start,
-            "end": end,
-            "constraints": intent_data.get("constraints", {}),
-            "weights": intent_data.get("weights"),
-            "ambiguity": ambiguity,
-            "example_queries": ["从珞珈门到樱顶", "从教五到总图书馆", "去樱顶"],
-        })
-
-    G, err = _ensure_network()
-    if err:
-        return err
-
-    # type="coord"（GPS「我的位置」）直接使用坐标，不走 POI 模糊匹配；
-    # type="poi" 保持名称解析 + 多候选消歧引导
-    if start.get("type") == "coord" and start.get("coordinates"):
-        start_poi, start_alts = {"name": start.get("name") or "我的位置"}, []
-    else:
-        start_poi, start_alts = find_poi_ambiguous(start.get("name"))
-        if start_poi is None:
-            guidance = generate_poi_guidance(query, start.get("name"), alternatives=start_alts)
-            return _ok({
-                "task_type": "unknown",
-                "message": guidance,
-                "start": start,
-                "end": end,
-                "ambiguity": "请指定起点",
-                "example_queries": ["从牌坊出发"],
-            })
-
-    if end.get("type") == "coord" and end.get("coordinates"):
-        end_poi, end_alts = {"name": end.get("name") or "我的位置"}, []
-    else:
-        end_poi, end_alts = find_poi_ambiguous(end.get("name"))
-        if end_poi is None:
-            guidance = generate_poi_guidance(query, end.get("name"), alternatives=end_alts)
-            return _ok({
-                "task_type": "unknown",
-                "message": guidance,
-                "start": start,
-                "end": end,
-                "ambiguity": "请指定终点",
-                "example_queries": ["到樱顶"],
-            })
-
-    # 出行方式优先级：NL 显式关键词（骑车/开车/步行…）> body.travel_mode > intent.mode（含上下文继承）> walk
-    final_mode = _resolve_travel_mode(
+    return _legacy_chat_route_fallback(
+        body=body,
         query=query,
-        body_mode=body.get("travel_mode"),
-        intent_mode=intent_data.get("mode"),
+        intent_data=intent_data,
+        fallback_agent_ms=fallback_agent_ms,
     )
-
-    # 按出行方式过滤路网：snap 用过滤后的图（驾车吸附到最近车行节点）；
-    # 坐标展开/沿途 POI 仍用原图 G（副本节点 id 与 geometry 一致）
-    G_mode, _mode_status, _mode_penalty = _mode_filtered_graph(G, final_mode)
-
-    # 坐标统一到 WGS-84：GPS coord 本身即 WGS-84；POI 为 GCJ-02 需转换
-    start_lon_wgs, start_lat_wgs = _endpoint_to_wgs(start, start_poi, final_mode)
-    end_lon_wgs, end_lat_wgs = _endpoint_to_wgs(end, end_poi, final_mode)
-    if (not all(math.isfinite(value) for value in (
-            start_lon_wgs, start_lat_wgs, end_lon_wgs, end_lat_wgs))
-            or not (-180 <= start_lon_wgs <= 180 and -90 <= start_lat_wgs <= 90
-                    and -180 <= end_lon_wgs <= 180 and -90 <= end_lat_wgs <= 90)):
-        return _err("invalid_coordinates", "起点或终点坐标无效", 400)
-
-    # 起终点重合判定：含坐标时看球面距离（<10m 视为同点）；POI-POI 看规范名
-    if start.get("type") == "coord" or end.get("type") == "coord":
-        if _haversine(start_lat_wgs, start_lon_wgs, end_lat_wgs, end_lon_wgs) < 10.0:
-            return _err("same_poi", "起点和终点距离太近，换一个目的地试试", 400)
-    elif start_poi.get("name") == end_poi.get("name"):
-        return _err("same_poi", "起点和终点相同，请选择不同的地点", 400)
-
-    try:
-        start_node = get_nearest_node(G_mode, start_lon_wgs, start_lat_wgs)
-    except RuntimeError as e:
-        return _err("nearest_node_failed", f"起点最近节点查找失败: {e}", 500)
-
-    try:
-        end_node = get_nearest_node(G_mode, end_lon_wgs, end_lat_wgs)
-    except RuntimeError as e:
-        return _err("nearest_node_failed", f"终点最近节点查找失败: {e}", 500)
-
-    start_access, start_access_error = _route_endpoint_access(
-        G_mode, start_node, start_lon_wgs, start_lat_wgs, "起点",
-    )
-    if start_access_error:
-        return start_access_error
-    start_access["name"] = start.get("name") or "起点"
-    end_access, end_access_error = _route_endpoint_access(
-        G_mode, end_node, end_lon_wgs, end_lat_wgs, "终点",
-    )
-    if end_access_error:
-        return end_access_error
-    end_access["name"] = end.get("name") or "终点"
-
-    constraints = intent_data.get("constraints", {})
-    # 旧管道仅作为 Agent 不可用时的保险，也必须使用同一策略中心。
-    raw_weights = intent_data.get("weights")
-    explicit_strategy = intent_data.get("strategy_hint")
-    if explicit_strategy is None and raw_weights is not None:
-        explicit_strategy = "custom"
-    decision = select_route_strategy(
-        query=query,
-        end_poi=end_poi,
-        explicit_strategy=explicit_strategy,
-        strategy_source=("explicit_nl" if explicit_strategy else "commute_default"),
-        custom_weights=raw_weights,
-    )
-    weights = decision.weights
-
-    try:
-        route_conditions = list_conditions(strict=True)
-    except RoadConditionsUnavailableError:
-        logger.exception("路况快照不可用，拒绝生成无法核验封路状态的路线")
-        return _err("road_conditions_unavailable", "当前路况无法确认，暂时不能可靠规划路线", 503)
-
-    # 实时天气：雨雪天自动避陡坡、高温倾向树荫（失败不影响规划）
-    weather_snap = _weather_snapshot()
-    weather_info = weather_snap["live"] if weather_snap else None
-
-    try:
-        route_result = compute_route(
-            G=G,
-            start_node=start_node,
-            end_node=end_node,
-            constraints=constraints,
-            weights=weights,
-            mode=final_mode,
-            weather_info=weather_info,
-            road_conditions=route_conditions,
-            strategy_name=decision.name,
-            detour_cap=decision.detour_cap,
-        )
-    except BudgetSearchIncomplete as e:
-        return _err("route_search_incomplete", str(e), 503)
-    except ValueError as e:
-        # 如驾车不可达："驾车无法到达…建议切换骑行或步行"，消息原样透传给前端
-        return _err("route_not_found", str(e), 404)
-    except RoadConditionsUnavailableError:
-        logger.exception("回退规划无法将路况事件匹配到当前路网")
-        return _err("road_conditions_unavailable", "当前管制信息无法与路网对应，暂时不能可靠规划路线", 503)
-    except Exception as e:
-        logger.exception("路径计算异常")
-        return _err("route_computation_failed", f"路径计算失败: {e}", 500)
-
-    response_started = time.perf_counter()
-    recommended_nodes = route_result["recommended"]
-    shortest_nodes = route_result["shortest"]
-    resolved_weights = route_result["applied_weights"]
-
-    recommended_edges = route_result["recommended_edges"]
-    shortest_edges = route_result["shortest_edges"]
-    recommended_coords = _path_to_coords(G, recommended_nodes, recommended_edges)
-    shortest_coords = _path_to_coords(G, shortest_nodes, shortest_edges)
-
-    costs = _compute_route_costs(
-        G, recommended_nodes, resolved_weights, route_result.get("max_len", 0.0),
-        recommended_edges,
-    )
-
-    pois_along = _find_pois_along_route(G, recommended_nodes)
-
-    route_data_for_explainer = {
-        "distance_m": route_result["recommended_length_m"],
-        "shortest_distance_m": route_result["shortest_length_m"],
-        "costs": costs,
-        "pois": pois_along,
-        "filter_status": route_result["filter_status"],
-        "mode": final_mode,
-        "duration_min": route_result["duration_min"],
-    }
-
-    explanation = ""
-    try:
-        weight_source = intent_data.get("weight_source")
-        explanation = generate_explanation(route_data_for_explainer, constraints, weights, weight_source)
-    except Exception:
-        explanation = "已为您规划好路线。"
-
-    # 天气影响提示：把真实天气对路线的调整说清楚（湿滑避坡/高温走树荫）
-    weather_pub = _weather_public(weather_snap)
-    if weather_pub and weather_pub.get("advice"):
-        explanation = (explanation + " " + weather_pub["advice"]).strip()
-    if any(item.get("status") == "unverified_long_connector"
-           for item in (start_access, end_access)):
-        explanation = (explanation + " 起点或终点离可规划道路较远，末端接驳尚未核实；建议在附近道路或校门重新选点。").strip()
-
-    # 跟进建议（"可能想问"）：LLM 根据对话上下文动态生成，失败则空列表（前端兜底）
-    suggestions = []
-    try:
-        suggestions = generate_suggestions(query, route_data_for_explainer, constraints, weights)
-    except Exception as e:
-        logger.warning("跟进建议生成异常: %s", e)
-
-    result = {
-        "task_type": intent_data.get("task_type"),
-        "start": start,
-        "end": end,
-        "constraints": constraints,
-        "weights": weights,
-        # WGS-84 → GCJ-02：路网路径坐标转成高德坐标系再返回前端
-        # 注意：pois_along 里的 POI 本身来自 pois.json(GCJ-02)，不需要再转！
-        "recommended": _coords_wgs_to_gcj(recommended_coords),
-        "shortest": _coords_wgs_to_gcj(shortest_coords),
-        "recommended_edge_ids": recommended_edges,
-        "shortest_edge_ids": shortest_edges,
-        "steps": _build_steps_gcj(
-            G, recommended_nodes, final_mode,
-            end_name=(end_poi.get("name") if end_poi else end.get("name")) or "",
-            route_edges=recommended_edges,
-        ),
-        "costs": costs,
-        "pois": pois_along,
-        "filter_status": route_result["filter_status"],
-        "overlap_rate": route_result["overlap_rate"],
-        "recommended_length_m": route_result["recommended_length_m"],
-        "shortest_length_m": route_result["shortest_length_m"],
-        "length_capped": route_result["length_capped"],
-        "hard_budget_fallback": route_result.get("hard_budget_fallback", False),
-        "shortest_baseline_feasible": route_result.get("shortest_baseline_feasible", True),
-        "degraded": route_result["degraded"],
-        "distance_m": route_result["recommended_length_m"],
-        "shortest_distance_m": route_result["shortest_length_m"],
-        "applied_weights": route_result.get("applied_weights", resolved_weights),
-        "degraded_count": route_result.get("degraded_count", 0),
-        # 出行方式与预计用时
-        "mode": final_mode,
-        "duration_min": route_result["duration_min"],
-        "shortest_duration_min": route_result["shortest_duration_min"],
-        "speed_kmh": route_result["speed_kmh"],
-        "road_conditions_applied": route_result.get("road_conditions_applied", 0),
-        "weather_applied": route_result.get("weather_applied", False),
-        "weather": weather_pub,
-        "explanation": explanation,
-        "suggestions": suggestions,
-        "endpoint_access": {
-            "start": start_access,
-            "end": end_access,
-            "max_snap_m": _MAX_ROUTE_ENDPOINT_SNAP_M,
-        },
-        "strategy": decision.as_dict(),
-    }
-    result["route_events"], _ = route_condition_notices(
-        get_routing_index(G).for_mode(final_mode).graph, route_conditions, final_mode,
-        result["recommended_edge_ids"],
-    )
-    result["route_state"] = build_route_state(
-        route_kind="direct",
-        original_query=query,
-        start=start,
-        end=end,
-        travel_mode=final_mode,
-        hard_constraints=constraints,
-        strategy=decision.as_dict(),
-        data_version=_current_data_version(G),
-        road_condition_version=_current_road_condition_version(route_conditions),
-    )
-    fallback_timings = normalize_timings(
-        route_result.get("timings_ms"), agent=fallback_agent_ms
-    )
-    fallback_timings["response_build"] += (
-        time.perf_counter() - response_started
-    ) * 1000
-    result["timings_ms"] = normalize_timings(fallback_timings)
-    return _ok(result)
-
 
 @api_bp.route("/pois", methods=["GET"])
 def list_pois():
@@ -2560,86 +1860,35 @@ def get_road_conditions():
     include_all = request.args.get("all") in ("1", "true", "yes")
     is_admin = _is_admin() if include_all else False
     try:
-        if include_all and is_admin:
-            purge_revoked_conditions()
-        conditions = list_conditions(
-            include_inactive=include_all and is_admin,
-            strict=True,
-        )
-        active_conditions = (
-            list_conditions(strict=True) if include_all and is_admin else conditions
+        from spatial import live_traffic
+
+        response_data = road_condition_query.build_road_condition_response_data(
+            include_all=include_all,
+            is_admin=is_admin,
+            version_only=request.args.get("version_only") in ("1", "true", "yes"),
+            include_route_data_version=request.args.get("include_route_data_version") == "1",
+            include_live_traffic=request.args.get("include_live_traffic") in ("1", "true", "yes"),
+            dependencies=road_condition_query.RoadConditionQueryDependencies(
+                list_conditions=list_conditions,
+                purge_revoked_conditions=purge_revoked_conditions,
+                condition_labels=CONDITION_LABELS,
+                current_condition_version=_current_road_condition_version,
+                current_data_version=_current_data_version,
+                fetch_live_traffic=live_traffic.fetch_live_traffic,
+                match_traffic_roads=live_traffic.match_traffic_roads,
+                traffic_condition_version=live_traffic.condition_version,
+                get_network=get_network,
+                load_network=load_or_download_network,
+                get_routing_index=get_routing_index,
+                log_mapping_warning=lambda error_name: logger.warning(
+                    "实时交通版本核对失败 (%s)", error_name,
+                ),
+            ),
         )
     except RoadConditionsUnavailableError:
         logger.exception("路况查询无法读取有效数据")
         return _err("road_conditions_unavailable", "路况数据暂时不可用", 503)
-    # Hash the same untouched event snapshot used by route construction. Public
-    # response decoration/removal of admin-only fields must not trigger a false
-    # route-change notification.
-    active_event_version = _current_road_condition_version(active_conditions)
-    now = time.time()
-    for c in conditions:
-        c["type_label"] = CONDITION_LABELS.get(c["type"], c["type"])
-        if include_all and is_admin:
-            start = c.get("start_time", 0) or 0
-            end = c.get("end_time", 0) or 0
-            if c.get("revoked_at"):
-                c["status"] = "revoked"
-            elif end and now > end:
-                c["status"] = "expired"
-            elif start and now < start:
-                c["status"] = "scheduled"
-            else:
-                c["status"] = "active"
-            due = c.get("review_due_at")
-            if c["status"] in {"revoked", "expired"}:
-                c["review_status"] = "not_required"
-            elif due is None:
-                c["review_status"] = "unscheduled"
-            elif float(due) <= now:
-                c["review_status"] = "overdue"
-            else:
-                c["review_status"] = "scheduled"
-        else:
-            c.pop("audit", None)
-            c.pop("source", None)
-            c.pop("review_due_at", None)
-            c.pop("last_reviewed_at", None)
-            c.pop("last_review_note", None)
-    if request.args.get("version_only") in ("1", "true", "yes"):
-        version = {"active_event_version": active_event_version}
-        if request.args.get("include_route_data_version") == "1":
-            version["data_version"] = _current_data_version()
-        if request.args.get("include_live_traffic") in ("1", "true", "yes"):
-            from spatial import live_traffic
-
-            snapshot = live_traffic.fetch_live_traffic()
-            traffic_status = snapshot.get("status", "unavailable")
-            version["live_traffic_status"] = traffic_status
-            if snapshot.get("freshness") == "fresh" and traffic_status == "ok":
-                try:
-                    graph = get_network()
-                    if graph is None:
-                        graph = load_or_download_network()
-                    drive_graph = get_routing_index(graph).for_mode("drive").graph
-                    matched = live_traffic.match_traffic_roads(
-                        drive_graph, snapshot.get("roads") or [],
-                        fetched_at_epoch=snapshot.get("fetched_at_epoch"),
-                        freshness=snapshot.get("freshness"),
-                    )
-                    version["live_traffic_version"] = live_traffic.condition_version(
-                        matched.get("conditions") or [],
-                    )
-                    if snapshot.get("fetched_at"):
-                        version["live_traffic_fetched_at"] = snapshot["fetched_at"]
-                except Exception as error:
-                    logger.warning("实时交通版本核对失败 (%s)", type(error).__name__)
-                    version["live_traffic_status"] = "mapping_unavailable"
-        return _ok(version)
-    return _ok({
-        "conditions": conditions,
-        "count": len(conditions),
-        "active_event_version": active_event_version,
-    })
+    return _ok(response_data)
 
 
 def _road_binding_token(graph, snap: dict, direction: str) -> str:
@@ -2670,39 +1919,26 @@ def snap_road_condition():
     auth_error = _require_admin()
     if auth_error:
         return auth_error
-    cond_type = (request.args.get("type") or "").strip()
-    if cond_type and cond_type not in CONDITION_EFFECTS:
-        return _err("invalid_type", f"未知路况类型: {cond_type}", 400)
-    direction = request.args.get("direction", "both")
-    if direction not in CONDITION_DIRECTIONS:
-        return _err("invalid_direction", "请选择有效的道路影响方向。", 400)
-    action = (request.args.get("action") or "").strip() or None
-    affected_modes = [item for item in request.args.get("modes", "").split(",") if item]
-    try:
-        cost_multiplier = float(request.args.get("cost_multiplier", "1.5"))
-    except ValueError:
-        return _err("invalid_cost_multiplier", "缓行成本倍数必须是数字", 400)
-    if action is not None:
-        if action not in CONDITION_ACTIONS:
-            return _err("invalid_action", "路况影响动作只能是提示、缓行或禁止通行。", 400)
-        if (not affected_modes or len(affected_modes) != len(set(affected_modes))
-                or any(mode not in TRAVEL_MODES for mode in affected_modes)):
-            return _err("invalid_modes", "请选择有效且不重复的受影响出行方式。", 400)
-        if action == "slowdown" and not 1 <= cost_multiplier <= 5:
-            return _err("invalid_cost_multiplier", "缓行成本倍数必须在 1 到 5 之间", 400)
-    try:
-        lng = float(request.args.get("lng"))
-        lat = float(request.args.get("lat"))
-    except (TypeError, ValueError):
-        return _err("invalid_lnglat", "lng/lat 必须是数字", 400)
-    if not math.isfinite(lng) or not math.isfinite(lat) or not -180 <= lng <= 180 or not -90 <= lat <= 90:
-        return _err("invalid_lnglat", "经纬度无效。", 400)
-    edge_ref = None
-    if any(name in request.args for name in ("u", "v", "key")):
-        try:
-            edge_ref = _parse_edge_ref({name: int(request.args[name]) for name in ("u", "v", "key")})
-        except (KeyError, TypeError, ValueError):
-            return _err("invalid_edge_ref", "道路标识无效，请重新选择。", 400)
+    parsed = prepare_road_condition_snap_request(
+        request.args,
+        dependencies=RoadConditionSnapRequestDependencies(
+            condition_effects=CONDITION_EFFECTS,
+            condition_directions=CONDITION_DIRECTIONS,
+            condition_actions=CONDITION_ACTIONS,
+            travel_modes=TRAVEL_MODES,
+            parse_edge_ref=_parse_edge_ref,
+        ),
+    )
+    if isinstance(parsed, RoadConditionSnapRequestError):
+        return _err(parsed.code, parsed.message, parsed.status)
+    cond_type = parsed.condition_type
+    direction = parsed.direction
+    action = parsed.action
+    affected_modes = parsed.affected_modes
+    cost_multiplier = parsed.cost_multiplier
+    lng = parsed.longitude
+    lat = parsed.latitude
+    edge_ref = parsed.edge_ref
 
     G, err = _ensure_network()
     if err:
@@ -2744,119 +1980,26 @@ def _build_road_condition_impact_preview(
     G, snap: dict, cond_type: str, *, action=None, affected_modes=None,
     cost_multiplier=1.5, blocked_modes=None, direction="both",
 ) -> dict:
-    """Preview effects and a local before/after route sample; never publishes an event."""
-    active_conditions = list_conditions(strict=True)
-    effects = {}
-    if action:
-        if action not in CONDITION_ACTIONS:
-            raise ValueError("路况影响动作无效")
-        selected_modes = set(affected_modes or TRAVEL_MODES)
-        if not selected_modes or selected_modes - set(TRAVEL_MODES):
-            raise ValueError("受影响的出行方式无效")
-        if action == "slowdown" and not 1 <= float(cost_multiplier) <= 5:
-            raise ValueError("缓行成本倍数必须在 1 到 5 之间")
-    else:
-        blocked_modes = list(TRAVEL_MODE_KEYS) if blocked_modes is None else blocked_modes
-        if (not isinstance(blocked_modes, list) or not blocked_modes
-                or len(blocked_modes) != len(set(blocked_modes))
-                or any(mode not in TRAVEL_MODE_KEYS for mode in blocked_modes)):
-            raise ValueError("至少选择一种禁行方式")
-        selected_modes = set(blocked_modes)
-    for mode in CONDITION_EFFECTS[cond_type]:
-        if action:
-            if mode not in selected_modes:
-                effects[mode] = {"status": "unaffected", "label": "不受该事件影响"}
-                continue
-            effect = "block" if action == "closure" else float(cost_multiplier) if action == "slowdown" else None
-        else:
-            effect = "block" if mode in selected_modes else None
-        if effect == "block":
-            effects[mode] = {"status": "blocked", "label": "该方式在所选路段禁行"}
-        elif effect is not None:
-            effects[mode] = {
-                "status": "cost_increased",
-                "cost_multiplier": float(effect),
-                "label": f"该路段规划成本 ×{float(effect):g}",
-            }
-        else:
-            effects[mode] = {"status": "notice_only", "label": "提示信息，不改变路线成本"}
+    """Build a preview through the isolated road-event calculation module."""
+    return road_condition_preview.build_preview(
+        G, snap, cond_type,
+        action=action, affected_modes=affected_modes,
+        cost_multiplier=cost_multiplier, blocked_modes=blocked_modes,
+        direction=direction,
+        list_conditions=list_conditions,
+        directional_corridor_edges=_directional_corridor_edges,
+        compute_route=compute_route,
+        road_condition_version=_current_road_condition_version,
+    )
 
-    edge_record = {
-        "u": int(snap["u"]),
-        "v": int(snap["v"]),
-        "key": int(snap.get("key", 0)),
-        "edges": snap.get("edges") or [[int(snap["u"]), int(snap["v"]), int(snap.get("key", 0))]],
-        "chain_length_m": snap.get("chain_length_m", 0),
-        "road_name": snap.get("road_name") or "",
-        "snap": {"lng": float(snap["snap_lng_gcj"]), "lat": float(snap["snap_lat_gcj"])},
-        "geometry_gcj": snap.get("geometry_gcj") or [],
-    }
-    condition = {"id": "preview-only", "type": cond_type, "edge": edge_record}
-    if direction != "both":
-        condition["direction"] = direction
-    if action:
-        condition.update({
-            "action": action,
-            "affected_modes": list(selected_modes),
-            "cost_multiplier": float(cost_multiplier),
-        })
-    else:
-        condition["blocked_modes"] = list(selected_modes)
-    sample_start, sample_end = edge_record["u"], edge_record["v"]
-    if direction != "both":
-        main_edge = (edge_record["u"], edge_record["v"], edge_record["key"])
-        if main_edge not in _directional_corridor_edges(G, edge_record, "forward"):
-            if main_edge not in _directional_corridor_edges(G, edge_record, "reverse"):
-                raise ValueError("无法确认预览路段与 A、B 方向的对应关系")
-            sample_start, sample_end = sample_end, sample_start
-        if direction == "reverse":
-            sample_start, sample_end = sample_end, sample_start
-    sample_routes = {}
-    for mode in TRAVEL_MODES:
-        common = {
-            "mode": mode,
-            "weights": {"distance": 0.90, "slope": 0.05, "scenery": 0.05},
-            "strategy_name": "recommended",
-            "road_conditions": active_conditions,
-        }
-        try:
-            before = compute_route(G, sample_start, sample_end, **common)
-            after = compute_route(
-                G, sample_start, sample_end,
-                **{**common, "road_conditions": [*active_conditions, condition]},
-            )
-            before_m = float(before["recommended_length_m"])
-            after_m = float(after["recommended_length_m"])
-            sample_routes[mode] = {
-                "status": "available",
-                "before_distance_m": round(before_m),
-                "after_distance_m": round(after_m),
-                "detour_m": round(after_m - before_m),
-                "before_duration_min": round(float(before.get("duration_min", 0)), 1),
-                "after_duration_min": round(float(after.get("duration_min", 0)), 1),
-            }
-        except RoadConditionsUnavailableError:
-            raise
-        except (ValueError, KeyError, TypeError, nx.NetworkXException):
-            sample_routes[mode] = {"status": "unreachable", "message": "该方式下所选路段两端无可用的绕行路线"}
-        except Exception:
-            logger.warning("路况影响示例计算失败，mode=%s", mode, exc_info=True)
-            sample_routes[mode] = {"status": "unknown", "message": "示例路线暂时无法计算"}
 
-    return {
-        "type": cond_type,
-        "direction": direction,
-        "road_name": edge_record["road_name"],
-        "affected_road_segments": len(edge_record["edges"]),
-        "affected_length_m": round(float(edge_record["chain_length_m"] or 0)),
-        "effects_by_mode": effects,
-        "sample_routes": sample_routes,
-        "active_event_count": len(active_conditions),
-        "active_event_version": current_road_condition_version(active_conditions),
-        "route_sample_scope": "所选路段两端之间的示例路线，不代表全校总影响",
-        "event_scope_note": "示例基于当前有效事件快照；发布前若路况变化需重新查看预览",
-        "published": False,
-    }
+def _load_vision_job_for_condition(job_id: str):
+    from storage import database, vision_repository
+
+    database_url = current_app.config.get("DATABASE_URL")
+    database.initialize(database_url)
+    return vision_repository.get_job(database_url, job_id)
+
 
 
 @api_bp.route("/road-conditions", methods=["POST"])
@@ -2891,327 +2034,64 @@ def create_road_condition():
             "simulation_id", "experiment_id", "source_dataset")):
         return _err("simulation_not_allowed", "模拟事件仅可在隔离的实验环境中使用。", 400)
 
-    cond_type = body.get("type")
-    name = (body.get("name") or "").strip()
-    lng = body.get("lng")
-    lat = body.get("lat")
-    action = body.get("action")
-    affected_modes = body.get("affected_modes")
-    cost_multiplier = body.get("cost_multiplier")
-    blocked_modes = body.get("blocked_modes")
-    direction = body.get("direction", "both")
-
-    if not isinstance(direction, str) or direction not in CONDITION_DIRECTIONS:
-        return _err("invalid_direction", "请选择有效的道路影响方向。", 400)
-
-    if not cond_type or not name or lng is None or lat is None:
-        return _err("missing_fields", "type, name, lng, lat 必填", 400)
-    if cond_type not in CONDITION_EFFECTS:
-        return _err("invalid_type", f"未知路况类型: {cond_type}", 400)
-    if action is not None and (
-            not isinstance(action, str) or action not in CONDITION_ACTIONS):
-        return _err("invalid_action", "路况影响动作只能是提示、缓行或禁止通行。", 400)
-
-    source = None
-    source_job_id = body.get("source_vision_job_id")
-    assisted_flood_source = False
-    if source_job_id:
-        try:
-            source_job_id = str(uuid.UUID(str(source_job_id)))
-        except (ValueError, TypeError, AttributeError):
-            return _err("invalid_vision_source", "影像任务标识无效。", 400)
-        field_confirmation = str(body.get("field_confirmation") or "").strip()
-        if len(field_confirmation) < 8 or len(field_confirmation) > 300:
-            return _err("field_confirmation_required", "请填写具体道路的现场核实依据（8 至 300 字）。", 400)
-        try:
-            from storage import database, vision_repository
-            database.initialize(current_app.config.get("DATABASE_URL"))
-            source_job = vision_repository.get_job(current_app.config.get("DATABASE_URL"), source_job_id)
-        except Exception:
-            logger.exception("影像来源验证暂时不可用")
-            return _err("vision_storage_unavailable", "影像任务暂时无法核对，请稍后重试。", 503)
-        if source_job and source_job.get("purpose") == "trial":
-            return _err("vision_trial_not_publishable", "试用影像不能发布为真实路况。", 409)
-        source_result = source_job.get("result") if source_job else None
-        if isinstance(source_result, dict) and "research_replay" in source_result:
-            return _err("simulation_not_allowed", "历史回放只能在隔离实验中使用，不能发布为当前路况。", 400)
-        candidates = (source_job.get("result") or {}).get("candidates") if source_job else None
-        if not source_job or not isinstance(candidates, list):
-            return _err("vision_source_not_confirmed", "该影像任务没有可用的待复核候选。", 409)
-        candidate_index = body.get("source_vision_candidate_index")
-        manual_registration = not candidates and source_job.get("status") == "completed"
-        candidate = None
-        observation_region = None
-        automatic_region = False
-        if manual_registration:
-            if candidate_index is not None:
-                return _err("vision_candidate_invalid", "没有模型候选的影像不能指定候选编号。", 409)
-        else:
-            if source_job.get("status") != "needs_review" or not candidates:
-                return _err("vision_source_not_confirmed", "该影像任务没有可用的待复核候选。", 409)
-            if candidate_index is None and source_job.get("review_status") == "confirmed":
-                candidate_index = source_job.get("review_candidate_index")
-                if candidate_index is None and len(candidates) == 1:
-                    candidate_index = 0  # 兼容已完成的旧版单候选审核
-            if (isinstance(candidate_index, bool) or not isinstance(candidate_index, int)
-                    or not 0 <= candidate_index < len(candidates)):
-                return _err("vision_candidate_ambiguous", "请明确选择已单独确认的影像候选。", 409)
-            candidate = candidates[candidate_index]
-            if not _valid_review_only_candidate(candidate):
-                return _err("vision_candidate_invalid", "影像候选记录无效。", 409)
-            candidate_review = (source_job.get("candidate_reviews") or {}).get(str(candidate_index))
-            legacy_confirmed = (
-                source_job.get("review_status") == "confirmed"
-                and source_job.get("review_candidate_index") == candidate_index
-            )
-            if not (candidate_review and candidate_review.get("status") == "confirmed") and not legacy_confirmed:
-                return _err("vision_source_not_confirmed", "该影像候选尚未单独确认，不能作为事件来源。", 409)
-            evidence = candidate.get("evidence") if isinstance(candidate.get("evidence"), dict) else {}
-            candidate_summary = evidence.get("summary") if isinstance(evidence.get("summary"), dict) else {}
-            region_id = candidate_summary.get("region_id") or evidence.get("region_id")
-            if region_id is not None:
-                if not isinstance(region_id, str) or not region_id or len(region_id) > 64:
-                    return _err("vision_region_mismatch", "影像候选的观察区域标识无效，请重新分析。", 409)
-                regions = source_job.get("observation_regions")
-                matches = [region for region in regions if isinstance(region, dict)
-                           and region.get("id") == region_id] if isinstance(regions, list) else []
-                assisted = source_result.get("flood_assistance") if isinstance(source_result, dict) else None
-                auto_marker = any(
-                    isinstance(region, dict) and region.get("kind") == "automatic_flood_analysis"
-                    and region.get("flood_assistance_mode") == "assisted_review"
-                    for region in regions or []
-                )
-                automatic_region = bool(
-                    not matches and auto_marker and isinstance(assisted, dict)
-                    and assisted.get("mode") == "assisted_review"
-                    and assisted.get("automatic_flood") is True
-                    and candidate.get("kind") == "possible_flooding"
-                    and candidate_summary.get("region_origin") == "automatic_model"
-                    and region_id.startswith("auto-flood-")
-                    and region_id[len("auto-flood-"):].isdigit()
-                    and candidate_summary.get("outline_polygons") == [candidate_summary.get("region_polygon")]
-                )
-                if automatic_region:
-                    observation_region = {
-                        "id": region_id, "kind": "road_surface",
-                        "polygon": candidate_summary.get("region_polygon"),
-                    }
-                elif len(matches) == 1:
-                    observation_region = matches[0]
-                else:
-                    return _err("vision_region_mismatch", "影像候选对应的观察区域已不存在或存在歧义，请重新分析。", 409)
-                region_kind = observation_region.get("kind")
-                allowed_region_kinds = {
-                    "possible_flooding": {"road_surface"},
-                    "possible_accident": {"vehicle_lane", "road_surface"},
-                    "possible_congestion": {"vehicle_lane"},
-                    "possible_crowding": {"pedestrian"},
-                    "vehicle_cluster_review": {"vehicle_lane"},
-                }.get(candidate.get("kind"), set())
-                polygon = observation_region.get("polygon")
-                if (region_kind not in allowed_region_kinds or not isinstance(polygon, list)
-                        or not 3 <= len(polygon) <= 128):
-                    return _err("vision_region_mismatch", "影像候选与观察区域类型不匹配，请重新分析。", 409)
-                for point in polygon:
-                    if (not isinstance(point, (list, tuple)) or len(point) != 2
-                            or any(isinstance(value, bool) or not isinstance(value, (int, float))
-                                   or not math.isfinite(float(value)) or not 0 <= float(value) <= 1
-                                   for value in point)):
-                        return _err("vision_region_mismatch", "影像观察区域坐标无效，请重新分析。", 409)
-        captured_at = source_job.get("captured_at")
-        if not captured_at:
-            return _err("vision_capture_time_missing", "影像缺少实际拍摄时间，不能作为当前路况来源。", 409)
-        captured_ts = captured_at.timestamp() if isinstance(captured_at, datetime) else float(captured_at)
-        age_seconds = time.time() - captured_ts
-        if age_seconds < -300 or age_seconds > config.VISION_MAX_EVENT_AGE_SECONDS:
-            return _err("vision_source_stale", "影像拍摄时间已超出当前路况有效窗口，请重新获取现场信息。", 409)
-        source = {"kind": "vision_job", "job_id": source_job_id,
-                  "candidate_index": candidate_index,
-                  "candidate_kind": (
-                      "manual_visual_event" if manual_registration
-                      else str(candidate.get("kind") or "unknown")
-                  ),
-                  "captured_at": captured_ts,
-                  "field_confirmation": field_confirmation,
-                  "road_association": "manager_selected_edge"}
-        if manual_registration:
-            source["manual_registration"] = True
-        else:
-            legacy_confirmed = (
-                source_job.get("review_status") == "confirmed"
-                and source_job.get("review_candidate_index") == candidate_index
-            )
-            review_record = candidate_review if isinstance(candidate_review, dict) else {}
-            if legacy_confirmed:
-                review_record = {
-                    "reviewed_by": source_job.get("reviewed_by"),
-                    "reviewed_at": source_job.get("reviewed_at"),
-                    "note": source_job.get("review_note"),
-                }
-            source.update({
-                "reviewed_by": str(review_record.get("reviewed_by") or "unknown")[:100],
-                "reviewed_at": _iso_review_time(review_record.get("reviewed_at")),
-                "review_note": str(review_record.get("note") or "")[:1000],
-                "evidence_reference": _vision_review_evidence(candidate, candidate_index),
-            })
-        if observation_region is not None:
-            source.update({
-                "region_id": region_id,
-                "region_kind": observation_region["kind"],
-                "region_polygon": observation_region["polygon"],
-            })
-            if automatic_region:
-                source["region_origin"] = "automatic_model"
-
-        flood_assistance = (
-            source_result.get("flood_assistance")
-            if isinstance(source_result, dict) else None
-        )
-        if isinstance(flood_assistance, dict) and flood_assistance.get("mode") == "assisted_review":
-            if (manual_registration or source_job.get("media_kind") != "image"
-                    or not isinstance(candidate, dict)
-                    or candidate.get("kind") != "possible_flooding"
-                    or cond_type != "flooding"):
-                return _err(
-                    "flood_assistance_candidate_required",
-                    "积水辅助识别结果只能用于发布已确认的图片积水候选。", 409,
-                )
-            capabilities = _vision_worker_capabilities(current_app.config.get("DATABASE_URL"))
-            try:
-                current_hash = _file_sha256(config.VISION_FLOOD_MODEL_PATH)
-            except OSError:
-                return _err("flood_assistance_model_unavailable", "当前积水模型无法核对，请刷新影像后再试。", 503)
-            if (not _vision_flood_assistance_ready(capabilities)
-                    or flood_assistance.get("model_id") != "doodleverse-floodnet-resunet-v7"
-                    or flood_assistance.get("model_version") != config.VISION_FLOOD_REVISION
-                    or flood_assistance.get("model_sha256") != current_hash
-                    or capabilities.get("flood_assistance_model_sha256") != current_hash):
-                return _err(
-                    "flood_assistance_model_changed",
-                    "积水模型版本已变化，请重新分析并复核候选。", 409,
-                )
-            assisted_flood_source = True
-            source["flood_model"] = {
-                "model_id": flood_assistance["model_id"],
-                "model_version": flood_assistance["model_version"],
-                "model_sha256": flood_assistance["model_sha256"],
-                "field_validated": False,
-                "mode": "assisted_review",
-            }
-
-    if source_job_id and (
-            action not in CONDITION_ACTIONS
-            or not isinstance(affected_modes, list)
-            or not affected_modes
-            or len(affected_modes) > len(TRAVEL_MODE_KEYS)
-            or any(not isinstance(mode, str) or mode not in TRAVEL_MODE_KEYS
-                   for mode in affected_modes)
-            or len(set(affected_modes)) != len(affected_modes)):
-        return _err(
-            "vision_effect_required",
-            "发布影像路况时必须明确选择提示、缓行或封路，并指定受影响的出行方式。",
-            400,
-        )
-
-    if action is None:
-        if "blocked_modes" not in body:
-            return _err(
-                "route_effect_required",
-                "请明确选择路线影响及受影响的出行方式；不能默认封闭所有方式。",
-                400,
-            )
-        if (not isinstance(blocked_modes, list) or not blocked_modes
-                or len(blocked_modes) > len(TRAVEL_MODE_KEYS)
-                or any(not isinstance(mode, str) or mode not in TRAVEL_MODE_KEYS
-                       for mode in blocked_modes)
-                or len(set(blocked_modes)) != len(blocked_modes)):
-            return _err("invalid_modes", "请至少选择一种有效且不重复的禁行方式。", 400)
-    elif (not isinstance(affected_modes, list) or not affected_modes
-            or len(affected_modes) > len(TRAVEL_MODE_KEYS)
-            or any(not isinstance(mode, str) or mode not in TRAVEL_MODE_KEYS
-                   for mode in affected_modes)
-            or len(set(affected_modes)) != len(affected_modes)):
-        return _err("invalid_modes", "请至少选择一种有效且不重复的受影响出行方式。", 400)
-
     try:
-        lng_f, lat_f = float(lng), float(lat)
-        if not math.isfinite(lng_f) or not math.isfinite(lat_f) or not -180 <= lng_f <= 180 or not -90 <= lat_f <= 90:
-            return _err("invalid_lnglat", "经纬度无效。", 400)
-        edge_ref = None
-        if "edge_ref" in body:
-            try:
-                edge_ref = _parse_edge_ref(body["edge_ref"])
-            except ValueError:
-                return _err("invalid_edge_ref", "道路标识无效，请重新选择。", 400)
-        if assisted_flood_source and edge_ref is None:
-            return _err("flood_assistance_edge_required", "请先在地图上确认实际受影响的道路边。", 409)
-        start_ts = _parse_time_input(body.get("start_time"))
-        end_ts = _parse_time_input(body.get("end_time"))
-        if start_ts and end_ts and end_ts <= start_ts:
-            return _err("invalid_time", "结束时间必须晚于开始时间", 400)
-        if source_job_id and (end_ts is None or end_ts <= time.time()):
-            return _err("vision_event_expiry_required", "影像来源事件必须设置一个未来的结束时间。", 400)
-
-        G, err = _ensure_network()
-        if err:
-            return err
-        # 服务端重新吸附，不信任前端坐标
-        if edge_ref is not None and not G.has_edge(*edge_ref):
-            return _err("road_binding_changed", "道路已变化，请重新选择。", 409)
-        snap = snap_to_edge(G, lng_f, lat_f, edge_ref=edge_ref) if edge_ref is not None else snap_to_edge(G, lng_f, lat_f)
-        if snap is None:
-            return _err(
-                "too_far_from_road",
-                f"点击位置离最近道路超过 {int(SNAP_MAX_DIST_M)} 米，请放大地图点在道路上",
-                400,
-            )
-
-        if direction != "both" or edge_ref is not None:
-            supplied_token = body.get("binding_token")
-            expected_token = _road_binding_token(G, snap, direction)
-            if (not isinstance(supplied_token, str) or not re.fullmatch(r"[0-9a-f]{64}", supplied_token)
-                    or not hmac.compare_digest(supplied_token, expected_token)):
-                return _err("road_binding_changed", "道路绑定已变化，请重新选路段并核对方向。", 409)
-            if direction != "both":
-                try:
-                    if not _directional_corridor_edges(G, snap, direction):
-                        return _err("direction_unavailable", "所选方向没有可确认的路网路段，请重新核对。", 422)
-                except RoadConditionBindingError:
-                    return _err("direction_unverifiable", "无法可靠确认所选方向，请重新选路段。", 422)
-            if not hmac.compare_digest(supplied_token, _road_binding_token(G, snap, direction)):
-                return _err("road_binding_changed", "道路数据在核对期间发生变化，请重新选路段。", 409)
-
-        if source is not None:
-            source["associated_edge"] = {
-                "u": int(snap["u"]), "v": int(snap["v"]),
-                "key": int(snap.get("key", 0)),
-                "road_name": str(snap.get("road_name") or ""),
-            }
-
-        condition = add_condition(
-            cond_type=cond_type,
-            name=name[:30],
-            edge=snap,
-            click_point={"lng": lng_f, "lat": lat_f},
-            description=(body.get("description") or "").strip()[:200],
-            start_time=start_ts,
-            end_time=end_ts,
-            created_by=identity if identity == "web" else "token",
-            source=source,
-            action=action,
-            affected_modes=affected_modes,
-            cost_multiplier=cost_multiplier,
-            blocked_modes=blocked_modes,
-            direction=direction,
+        creation = road_condition_creation.prepare_road_condition_create(
+            body,
+            dependencies=road_condition_creation.RoadConditionCreateDependencies(
+                condition_directions=CONDITION_DIRECTIONS,
+                condition_effects=CONDITION_EFFECTS,
+                condition_actions=CONDITION_ACTIONS,
+                resolve_vision_source=resolve_vision_condition_source,
+                vision_source_dependencies=VisionConditionSourceDependencies(
+                    load_job=_load_vision_job_for_condition,
+                    valid_review_only_candidate=_valid_review_only_candidate,
+                    iso_review_time=_iso_review_time,
+                    review_evidence=_vision_review_evidence,
+                    worker_capabilities=lambda: _vision_worker_capabilities(
+                        current_app.config.get("DATABASE_URL")
+                    ),
+                    flood_assistance_ready=_vision_flood_assistance_ready,
+                    file_sha256=_file_sha256,
+                    flood_model_path=config.VISION_FLOOD_MODEL_PATH,
+                    flood_model_revision=config.VISION_FLOOD_REVISION,
+                    max_event_age_seconds=config.VISION_MAX_EVENT_AGE_SECONDS,
+                    now=time.time,
+                ),
+            ),
         )
-        condition["type_label"] = CONDITION_LABELS.get(cond_type, cond_type)
-        return _ok({"condition": condition, "snap": snap}, status=201)
-    except VisionConditionAlreadyPublishedError as e:
-        return _ok({
-            "condition": e.condition,
-            "snap": snap,
-            "already_published": True,
-        }, status=200)
+        if isinstance(creation, road_condition_creation.RoadConditionCreateRejection):
+            return _err(creation.code, creation.message, creation.status)
+    except VisionConditionSourceStorageUnavailable:
+        logger.exception("影像来源验证暂时不可用")
+        return _err("vision_storage_unavailable", "影像任务暂时无法核对，请稍后重试。", 503)
+    except VisionConditionSourceError as error:
+        return _err(error.code, str(error), error.status)
+    try:
+        result = road_condition_publish.publish_road_condition(
+            creation.body,
+            identity=identity,
+            cond_type=creation.condition_type,
+            name=creation.name,
+            source=creation.source,
+            source_job_id=creation.source_job_id,
+            assisted_flood_source=creation.assisted_flood_source,
+            dependencies=road_condition_publish.RoadConditionPublishDependencies(
+                condition_actions=CONDITION_ACTIONS,
+                travel_mode_keys=TRAVEL_MODE_KEYS,
+                snap_max_dist_m=SNAP_MAX_DIST_M,
+                ensure_network=_ensure_network,
+                parse_edge_ref=_parse_edge_ref,
+                parse_time_input=_parse_time_input,
+                snap_to_edge=snap_to_edge,
+                road_binding_token=_road_binding_token,
+                directional_corridor_edges=_directional_corridor_edges,
+                binding_error_type=RoadConditionBindingError,
+                add_condition=add_condition,
+                already_published_error_type=VisionConditionAlreadyPublishedError,
+                condition_labels=CONDITION_LABELS,
+                now=time.time,
+            ),
+        )
     except RoadConditionsUnavailableError:
         logger.exception("路况存储无效，拒绝新增以免覆盖既有事件")
         return _err("road_conditions_unavailable", "现有路况数据无效，已拒绝修改；请先修复数据文件", 503)
@@ -3221,6 +2101,18 @@ def create_road_condition():
         logger.exception("新增路况失败")
         return _err("create_failed", f"新增失败: {e}", 500)
 
+    if isinstance(result, road_condition_publish.RoadConditionPublishRejected):
+        return _err(result.code, result.message, result.status)
+    if isinstance(result, road_condition_publish.RoadConditionNetworkUnavailable):
+        return result.response
+    if result.already_published:
+        return _ok({
+            "condition": result.condition,
+            "snap": result.snap,
+            "already_published": True,
+        }, status=200)
+    return _ok({"condition": result.condition, "snap": result.snap}, status=201)
+
 
 @api_bp.route("/road-conditions/<cond_id>/review", methods=["POST"])
 def post_road_condition_review(cond_id):
@@ -3228,7 +2120,9 @@ def post_road_condition_review(cond_id):
     auth_error = _require_admin()
     if auth_error:
         return auth_error
-    body = request.get_json(silent=True) or {}
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return _err("invalid_body", "请求体必须为 JSON 对象。", 400)
     note = str(body.get("note") or "").strip()
     if not 8 <= len(note) <= 300:
         return _err("review_note_required", "复核记录须为 8 到 300 字。", 400)
@@ -3264,101 +2158,43 @@ def patch_road_condition(cond_id):
     auth_error = _require_admin()
     if auth_error:
         return auth_error
-    body = request.get_json(silent=True) or {}
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return _err("invalid_body", "请求体必须为 JSON 对象。", 400)
 
     if "road_point" in body:
-        if body.get("action") is not None or any(
-                body.get(field) is not None for field in ("name", "description", "start_time", "end_time")):
-            return _err("invalid_rebind_request", "道路更正请单独提交，不要同时修改事件其他字段。", 400)
-        point = body.get("road_point")
-        if not isinstance(point, dict):
-            return _err("invalid_road_point", "请在地图上重新选择道路。", 400)
-        if isinstance(point.get("lng"), bool) or isinstance(point.get("lat"), bool):
-            return _err("invalid_road_point", "道路位置坐标无效。", 400)
-        try:
-            lng, lat = float(point.get("lng")), float(point.get("lat"))
-        except (TypeError, ValueError):
-            return _err("invalid_road_point", "道路位置坐标无效。", 400)
-        if (not math.isfinite(lng) or not math.isfinite(lat)
-                or not 70 <= lng <= 140 or not 0 <= lat <= 60):
-            return _err("invalid_road_point", "道路位置坐标无效。", 400)
-        field_confirmation = str(body.get("field_confirmation") or "").strip()
-        if not 8 <= len(field_confirmation) <= 300:
-            return _err("field_confirmation_required", "请填写道路更正依据（8 至 300 字）。", 400)
-        try:
-            existing = next((item for item in list_conditions(include_inactive=True, strict=True)
-                             if item.get("id") == cond_id), None)
-            if existing is None or existing.get("revoked_at"):
-                return _err("not_found", f"路况事件 {cond_id} 不存在", 404)
-            if (existing.get("source") or {}).get("kind") != "vision_job":
-                return _err("vision_event_required", "只有影像来源事件可以使用此项道路更正。", 409)
-            graph, error = _ensure_network()
-            if error:
-                return error
-            snap = snap_to_edge(graph, lng, lat)
-            if snap is None or float(snap.get("dist_m", float("inf"))) > SNAP_MAX_DIST_M:
-                return _err(
-                    "too_far_from_road",
-                    f"新位置离校园路网超过 {int(SNAP_MAX_DIST_M)} 米，请放大地图后点在正确道路上。",
-                    400,
-                )
-            updated = rebind_vision_condition_edge(
-                cond_id, snap, field_confirmation=field_confirmation,
-                actor=_admin_identity() or "unknown",
-            )
-        except RoadConditionsUnavailableError:
-            logger.exception("读取路况事件失败，拒绝更正道路绑定")
-            return _err("road_conditions_unavailable", "路况数据暂时不可用，无法更正道路。", 503)
-        except ValueError as error:
-            return _err("invalid_field", str(error), 400)
-        if updated is None:
-            return _err("not_found", f"路况事件 {cond_id} 不存在", 404)
-        updated["type_label"] = CONDITION_LABELS.get(updated.get("type"), updated.get("type"))
-        return _ok({"condition": updated, "snap": snap})
-
-    changes = {}
-    if body.get("action") == "end":
-        changes["end_time"] = time.time()
-    else:
-        for field in ("name", "description"):
-            if body.get(field) is not None:
-                changes[field] = str(body[field])[:200]
-        start_ts = _parse_time_input(body.get("start_time")) if body.get("start_time") is not None else None
-        end_ts = None
-        if "end_time" in body:
-            end_ts = _parse_time_input(body.get("end_time"))
-            if end_ts is None:
-                try:
-                    current = next((item for item in list_conditions(include_inactive=True, strict=True)
-                                    if item.get("id") == cond_id), None)
-                except RoadConditionsUnavailableError:
-                    logger.exception("读取路况事件失败，拒绝修改结束时间")
-                    return _err("road_conditions_unavailable", "路况数据暂不可用，无法修改事件时间。", 503)
-                if current is None:
-                    return _err("not_found", f"路况事件 {cond_id} 不存在", 404)
-                if (current.get("source") or {}).get("kind") == "vision_job":
-                    return _err("vision_event_expiry_required", "影像来源事件必须设置结束时间。", 400)
-                end_ts = 0  # 显式传 null/空值表示改为长期有效；未传则保留原结束时间。
-        if start_ts is not None:
-            changes["start_time"] = start_ts
-        if end_ts is not None:
-            changes["end_time"] = end_ts
-
-    if not changes:
-        return _err("empty_changes", "没有可更新的字段", 400)
-
-    try:
-        updated = update_condition(cond_id, changes, actor=_admin_identity() or "unknown",
-                                   action="ended" if body.get("action") == "end" else "updated")
-    except RoadConditionsUnavailableError:
-        logger.exception("路况存储无效，拒绝更新")
-        return _err("road_conditions_unavailable", "现有路况数据无效，已拒绝修改；请先修复数据文件", 503)
-    except ValueError as e:
-        return _err("invalid_field", str(e), 400)
-    if updated is None:
-        return _err("not_found", f"路况事件 {cond_id} 不存在", 404)
-    updated["type_label"] = CONDITION_LABELS.get(updated.get("type"), updated.get("type"))
-    return _ok({"condition": updated})
+        return road_condition_rebind.rebind_road_condition(
+            cond_id,
+            body,
+            _admin_identity() or "unknown",
+            dependencies=road_condition_rebind.RoadConditionRebindDependencies(
+                list_conditions=list_conditions,
+                ensure_network=_ensure_network,
+                snap_to_edge=snap_to_edge,
+                snap_max_dist_m=SNAP_MAX_DIST_M,
+                rebind_vision_condition_edge=rebind_vision_condition_edge,
+                road_conditions_unavailable_error=RoadConditionsUnavailableError,
+                condition_labels=CONDITION_LABELS,
+                error_response=_err,
+                success_response=_ok,
+                logger=logger,
+            ),
+        )
+    return road_condition_update.update_road_condition_fields(
+        cond_id,
+        body,
+        _admin_identity() or "unknown",
+        dependencies=road_condition_update.RoadConditionUpdateDependencies(
+            parse_time_input=_parse_time_input,
+            list_conditions=list_conditions,
+            update_condition=update_condition,
+            road_conditions_unavailable_error=RoadConditionsUnavailableError,
+            condition_labels=CONDITION_LABELS,
+            error_response=_err,
+            success_response=_ok,
+            logger=logger,
+        ),
+    )
 
 
 @api_bp.route("/road-conditions/<cond_id>", methods=["DELETE"])
@@ -3668,165 +2504,24 @@ def create_manager_clue():
     kind = body.get("kind")
     if kind not in {"official_notice", "management_registry", "web", "ugc_report"}:
         return _err("invalid_kind", "线索来源无效；影像候选请使用 from-vision 入口", 400)
-    from spatial import notice_ocr
-    try:
-        if kind == "management_registry":
-            try:
-                candidates = road_clues.registry["management_registry"].fetch(**body)
-            except ValueError as error:
-                return _err("invalid_clue_source", str(error), 400)
-            G, err = _ensure_network()
-            if err:
-                return err
-            for candidate in candidates:
-                candidate["edge_candidates"] = _notice_edge_candidates(G, candidate["draft"])
-            created = _create_clues(candidates, identity)
-            return _ok({"clues": [_clue_public(row, detail=True) for row in created],
-                        "count": len(created)}, status=201)
-        if kind == "official_notice":
-            raw_text = str(body.get("raw_text") or "").strip()
-            manual = bool(body.get("manual"))
-            image_ref = _notice_image_ref(body)
-            media_ref = body.get("media_ref") or body.get("media_id") or image_ref
-            local_ocr = False
-            if image_ref and image_ref.startswith("data:image/"):
-                from spatial import notice_ocr
+    from api.road_clue_submission import ManagerClueSubmissionDependencies, submit_manager_clue
 
-                image_bytes, image_mime, pixels = notice_ocr.decode_notice_image(image_ref)
-                if not raw_text and not manual:
-                    ocr_result = notice_ocr.recognize_notice_pixels(pixels)
-                    raw_text = ocr_result.text.strip()
-                    if not raw_text:
-                        return _err(
-                            "notice_ocr_empty",
-                            "没有从截图中读出文字。请换一张清晰图片，或手动粘贴通知内容。",
-                            422,
-                        )
-                    local_ocr = True
-                media_ref = _store_notice_image(image_bytes, image_mime)
-            if not raw_text and not (manual and media_ref) and not image_ref:
-                if media_ref:
-                    return _err("image_extraction_unavailable",
-                                "截图引用不是可读取的图片链接；请粘贴通知原文或使用人工补录。", 400)
-                return _err("missing_raw_text", "请粘贴官方通知原文", 400)
-            source_url = body.get("source_url")
-            if source_url:
-                from agents import web_evidence
-                source_url = web_evidence._public_url(str(source_url))
-                if not source_url:
-                    return _err("invalid_source_url", "来源链接必须是公开的 http/https 地址", 400)
-            if manual:
-                draft = body.get("draft") if isinstance(body.get("draft"), dict) else {}
-                candidates = road_clues.registry["official_notice"].fetch(
-                    text=raw_text,
-                    summary=body.get("summary") or (
-                        raw_text[:road_clues.MAX_SUMMARY_CHARS] if raw_text else
-                        "官方通知截图待人工核对" if media_ref else None),
-                    draft=draft,
-                    confidence=0.0,
-                    source_url=source_url,
-                    media_ref=media_ref,
-                    reported_at=body.get("reported_at"),
-                    manual=True,
-                )
-                for candidate in candidates:
-                    candidate["status"] = "reviewing"
-                    candidate["need_human"] = True
-            elif raw_text:
-                source_tags = (
-                    ["official_notice", "local_ocr", "human_review_required"]
-                    if local_ocr else None
-                )
-                try:
-                    candidates = road_clues.registry["official_notice"].fetch(
-                        text=raw_text,
-                        source_url=source_url,
-                        media_ref=media_ref,
-                        source_tags=source_tags,
-                        reported_at=body.get("reported_at"),
-                    )
-                except road_clues.ClueExtractionError:
-                    if not local_ocr:
-                        raise
-                    candidates = road_clues.registry["official_notice"].fetch(
-                        text=raw_text,
-                        summary="截图识别待核对：" + raw_text[:35],
-                        draft={},
-                        confidence=0.0,
-                        source_url=source_url,
-                        media_ref=media_ref,
-                        source_tags=source_tags,
-                        reported_at=body.get("reported_at"),
-                        manual=True,
-                    )
-                if local_ocr:
-                    for candidate in candidates:
-                        candidate["status"] = "reviewing"
-                        candidate["need_human"] = True
-            else:
-                candidates = road_clues.registry["official_notice"].fetch(
-                    text="",
-                    media_ref=image_ref,
-                    source_url=source_url,
-                    reported_at=body.get("reported_at"),
-                )
-            G, err = _ensure_network()
-            if err:
-                return err
-            for candidate in candidates:
-                candidate["edge_candidates"] = _notice_edge_candidates(G, candidate["draft"])
-            created = _create_clues(candidates, identity)
-            return _ok({"clues": [_clue_public(row, detail=True) for row in created],
-                        "count": len(created)}, status=201)
-        if kind == "web":
-            query = str(body.get("query") or "").strip()
-            url = str(body.get("url") or "").strip()
-            if not query and not url:
-                return _err("missing_query", "请提供检索词或网页链接", 400)
-            candidates = road_clues.registry["web"].fetch(query=query, url=url, limit=3)
-            created = _create_clues(candidates, identity)
-            return _ok({"clues": [_clue_public(row, detail=True) for row in created],
-                        "count": len(created),
-                        "message": "" if created else "没有找到网页结果。"}, status=201)
-        coord = body.get("coord")
-        crs = str(body.get("crs") or (coord or {}).get("crs") or "").strip().upper().replace("-", "")
-        if crs and crs not in {"GCJ02", "WGS84"}:
-            return _err("invalid_crs", "坐标系只能明确写 GCJ02 或 WGS84", 400)
-        if coord is not None:
-            if not isinstance(coord, dict):
-                return _err("invalid_coord", "坐标格式无效", 400)
-            if not crs:
-                return _err("coord_crs_required", "请明确坐标是 GCJ02 还是 WGS84，不能猜测", 400)
-            try:
-                lng, lat = float(coord.get("lng")), float(coord.get("lat"))
-            except (TypeError, ValueError):
-                return _err("invalid_coord", "坐标格式无效", 400)
-            if not (math.isfinite(lng) and math.isfinite(lat)):
-                return _err("invalid_coord", "坐标格式无效", 400)
-            if crs == "WGS84":
-                lng, lat = wgs84_to_gcj02(lng, lat)
-            coord = {"lng": lng, "lat": lat}
-        G, err = _ensure_network()
-        if err:
-            return err
-        candidates = road_clues.registry["ugc_report"].fetch(
-            place=body.get("place"),
-            coord=coord,
-            description=body.get("description"),
-            media_ref=body.get("media_id") or body.get("media_ref"),
-            graph=G,
-            input_crs=crs or None,
-        )
-        created = _create_clues(candidates, identity)
-        return _ok({"clues": [_clue_public(row, detail=True) for row in created],
-                    "count": len(created)}, status=201)
-    except (ClueExtractionError, ClueSourceUnavailable, ClueNotPublishable,
-            ClueStoreUnavailable, notice_ocr.NoticeOCRUnavailable,
-            notice_ocr.NoticeOCRFailed, ValueError) as error:
-        return _clue_failure(error)
-    except Exception:
-        logger.exception("登记路况线索失败")
-        return _err("clue_create_failed", "线索登记失败，请稍后重试", 500)
+    return submit_manager_clue(
+        body,
+        identity,
+        dependencies=ManagerClueSubmissionDependencies(
+            ensure_network=_ensure_network,
+            notice_edge_candidates=_notice_edge_candidates,
+            create_clues=_create_clues,
+            clue_public=_clue_public,
+            notice_image_ref=_notice_image_ref,
+            store_notice_image=_store_notice_image,
+            clue_failure=_clue_failure,
+            error_response=_err,
+            success_response=_ok,
+        ),
+    )
+
 
 
 def _vision_clue_blocker(clue: dict):
@@ -3834,12 +2529,9 @@ def _vision_clue_blocker(clue: dict):
     if clue.get("kind") != "vision":
         return None
     flags = clue.get("vision_flags") or {}
-    if flags.get("trial"):
-        return "试用影像不能发布为真实路况。", 409
-    if flags.get("replay"):
-        return "历史回放只在隔离实验中使用，不能发布为当前路况。", 409
-    if flags.get("stale"):
-        return "影像拍摄时间已超出当前路况有效窗口。", 409
+    blocker = vision_flag_blocker(flags)
+    if blocker is not None:
+        return blocker.message, blocker.status
     job_id = clue.get("vision_job_id")
     try:
         job_id = str(uuid.UUID(str(job_id)))
@@ -3852,323 +2544,60 @@ def _vision_clue_blocker(clue: dict):
     except Exception:
         logger.exception("影像线索采纳前核对失败")
         raise ClueSourceUnavailable("影像任务暂时无法核对，请稍后重试")
-    if not job:
-        return "影像任务已不存在，不能采纳该线索。", 409
-    if job.get("purpose") == "trial":
-        return "试用影像不能发布为真实路况。", 409
-    if "research_replay" in (job.get("result") or {}):
-        return "历史回放只在隔离实验中使用，不能发布为当前路况。", 409
-    captured_at = job.get("captured_at")
-    if not captured_at:
-        return "影像缺少实际拍摄时间，不能发布为当前路况。", 409
-    captured_ts = captured_at.timestamp() if isinstance(captured_at, datetime) else float(captured_at)
-    age = time.time() - captured_ts
-    if age < -300 or age > config.VISION_MAX_EVENT_AGE_SECONDS:
-        return "影像拍摄时间已超出当前路况有效窗口。", 409
-    if job.get("status") != "needs_review":
-        return "影像任务当前不在待复核状态，不能采纳为路况事件。", 409
-    index = clue.get("vision_candidate_index")
-    candidates = (job.get("result") or {}).get("candidates")
-    if (isinstance(index, bool) or not isinstance(index, int)
-            or not isinstance(candidates, list) or not 0 <= index < len(candidates)):
-        return "影像候选已不存在，不能采纳该线索。", 409
-    reviews = job.get("candidate_reviews")
-    review = reviews.get(str(index)) if isinstance(reviews, dict) else None
-    legacy_confirmed = (
-        job.get("review_status") == "confirmed"
-        and (job.get("review_candidate_index") == index
-             or (job.get("review_candidate_index") is None and len(candidates) == 1))
-    )
-    if not (isinstance(review, dict) and review.get("status") == "confirmed") and not legacy_confirmed:
-        return "该影像候选尚未单独确认，不能采纳为路况事件。", 409
+    blocker = job_publication_blocker(job, clue.get("vision_candidate_index"))
+    if blocker is not None:
+        return blocker.message, blocker.status
     return None
 
 
+@api_bp.route("/manager/clues/from-vision", methods=["POST"])
 @api_bp.route("/manager/clues/from-vision", methods=["POST"])
 def create_manager_vision_clue():
     auth_error = _require_admin()
     if auth_error:
         return auth_error
-    from spatial import notice_ocr
     identity = _admin_identity() or "unknown"
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
         return _err("invalid_json", "请求体必须为合法 JSON", 400)
-    job_id = body.get("job_id")
     candidate_index = body.get("candidate_index")
     if isinstance(candidate_index, bool) or not isinstance(candidate_index, int):
         return _err("invalid_candidate", "请明确选择影像候选编号", 400)
-    try:
-        job_id = str(uuid.UUID(str(job_id)))
-        from storage import database, vision_repository
-        database.initialize(current_app.config.get("DATABASE_URL"))
-        job = vision_repository.get_job(current_app.config.get("DATABASE_URL"), job_id)
-    except (ValueError, TypeError, AttributeError):
-        return _err("invalid_job_id", "影像任务标识无效。", 400)
-    except Exception:
-        logger.exception("读取影像线索来源失败")
-        return _err("vision_storage_unavailable", "影像任务暂时不可用，请稍后重试。", 503)
-    if not job:
-        return _err("job_not_found", "影像任务不存在。", 404)
-    candidates = (job.get("result") or {}).get("candidates")
-    if not isinstance(candidates, list) or not 0 <= candidate_index < len(candidates):
-        return _err("vision_candidate_invalid", "影像候选不存在，请重新分析。", 409)
-    candidate = candidates[candidate_index]
-    if not _valid_review_only_candidate(candidate):
-        return _err("vision_candidate_invalid", "影像候选记录无效。", 409)
-    G, err = _ensure_network()
-    if err:
-        return err
-    # A worker may have projected this particular candidate rather than the
-    # whole photo. Re-snap those proposals against the current graph: the
-    # worker's distance was from the camera anchor, not an error at the edge.
-    association = candidate.get("road_association")
-    nearby = []
-    if isinstance(association, dict) and association.get("status") in {"matched", "ambiguous"}:
-        ranked = association.get("ranked_edges")
-        for item in ranked[:5] if isinstance(ranked, list) else []:
-            try:
-                ref = _parse_edge_ref({key: item[key] for key in ("u", "v", "key")})
-                lng = float(item["snap_lng_gcj"])
-                lat = float(item["snap_lat_gcj"])
-                if not (math.isfinite(lng) and math.isfinite(lat) and G.has_edge(*ref)):
-                    continue
-                snap = snap_to_edge(G, lng, lat, edge_ref=ref)
-                if snap is not None:
-                    nearby.append(snap)
-            except (KeyError, TypeError, ValueError):
-                continue
-    if not nearby:
-        try:
-            # Never let another candidate's outline determine this one's road.
-            selected_job = {**job, "result": {**job["result"], "candidates": [candidate]}}
-            suggestion = _vision_suggested_edges_for_job(selected_job, G)
-        except _VisionSuggestionError as error:
-            return _err(error.code, error.message, error.status)
-        nearby = [item for item in (suggestion.get("suggested_edges") or [])
-                  if isinstance(item, dict) and item.get("u") is not None and item.get("v") is not None]
-    if not nearby:
-        return _err("vision_road_undetermined", "影像位置或道路无法确定，不能登记可采纳的线索。", 409)
-    kind_labels = {
-        "possible_flooding": "疑似积水",
-        "possible_construction": "疑似施工物体",
-        "possible_accident": "疑似事故或障碍",
-        "possible_congestion": "疑似拥堵",
-        "possible_crowding": "疑似人群聚集",
-        "vehicle_cluster_review": "车辆聚集待复核",
-    }
-    candidate_kind = str(candidate.get("kind") or "unknown")
-    label = kind_labels.get(candidate_kind, "影像候选")
-    road_name = str(nearby[0].get("road_name") or "").strip()
-    summary = f"{label}：{road_name}" if road_name else f"{label}，待人工核对道路"
-    event_type = {
-        "possible_flooding": "flooding",
-        "possible_accident": "accident",
-        "possible_construction": "construction",
-    }.get(candidate_kind, "event")
-    result = job.get("result") if isinstance(job.get("result"), dict) else {}
-    captured_at = job.get("captured_at")
-    captured_ts = captured_at.timestamp() if isinstance(captured_at, datetime) else captured_at
-    stale = False
-    if not captured_ts:
-        stale = True
-    else:
-        age = time.time() - float(captured_ts)
-        stale = age < -300 or age > config.VISION_MAX_EVENT_AGE_SECONDS
-    evidence = candidate.get("evidence") if isinstance(candidate.get("evidence"), dict) else {}
-    reason = str(candidate.get("reason") or "").strip()
-    onsite_ocr = {"status": "not_applicable", "line_count": 0}
-    onsite_text = ""
-    field_extraction = {"status": "not_applicable", "fields": []}
-    if (candidate_kind == "possible_construction" and job.get("media_kind") == "image"
-            and job.get("purpose") == "operational" and not stale
-            and "research_replay" not in result):
-        onsite_ocr = {"status": "unavailable", "line_count": 0}
-        field_extraction = {"status": "not_run", "fields": []}
-        stored_name = str(job.get("media_path") or "")
-        upload_root = Path(config.VISION_UPLOAD_DIR).resolve()
-        if stored_name and Path(stored_name).name == stored_name and stored_name not in {".", ".."}:
-            image_path = upload_root / stored_name
-            try:
-                resolved_image = image_path.resolve(strict=True)
-                if (resolved_image.parent == upload_root and not image_path.is_symlink()
-                        and resolved_image.is_file()):
-                    ocr_result = notice_ocr.recognize_notice_file(resolved_image)
-                    onsite_text = ocr_result.text.strip()[:road_clues.MAX_RAW_TEXT_CHARS]
-                    onsite_ocr = {
-                        "status": "recognized" if onsite_text else "no_text",
-                        "line_count": len(ocr_result.lines),
-                    }
-            except (OSError, notice_ocr.NoticeOCRUnavailable,
-                    notice_ocr.NoticeOCRFailed, notice_ocr.NoticeImageInvalid):
-                onsite_ocr = {"status": "unavailable", "line_count": 0}
-            except Exception:
-                logger.exception("施工现场图片文字识读失败")
-                onsite_ocr = {"status": "unavailable", "line_count": 0}
-    draft = {
-        "event_type": event_type,
-        "description": reason[:200],
-        "source_excerpt": (onsite_text or reason)[:300],
-        "evidence": [reason[:300]] if reason else [],
-    }
-    if onsite_ocr["status"] == "recognized":
-        field_extraction = {"status": "unavailable", "fields": []}
-        try:
-            extracted = road_clues.extract_notice_draft(onsite_text)
-            extracted_draft = extracted.get("draft") if isinstance(extracted, dict) else None
-            extracted_draft = extracted_draft if isinstance(extracted_draft, dict) else {}
-            field_names = (
-                "event_type", "name", "description", "place", "road_hint", "direction",
-                "action", "blocked_modes", "affected_modes", "cost_multiplier",
-                "valid_from", "valid_to", "evidence",
-            )
-            confirmed_fields = []
-            for field in field_names:
-                value = extracted_draft.get(field)
-                has_value = (bool(value) if field in {"blocked_modes", "affected_modes", "evidence"}
-                             else value is not None and value != "")
-                if has_value:
-                    draft[field] = value
-                    confirmed_fields.append(field)
-            field_extraction = {
-                "status": "draft_ready" if confirmed_fields else "no_fields",
-                "fields": confirmed_fields,
-            }
-        except Exception:
-            logger.info("现场告示字段抽取未完成，保留原始识字文本供人工核对", exc_info=True)
-    source_tags = ["vision", "human_review_required"]
-    if onsite_ocr["status"] == "recognized":
-        source_tags.append("local_onsite_ocr")
-        source_tags.append({
-            "draft_ready": "onsite_notice_fields_drafted",
-            "no_fields": "onsite_notice_fields_not_found",
-            "unavailable": "onsite_notice_fields_unavailable",
-        }[field_extraction["status"]])
-    elif onsite_ocr["status"] == "no_text":
-        source_tags.append("local_onsite_ocr_no_text")
-    elif onsite_ocr["status"] == "unavailable" and candidate_kind == "possible_construction":
-        source_tags.append("onsite_ocr_unavailable")
-    media_ref = f"/api/manager/vision-jobs/{job_id}/media"
-    try:
-        clue_rows = road_clues.registry["vision"].fetch(
-            summary=summary,
-            draft=draft,
-            edge_candidates=[_candidate_from_snap(item) for item in nearby[:5]],
-            media_ref=media_ref,
-            captured_at=captured_ts,
-            job_id=job_id,
-            candidate_index=candidate_index,
-            raw_text=onsite_text,
-            source_tags=source_tags,
-            vision_flags={
-                "trial": job.get("purpose") == "trial",
-                "replay": "research_replay" in result,
-                "stale": stale,
-                "media_kind": job.get("media_kind"),
-                "onsite_notice_ocr": onsite_ocr,
-                "field_notice_extraction": field_extraction,
-                "evidence_reference": _vision_review_evidence(
-                    candidate, candidate_index, onsite_notice_ocr=onsite_ocr,
-                    field_notice_extraction=field_extraction),
-            },
-        )
-        created = _create_clues(clue_rows, identity)
-    except (ClueSourceUnavailable, ClueStoreUnavailable, ValueError) as error:
-        return _clue_failure(error)
-    blockers = []
-    if job.get("purpose") == "trial":
-        blockers.append("试用影像")
-    if "research_replay" in result:
-        blockers.append("历史回放")
-    if stale:
-        blockers.append("拍摄时间过期")
-    if job.get("status") != "needs_review":
-        blockers.append("影像任务不在待复核状态")
-    reviews = job.get("candidate_reviews")
-    review = reviews.get(str(candidate_index)) if isinstance(reviews, dict) else None
-    legacy_confirmed = (
-        job.get("review_status") == "confirmed"
-        and (job.get("review_candidate_index") == candidate_index
-             or (job.get("review_candidate_index") is None and len(candidates) == 1))
+    from api.vision_candidate_clue_submission import (
+        VisionCandidateClueDependencies, submit_vision_candidate_clue,
     )
-    if not (isinstance(review, dict) and review.get("status") == "confirmed") and not legacy_confirmed:
-        blockers.append("候选尚未单独确认")
-    return _ok({
-        "clues": [_clue_public(row, detail=True) for row in created],
-        "count": len(created),
-        "publishable": not blockers,
-        "publish_blockers": blockers,
-        "media_url": media_ref,
-    }, status=201)
+    from api.vision_clue_draft import build_vision_clue_draft
+
+    return submit_vision_candidate_clue(
+        body.get("job_id"), candidate_index, identity,
+        dependencies=VisionCandidateClueDependencies(
+            ensure_network=_ensure_network,
+            valid_review_only_candidate=_valid_review_only_candidate,
+            parse_edge_ref=_parse_edge_ref,
+            snap_to_edge=snap_to_edge,
+            vision_suggested_edges_for_job=_vision_suggested_edges_for_job,
+            vision_suggestion_error=_VisionSuggestionError,
+            database_url=current_app.config.get("DATABASE_URL"),
+            upload_root=Path(config.VISION_UPLOAD_DIR),
+            max_event_age_seconds=config.VISION_MAX_EVENT_AGE_SECONDS,
+            build_vision_clue_draft=build_vision_clue_draft,
+            candidate_from_snap=_candidate_from_snap,
+            vision_review_evidence=_vision_review_evidence,
+            create_clues=_create_clues,
+            clue_public=_clue_public,
+            clue_failure=_clue_failure,
+            error_response=_err,
+            success_response=_ok,
+        ),
+    )
 
 
-@api_bp.route("/manager/clues/<clue_id>", methods=["GET", "PATCH"])
+
+@api_bp.route("/manager/clues/<clue_id>", methods=["GET"])
 def manager_clue_detail(clue_id):
     auth_error = _require_admin()
     if auth_error:
         return auth_error
-    identity = _admin_identity() or "unknown"
-    if request.method == "PATCH":
-        body = request.get_json(silent=True)
-        if not isinstance(body, dict):
-            return _err("invalid_json", "请求体必须为合法 JSON", 400)
-        try:
-            clue = road_clues.get_clue(clue_id)
-            if clue is None:
-                raise KeyError(clue_id)
-            if "candidate_point" in body:
-                point = body.get("candidate_point")
-                try:
-                    lng, lat = float(point["lng"]), float(point["lat"])
-                except (TypeError, KeyError, ValueError):
-                    return _err("invalid_candidate_point", "补充候选路段的坐标无效", 400)
-                G, err = _ensure_network()
-                if err:
-                    return err
-                snap = snap_to_edge(G, lng, lat)
-                if snap is None:
-                    return _err("too_far_from_road",
-                                f"点击位置离最近道路超过 {int(SNAP_MAX_DIST_M)} 米", 400)
-                road_clues.add_candidate(clue_id, lng, lat, snap, actor=identity)
-            if "edge_candidates" in body:
-                if not isinstance(body["edge_candidates"], list):
-                    return _err("invalid_candidates", "候选路段必须是数组", 400)
-                G, err = _ensure_network()
-                if err:
-                    return err
-                fallback = clue.get("location") or {}
-                verified = []
-                for item in body["edge_candidates"]:
-                    if not isinstance(item, dict):
-                        return _err("invalid_candidates", "候选路段格式无效", 400)
-                    try:
-                        edge_ref = _parse_edge_ref({
-                            "u": item.get("u"), "v": item.get("v"), "key": item.get("key", 0),
-                        })
-                    except ValueError:
-                        return _err("invalid_candidates", "候选路段标识无效", 400)
-                    if not G.has_edge(*edge_ref):
-                        return _err("road_binding_changed", "候选道路已变化，请重新选择", 409)
-                    lng = item.get("lng", fallback.get("lng"))
-                    lat = item.get("lat", fallback.get("lat"))
-                    try:
-                        lng, lat = float(lng), float(lat)
-                    except (TypeError, ValueError):
-                        return _err("invalid_candidates", "候选路段缺少可核验的位置", 400)
-                    snap = snap_to_edge(G, lng, lat, edge_ref=edge_ref)
-                    if snap is None:
-                        return _err("too_far_from_road", "候选路段吸附距离超过限制", 400)
-                    verified.append(_candidate_from_snap(snap))
-                body = {**body, "edge_candidates": verified}
-                body.pop("candidate_point", None)
-            clue = road_clues.update_clue(
-                clue_id, {key: value for key, value in body.items()
-                          if key not in {"candidate_point"}}, actor=identity)
-            return _ok({"clue": _clue_public(clue, detail=True)})
-        except KeyError:
-            return _err("clue_not_found", "线索不存在", 404)
-        except (ClueStoreUnavailable, ValueError) as error:
-            return _clue_failure(error)
     try:
         clue = road_clues.get_clue(clue_id)
     except ClueStoreUnavailable as error:
@@ -4176,6 +2605,34 @@ def manager_clue_detail(clue_id):
     if clue is None:
         return _err("clue_not_found", "线索不存在", 404)
     return _ok({"clue": _clue_public(clue, detail=True)})
+
+
+@api_bp.route("/manager/clues/<clue_id>", methods=["PATCH"])
+def patch_manager_clue_detail(clue_id):
+    auth_error = _require_admin()
+    if auth_error:
+        return auth_error
+    body = request.get_json(silent=True)
+    identity = _admin_identity() or "unknown"
+    return road_clue_candidate_update.update_manager_clue_candidates(
+        clue_id,
+        body,
+        identity,
+        dependencies=road_clue_candidate_update.RoadClueCandidateUpdateDependencies(
+            get_clue=road_clues.get_clue,
+            ensure_network=_ensure_network,
+            parse_edge_ref=_parse_edge_ref,
+            snap_to_edge=snap_to_edge,
+            snap_max_dist_m=SNAP_MAX_DIST_M,
+            candidate_from_snap=_candidate_from_snap,
+            update_clue=road_clues.update_clue,
+            clue_public=_clue_public,
+            clue_failure=_clue_failure,
+            clue_store_unavailable_error=ClueStoreUnavailable,
+            error_response=_err,
+            success_response=_ok,
+        ),
+    )
 
 
 @api_bp.route("/manager/clues/<clue_id>/adopt", methods=["POST"])
@@ -4187,109 +2644,31 @@ def adopt_manager_clue(clue_id):
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
         return _err("invalid_json", "请求体必须为合法 JSON", 400)
-    cond_type = body.get("type")
-    if cond_type not in CONDITION_EFFECTS:
-        return _err("invalid_type", "请选择有效的事件类型", 400)
-    direction = body.get("direction", "both")
-    if direction not in CONDITION_DIRECTIONS:
-        return _err("invalid_direction", "请选择有效的道路影响方向", 400)
-    action = body.get("action")
-    affected_modes = body.get("affected_modes")
-    blocked_modes = body.get("blocked_modes")
-    cost_multiplier = body.get("cost_multiplier")
-    if action is not None:
-        if action not in CONDITION_ACTIONS:
-            return _err("invalid_action", "路况影响动作无效", 400)
-        if (not isinstance(affected_modes, list) or not affected_modes
-                or len(affected_modes) != len(set(affected_modes))
-                or any(mode not in TRAVEL_MODE_KEYS for mode in affected_modes)):
-            return _err("invalid_modes", "请选择有效且不重复的受影响出行方式", 400)
-        if action == "slowdown":
-            try:
-                cost_multiplier = float(cost_multiplier)
-            except (TypeError, ValueError):
-                return _err("invalid_cost_multiplier", "缓行成本倍数必须是数字", 400)
-            if not 1 <= cost_multiplier <= 5:
-                return _err("invalid_cost_multiplier", "缓行成本倍数必须在 1 到 5 之间", 400)
-    elif (not isinstance(blocked_modes, list) or not blocked_modes
-          or len(blocked_modes) != len(set(blocked_modes))
-          or any(mode not in TRAVEL_MODE_KEYS for mode in blocked_modes)):
-        return _err("invalid_modes", "请至少选择一种有效且不重复的禁行方式", 400)
     try:
-        lng, lat = float(body.get("lng")), float(body.get("lat"))
-    except (TypeError, ValueError):
-        return _err("invalid_lnglat", "请先在候选路段上确认吸附点", 400)
-    if not (math.isfinite(lng) and math.isfinite(lat)):
-        return _err("invalid_lnglat", "吸附点坐标无效", 400)
-    try:
-        edge_ref = _parse_edge_ref(body.get("edge_ref"))
-    except ValueError:
-        return _err("invalid_edge_ref", "道路标识无效，请重新选择候选路段", 400)
-    G, err = _ensure_network()
-    if err:
-        return err
-    if not G.has_edge(*edge_ref):
-        return _err("road_binding_changed", "道路已变化，请重新选择候选路段", 409)
-    snap = snap_to_edge(G, lng, lat, edge_ref=edge_ref)
-    if snap is None:
-        return _err("too_far_from_road", f"吸附点离道路超过 {int(SNAP_MAX_DIST_M)} 米", 400)
-    if direction != "both":
-        try:
-            if not _directional_corridor_edges(G, snap, direction):
-                return _err("direction_unavailable", "所选方向没有可确认的路段", 422)
-        except RoadConditionBindingError:
-            return _err("direction_unverifiable", "无法可靠确认所选方向", 422)
-    supplied_token = body.get("binding_token")
-    expected_token = _road_binding_token(G, snap, direction)
-    if (not isinstance(supplied_token, str)
-            or not re.fullmatch(r"[0-9a-f]{64}", supplied_token)
-            or not hmac.compare_digest(supplied_token, expected_token)):
-        return _err("road_binding_changed", "道路绑定已变化，请重新选择候选路段", 409)
-    clue_ids = body.get("clue_ids") or []
-    if not isinstance(clue_ids, list) or any(not isinstance(item, str) for item in clue_ids):
-        return _err("invalid_clue_ids", "合并线索列表无效", 400)
-    try:
-        # Hold the clue lock across the image-job recheck and the adoption so a
-        # concurrent edit cannot invalidate the job between check and use.
-        with road_clues.clue_store_lock():
-            requested_ids = [clue_id, *clue_ids]
-            clues = [road_clues.get_clue(item) for item in requested_ids]
-            for requested_id, clue in zip(requested_ids, clues):
-                if clue is None:
-                    raise KeyError(requested_id)
-                blocker = _vision_clue_blocker(clue)
-                if blocker is not None:
-                    return _err("clue_source_not_publishable", blocker[0], blocker[1])
-            condition, adopted, already = road_clues.adopt_clues(
-                clue_id,
-                clue_ids,
-                edge=snap,
-                cond_type=cond_type,
-                name=body.get("name") or "",
-                description=body.get("description") or "",
-                start_time=body.get("start_time"),
-                end_time=body.get("end_time"),
-                action=action,
-                affected_modes=affected_modes,
-                cost_multiplier=cost_multiplier,
-                blocked_modes=blocked_modes,
-                direction=direction,
-                review_note=body.get("review_note"),
-                actor=identity,
-            )
-    except KeyError:
-        return _err("clue_not_found", "线索不存在", 404)
-    except ClueSourceUnavailable as error:
-        return _clue_failure(error)
-    except (ClueStoreUnavailable, ClueNotPublishable, ValueError) as error:
-        return _clue_failure(error)
-    condition["type_label"] = CONDITION_LABELS.get(cond_type, cond_type)
-    return _ok({
-        "condition": condition,
-        "snap": snap,
-        "clues": [_clue_public(row, detail=True) for row in adopted],
-        "already_adopted": already,
-    }, status=200 if already else 201)
+        options = parse_condition_adoption_options(body)
+    except InvalidConditionAdoption as error:
+        return _err(error.code, str(error), 400)
+    return road_clue_adoption.adopt_road_clue(
+        clue_id,
+        body,
+        identity,
+        options,
+        dependencies=road_clue_adoption.RoadClueAdoptionDependencies(
+            ensure_network=_ensure_network,
+            parse_edge_ref=_parse_edge_ref,
+            snap_to_edge=snap_to_edge,
+            snap_max_dist_m=SNAP_MAX_DIST_M,
+            directional_corridor_edges=_directional_corridor_edges,
+            binding_error_type=RoadConditionBindingError,
+            road_binding_token=_road_binding_token,
+            vision_clue_blocker=_vision_clue_blocker,
+            condition_labels=CONDITION_LABELS,
+            clue_public=_clue_public,
+            clue_failure=_clue_failure,
+            error_response=_err,
+            success_response=_ok,
+        ),
+    )
 
 
 @api_bp.route("/manager/clues/<clue_id>/reject", methods=["POST"])
@@ -4315,93 +2694,18 @@ def reject_manager_clue(clue_id):
     return _ok({"clue": _clue_public(clue, detail=True)})
 
 
-def _vision_upload_root() -> Path:
-    return Path(config.VISION_UPLOAD_DIR).resolve() / ".resumable"
 
 
-def _vision_upload_session_dir(upload_id: str) -> Path | None:
-    if not re.fullmatch(r"[a-f0-9]{32}", upload_id or ""):
-        return None
-    root = _vision_upload_root()
-    candidate = root / upload_id
-    return candidate if candidate.parent == root else None
 
 
-@contextmanager
-def _lock_vision_upload(session_dir: Path):
-    """Serialize status, chunk and completion operations across app workers."""
-    lock_path = session_dir / ".lock"
-    handle = lock_path.open("a+b")
-    try:
-        if os.name == "nt":
-            import msvcrt
-            handle.seek(0, os.SEEK_END)
-            if handle.tell() == 0:
-                handle.write(b"\0")
-                handle.flush()
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        yield
-    finally:
-        try:
-            if os.name == "nt":
-                import msvcrt
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-        finally:
-            handle.close()
 
 
-def _read_vision_upload(session_dir: Path) -> dict | None:
-    try:
-        with (session_dir / "metadata.json").open("r", encoding="utf-8") as source:
-            metadata = json.load(source)
-    except (OSError, json.JSONDecodeError):
-        return None
-    return metadata if isinstance(metadata, dict) else None
 
 
-def _write_vision_upload(session_dir: Path, metadata: dict) -> None:
-    temporary = session_dir / "metadata.json.tmp"
-    with temporary.open("w", encoding="utf-8") as output:
-        json.dump(metadata, output, ensure_ascii=False)
-        output.flush()
-        os.fsync(output.fileno())
-    os.replace(temporary, session_dir / "metadata.json")
 
 
-def _vision_video_header_valid(path: Path, extension: str) -> bool:
-    with path.open("rb") as source:
-        header = source.read(16)
-    return (
-        (extension in {".mp4", ".mov"} and header[4:8] == b"ftyp")
-        or (extension == ".avi" and header.startswith(b"RIFF") and header[8:12] == b"AVI ")
-        or (extension == ".webm" and header.startswith(b"\x1aE\xdf\xa3"))
-    )
 
 
-def _cleanup_expired_vision_uploads(root: Path) -> None:
-    if not root.is_dir():
-        return
-    now = time.time()
-    for session_dir in root.iterdir():
-        if not session_dir.is_dir() or not re.fullmatch(r"[a-f0-9]{32}", session_dir.name):
-            continue
-        try:
-            with _lock_vision_upload(session_dir):
-                metadata = _read_vision_upload(session_dir)
-                updated_at = float((metadata or {}).get("updated_at", 0))
-                expired = not updated_at or now - updated_at > _VISION_UPLOAD_TTL_SECONDS
-            if expired:
-                shutil.rmtree(session_dir, ignore_errors=True)
-        except OSError:
-            logger.info("跳过正在使用的影像续传会话清理: %s", session_dir.name)
 
 
 def _public_vision_job(job: dict) -> dict:
@@ -4549,19 +2853,10 @@ def _vision_submission_purpose(value):
 
 
 def _vision_trial_mode(purpose, value):
-    mode = "legacy" if value is None or value == "" else value
-    if not isinstance(mode, str) or mode not in {"legacy", "traffic", "flood"}:
-        return None, _err("invalid_trial_mode", "公开影像分析类型无效。", 400)
-    if purpose != "trial" and mode != "legacy":
-        return None, _err("invalid_trial_mode", "公开影像分析类型只能用于试用任务。", 400)
+    mode, issue = vision_submission_policy.parse_trial_mode(purpose, value)
+    if issue:
+        return None, _err(issue.code, issue.message, issue.status)
     return mode, None
-
-
-def _tag_public_trial_mode(regions, purpose, mode):
-    tagged = list(regions or [])
-    if purpose == "trial" and mode in {"traffic", "flood"}:
-        tagged.append({"kind": "public_" + mode + "_analysis"})
-    return tagged
 
 
 def _validate_trial_regions(purpose, regions, media_kind, trial_mode="legacy"):
@@ -4633,11 +2928,10 @@ def _file_sha256(path):
 
 
 def _parse_flood_assistance_flag(value):
-    if value is None or value is False or value == "" or value == "false" or value == "0":
-        return False, None
-    if value is True or value == "true" or value == "1":
-        return True, None
-    return False, _err("invalid_flood_assistance", "积水辅助识别选项无效。", 400)
+    requested, issue = vision_submission_policy.parse_flood_assistance_flag(value)
+    if issue:
+        return requested, _err(issue.code, issue.message, issue.status)
+    return requested, None
 
 
 def _validate_flood_assistance_request(requested, purpose, regions, media_kind,
@@ -4656,62 +2950,56 @@ def _validate_flood_assistance_request(requested, purpose, regions, media_kind,
     return None
 
 
-def _tag_assisted_flood_regions(regions, requested):
-    tagged = []
-    for region in regions or []:
-        copied = dict(region)
-        copied.pop("flood_assistance_mode", None)
-        if requested and copied.get("kind") == "road_surface":
-            copied["flood_assistance_mode"] = "assisted_review"
-        tagged.append(copied)
-    if requested and not any(item.get("kind") == "road_surface" for item in tagged):
-        tagged.append({"kind": "automatic_flood_analysis", "flood_assistance_mode": "assisted_review"})
-    return tagged
+_tag_public_trial_mode = vision_submission_policy.tag_public_trial_mode
+_tag_assisted_flood_regions = vision_submission_policy.tag_assisted_flood_regions
 
 
-@api_bp.route("/manager/vision-scenes", methods=["GET", "POST"])
+@api_bp.route("/manager/vision-scenes", methods=["GET"])
 def manager_vision_scenes():
-    if request.method == "GET":
-        auth_error = _require_admin()
-        if auth_error:
-            return auth_error
-        try:
-            from storage import database
-            database_url = current_app.config.get("DATABASE_URL")
-            database.initialize(database_url)
-            scenes = vision_scene_repository.list_scenes(database_url)
-            return _ok({"scenes": [_scene_public(scene) for scene in scenes]})
-        except Exception:
-            logger.exception("读取无人机观察场景失败")
-            return _err("vision_scene_unavailable", "观察场景暂时无法读取。", 503)
-
     auth_error = _require_admin()
     if auth_error:
         return auth_error
-    body = request.get_json(silent=True) or {}
-    name = str(body.get("name") or "").strip()
-    if not 1 <= len(name) <= 100:
-        return _err("invalid_scene_name", "场景名称需要为 1 到 100 个字符。", 400)
-    update_scene_id = str(body.get("scene_id") or "").strip() or None
-    if update_scene_id:
-        try:
-            uuid.UUID(update_scene_id)
-        except (ValueError, TypeError):
-            return _err("vision_scene_not_found", "观察场景不存在，请刷新场景列表。", 404)
     try:
         from storage import database
-        from vision.scene_signature import normalize_signature
-        anchor_gcj = _valid_scene_anchor(body.get("anchor_gcj"))
-        signature = normalize_signature(body.get("frame_signature"))
-        regions = _parse_scene_regions(body.get("observation_regions"))
-    except _VisionSceneError as error:
-        return _err(error.code, str(error), error.status)
-    except (TypeError, ValueError) as error:
-        return _err("invalid_observation_metadata", str(error), 400)
-    linked_regions = [region for region in regions
-                      if region["kind"] in _VISION_SCENE_LINKED_REGION_KINDS]
-    if not regions:
-        return _err("vision_scene_regions_required", "请先圈选至少一个观察区域。", 400)
+        database_url = current_app.config.get("DATABASE_URL")
+        database.initialize(database_url)
+        scenes = vision_scene_repository.list_scenes(database_url)
+        return _ok({"scenes": [_scene_public(scene) for scene in scenes]})
+    except Exception:
+        logger.exception("读取无人机观察场景失败")
+        return _err("vision_scene_unavailable", "观察场景暂时无法读取。", 503)
+
+
+@api_bp.route("/manager/vision-scenes", methods=["POST"])
+def save_manager_vision_scene():
+    auth_error = _require_admin()
+    if auth_error:
+        return auth_error
+    body = request.get_json(silent=True)
+    if body is None:
+        body = {}
+    from vision.scene_signature import normalize_signature
+    scene_request, request_error = prepare_vision_scene_request(
+        body,
+        dependencies=VisionSceneRequestDependencies(
+            error_response=_err,
+            valid_anchor=_valid_scene_anchor,
+            normalize_signature=normalize_signature,
+            parse_regions=_parse_scene_regions,
+            scene_error_type=_VisionSceneError,
+            linked_region_kinds=_VISION_SCENE_LINKED_REGION_KINDS,
+        ),
+    )
+    if request_error:
+        return request_error
+    name = scene_request["name"]
+    update_scene_id = scene_request["update_scene_id"]
+    anchor_gcj = scene_request["anchor_gcj"]
+    signature = scene_request["signature"]
+    regions = scene_request["regions"]
+    linked_regions = scene_request["linked_regions"]
+    camera_stabilized = scene_request["camera_stabilized"]
+    from storage import database
     database_url = current_app.config.get("DATABASE_URL")
     try:
         database.initialize(database_url)
@@ -4723,27 +3011,20 @@ def manager_vision_scenes():
             return _err("vision_scene_name_conflict", "已有同名观察场景，请换一个名称或先删除旧场景。", 409)
         if linked_regions:
             graph, _ = _ensure_network()
-            for region in linked_regions:
-                point = region["road_point_gcj"]
-                bbox = config.WHU_BBOX
-                if not (bbox["west"] - .01 <= point["lng"] <= bbox["east"] + .01
-                        and bbox["south"] - .01 <= point["lat"] <= bbox["north"] + .01):
-                    return _err("vision_scene_road_link_required", "道路绑定点需要落在校园道路范围附近。", 400)
-                snap = snap_to_edge(graph, point["lng"], point["lat"])
-                if not snap or float(snap.get("dist_m", float("inf"))) > SNAP_MAX_DIST_M:
-                    return _err("vision_scene_road_link_required", "观察区域绑定点没有匹配到足够近的校园道路，请在地图上重新选路。", 400)
-                region["road_link"] = {
-                    "edges": snap.get("edges"), "road_name": snap.get("road_name"),
-                    "geometry_gcj": snap.get("geometry_gcj"),
-                    "snap_lng_gcj": snap.get("snap_lng_gcj"),
-                    "snap_lat_gcj": snap.get("snap_lat_gcj"),
-                    "dist_m": snap.get("dist_m"),
-                    "chain_length_m": snap.get("chain_length_m"),
-                }
+            try:
+                attach_scene_road_links(
+                    linked_regions,
+                    graph,
+                    campus_bounds=config.WHU_BBOX,
+                    max_snap_distance_m=SNAP_MAX_DIST_M,
+                    snap_to_edge=snap_to_edge,
+                )
+            except VisionSceneRoadLinkError as error:
+                return _err(error.code, str(error), error.status)
         if update_scene_id:
             scene = vision_scene_repository.update_scene(
                 database_url, update_scene_id, name=name, anchor_gcj=anchor_gcj,
-                camera_stabilized=body.get("camera_stabilized") is True,
+                camera_stabilized=camera_stabilized,
                 frame_signature=signature, observation_regions=regions,
             )
             if not scene:
@@ -4751,7 +3032,7 @@ def manager_vision_scenes():
         else:
             scene = vision_scene_repository.create_scene(
                 database_url, name=name, created_by=_admin_identity() or "unknown",
-                anchor_gcj=anchor_gcj, camera_stabilized=body.get("camera_stabilized") is True,
+                anchor_gcj=anchor_gcj, camera_stabilized=camera_stabilized,
                 frame_signature=signature, observation_regions=regions,
             )
         return _ok({"scene": _scene_public(scene)}, status=200 if update_scene_id else 201)
@@ -4816,88 +3097,32 @@ def manager_vision_status():
     )
     worker_capabilities = _vision_worker_capabilities(current_app.config.get("DATABASE_URL"))
     flood_assistance_ready = _vision_flood_assistance_ready(worker_capabilities)
-    return _ok({
-        "upload_enabled": inference_ready,
-        "inference_ready": inference_ready,
-        "weights_ready": weights_ready,
-        "dependencies_ready": dependencies_ready,
-        "worker_ready": worker_ready,
-        "max_media_bytes": config.VISION_MAX_MEDIA_BYTES,
-        "max_image_bytes": config.VISION_MAX_MEDIA_BYTES,
-        "max_video_bytes": config.VISION_MAX_VIDEO_BYTES,
-        "upload_chunk_bytes": config.VISION_CHUNK_BYTES,
-        "auto_localization": {
-            "mode": getattr(config, "VISION_AUTO_LOCALIZATION", "off"),
-            "calibration": vision_calibration_status(),
-        },
-        "trial": {
-            "enabled": bool((inference_ready and worker_capabilities.get("trial_traffic_supported") is True)
-                or (config.VISION_TRIAL_ENABLED and inference_ready and (
-                worker_capabilities.get("trial_accident_supported") is True
-                or worker_capabilities.get("trial_flood_supported") is True))
-                or flood_assistance_ready),
-            "traffic": bool(inference_ready and worker_capabilities.get("trial_traffic_supported") is True),
-            "accident": worker_capabilities.get("trial_accident_supported") is True,
-            "accident_media": worker_capabilities.get("trial_accident_media", "frame"),
-            "flood": worker_capabilities.get("trial_flood_supported") is True,
-            "automatic_flood": worker_capabilities.get("trial_flood_automatic_supported") is True,
-            "max_frame_pixels": config.VISION_TRIAL_MAX_FRAME_PIXELS,
-            "max_video_seconds": config.VISION_TRIAL_MAX_VIDEO_SECONDS,
-        },
-        "flood_assistance": {
-            "enabled": bool(
-                config.VISION_FLOOD_ENABLED
-                and config.VISION_FLOOD_RELEASE_MODE == "assisted_review"
-            ),
-            "ready": flood_assistance_ready,
-            "mode": ("assisted_review" if flood_assistance_ready else "disabled"),
-            "supported_media": ["image"],
-            "automatic_flood": worker_capabilities.get("flood_assistance_automatic_supported") is True,
-            "field_validated": False,
-            "model_id": worker_capabilities.get("flood_assistance_model_id"),
-            "model_version": worker_capabilities.get("flood_assistance_model_version"),
-            "model_sha256": worker_capabilities.get("flood_assistance_model_sha256"),
-            "probability_threshold": config.VISION_FLOOD_PROBABILITY_THRESHOLD,
-            "area_threshold": config.VISION_FLOOD_MIN_AREA_RATIO,
-        },
-        "capabilities": {
-            "aerial_vehicle_detection": inference_ready,
-            "congestion_candidate_review": inference_ready,
-            "pedestrian_region_counts": inference_ready,
-            "accident_recognition_supported": _vision_optional_model_ready(
-                "VISION_ACCIDENT_MODEL_PATH", "VISION_ACCIDENT_ENABLED",
-                "accident_recognition_supported",
-                inference_ready, worker_capabilities,
-            ),
-            "flood_segmentation_supported": _vision_optional_model_ready(
-                "VISION_FLOOD_MODEL_PATH", "VISION_FLOOD_ENABLED",
-                "flood_segmentation_supported",
-                inference_ready, worker_capabilities,
-            ),
-            "automatic_routing_updates": False,
-        },
-        "optional_model_status": {
-            "accident": _vision_optional_model_status(
-                "VISION_ACCIDENT_MODEL_PATH", "VISION_ACCIDENT_ENABLED",
-                "accident_recognition_supported",
-                inference_ready, worker_capabilities,
-            ),
-            "flood": _vision_optional_model_status(
-                "VISION_FLOOD_MODEL_PATH", "VISION_FLOOD_ENABLED",
-                "flood_segmentation_supported",
-                inference_ready, worker_capabilities,
-            ),
-        },
-        "notice": (
-            "车辆与行人检测、积水辅助识别可用。"
-            if inference_ready and flood_assistance_ready else
-            "积水辅助识别可用。"
-            if flood_assistance_ready else
-            "车辆与行人检测可用。"
-            if inference_ready else
-            "视觉分析暂不可用。"
+    payload = build_vision_status_payload(
+        inference_ready=inference_ready,
+        weights_ready=weights_ready,
+        dependencies_ready=dependencies_ready,
+        worker_ready=worker_ready,
+        worker_capabilities=worker_capabilities,
+        flood_assistance_ready=flood_assistance_ready,
+        calibration=vision_calibration_status(),
+        accident_recognition_supported=_vision_optional_model_ready(
+            "VISION_ACCIDENT_MODEL_PATH", "VISION_ACCIDENT_ENABLED",
+            "accident_recognition_supported", inference_ready, worker_capabilities,
         ),
-    })
+        flood_segmentation_supported=_vision_optional_model_ready(
+            "VISION_FLOOD_MODEL_PATH", "VISION_FLOOD_ENABLED",
+            "flood_segmentation_supported", inference_ready, worker_capabilities,
+        ),
+        accident_status=_vision_optional_model_status(
+            "VISION_ACCIDENT_MODEL_PATH", "VISION_ACCIDENT_ENABLED",
+            "accident_recognition_supported", inference_ready, worker_capabilities,
+        ),
+        flood_status=_vision_optional_model_status(
+            "VISION_FLOOD_MODEL_PATH", "VISION_FLOOD_ENABLED",
+            "flood_segmentation_supported", inference_ready, worker_capabilities,
+        ),
+    )
+    return _ok(payload)
 
 
 @api_bp.route("/manager/vision-uploads", methods=["POST"])
@@ -4905,101 +3130,63 @@ def start_manager_vision_upload():
     auth_error = _require_admin()
     if auth_error:
         return auth_error
-    body = request.get_json(silent=True) or {}
-    flood_assistance, flag_error = _parse_flood_assistance_flag(body.get("flood_assistance"))
-    if flag_error:
-        return flag_error
-    if flood_assistance:
-        return _err("flood_assistance_image_only", "积水辅助识别仅支持单张图片，不能续传视频。", 415)
-    inference_ready, _, _, _ = _vision_inference_readiness(current_app.config.get("DATABASE_URL"))
-    if not inference_ready:
-        return _err("vision_not_ready", "视觉模型、依赖或后台工作进程尚未就绪，暂不能提交任务。", 503)
-
-    purpose, purpose_error = _vision_submission_purpose(body.get("purpose"))
-    if purpose_error:
-        return purpose_error
-    trial_mode, mode_error = _vision_trial_mode(purpose, body.get("trial_mode"))
-    if mode_error:
-        return mode_error
-    safe_name = secure_filename(str(body.get("filename", "")))
-    extension = Path(safe_name).suffix.lower()
-    size = body.get("size")
-    if extension not in _VISION_VIDEO_EXTENSIONS:
-        return _err("unsupported_media", "分块续传仅支持 MP4、MOV、AVI、WebM 视频。", 415)
-    if isinstance(size, bool) or not isinstance(size, int) or size < 1:
-        return _err("invalid_media_size", "视频文件大小无效。", 400)
-    if size > config.VISION_MAX_VIDEO_BYTES:
-        return _err("media_too_large", f"视频不能超过 {round(config.VISION_MAX_VIDEO_BYTES / (1024 * 1024))} MB。", 413)
-    if config.VISION_CHUNK_BYTES < 1:
-        return _err("upload_unavailable", "视频分块大小配置无效。", 503)
+    body = request.get_json(silent=True)
+    if body is None:
+        body = {}
+    database_url = current_app.config.get("DATABASE_URL")
+    parsed, request_error = prepare_resumable_vision_upload(
+        body,
+        dependencies=ResumableVisionUploadDependencies(
+            database_url=database_url,
+            video_extensions=_VISION_VIDEO_EXTENSIONS,
+            max_video_bytes=config.VISION_MAX_VIDEO_BYTES,
+            chunk_bytes=config.VISION_CHUNK_BYTES,
+            campus_bounds=config.WHU_BBOX,
+            error_response=_err,
+            flood_assistance_flag=_parse_flood_assistance_flag,
+            inference_readiness=_vision_inference_readiness,
+            submission_purpose=_vision_submission_purpose,
+            trial_mode=_vision_trial_mode,
+            secure_filename=secure_filename,
+            parse_capture_time=_parse_vision_capture_time,
+            parse_capture_provenance=_parse_vision_capture_provenance,
+            initialize_database=_initialize_vision_database,
+            scene_exists=lambda url, scene_id: bool(
+                vision_scene_repository.get_scene(url, scene_id)
+            ),
+            parse_scene_regions=_parse_scene_regions,
+            parse_observation_regions=_parse_vision_observation_regions,
+            validate_trial_regions=_validate_trial_regions,
+            tag_trial_mode=_tag_public_trial_mode,
+            parse_camera_pose=_parse_vision_camera_pose,
+        ),
+    )
+    if request_error:
+        return request_error
     try:
-        captured_at = _parse_vision_capture_time(body.get("captured_at"), required=purpose != "trial")
-        capture_time_source, capture_timezone = _parse_vision_capture_provenance(
-            body.get("capture_time_source"), body.get("capture_timezone"),
-        )
-        scene_id = str(body.get("scene_id") or "").strip() or None
-        if purpose == "trial" and (scene_id or body.get("lng") is not None or body.get("lat") is not None):
-            return _err("trial_location_not_allowed", "试用影像不关联校园位置或观察场景。", 400)
-        if scene_id:
-            uuid.UUID(scene_id)
-            from storage import database
-            database.initialize(current_app.config.get("DATABASE_URL"))
-            if not vision_scene_repository.get_scene(current_app.config.get("DATABASE_URL"), scene_id):
-                return _err("vision_scene_not_found", "观察场景不存在，请刷新场景列表。", 404)
-            observation_regions = (
-                _parse_scene_regions(body.get("observation_regions"))
-                if "observation_regions" in body else None
-            )
-        else:
-            observation_regions = _parse_vision_observation_regions(body.get("observation_regions"))
-        region_error = _validate_trial_regions(purpose, observation_regions, "video", trial_mode)
-        if region_error:
-            return region_error
-        observation_regions = _tag_public_trial_mode(observation_regions, purpose, trial_mode)
-    except (TypeError, ValueError) as error:
-        return _err("invalid_observation_metadata", str(error), 400)
-    anchor_gcj = None
-    raw_lng, raw_lat = body.get("lng"), body.get("lat")
-    if raw_lng is not None or raw_lat is not None:
-        if raw_lng is None or raw_lat is None:
-            return _err("invalid_anchor", "经纬度必须同时提供。", 400)
-        try:
-            lng, lat = float(raw_lng), float(raw_lat)
-        except (TypeError, ValueError):
-            return _err("invalid_anchor", "影像区域坐标无效。", 400)
-        bbox = config.WHU_BBOX
-        if not (bbox["west"] - .01 <= lng <= bbox["east"] + .01
-                and bbox["south"] - .01 <= lat <= bbox["north"] + .01):
-            return _err("outside_campus", "观察点需要落在武汉大学校园范围附近。", 400)
-        anchor_gcj = {"lng": lng, "lat": lat, "crs": "GCJ02"}
-
-    upload_dir = Path(config.VISION_UPLOAD_DIR).resolve()
-    sessions_root = upload_dir / ".resumable"
-    try:
-        sessions_root.mkdir(parents=True, exist_ok=True)
-        _cleanup_expired_vision_uploads(sessions_root)
-        upload_id = secrets.token_hex(16)
-        session_dir = sessions_root / upload_id
-        session_dir.mkdir(mode=0o700)
-        (session_dir / "upload.part").touch()
-        now = time.time()
         metadata = {
-            "upload_id": upload_id, "filename": safe_name[:180], "extension": extension,
-            "size": size, "offset": 0, "chunk_size": config.VISION_CHUNK_BYTES,
-            "anchor_gcj": anchor_gcj,
-            "camera_stabilized": body.get("camera_stabilized") is True,
-            "captured_at": captured_at.timestamp() if captured_at else None,
-            "purpose": purpose,
-            "capture_time_source": capture_time_source,
-            "capture_timezone": capture_timezone,
-            "observation_regions": observation_regions,
-            "camera_pose": _parse_vision_camera_pose(body.get("camera_pose")),
-            "scene_id": scene_id,
-            "created_by": _admin_identity() or "unknown", "created_at": now, "updated_at": now,
+            "filename": parsed["safe_name"][:180],
+            "extension": parsed["extension"],
+            "size": parsed["size"],
+            "anchor_gcj": parsed["anchor_gcj"],
+            "camera_stabilized": parsed["camera_stabilized"],
+            "captured_at": (
+                parsed["captured_at"].timestamp() if parsed["captured_at"] else None
+            ),
+            "purpose": parsed["purpose"],
+            "capture_time_source": parsed["capture_time_source"],
+            "capture_timezone": parsed["capture_timezone"],
+            "observation_regions": parsed["observation_regions"],
+            "camera_pose": parsed["camera_pose"],
+            "scene_id": parsed["scene_id"],
+            "created_by": _admin_identity() or "unknown",
         }
-        _write_vision_upload(session_dir, metadata)
-        return _ok({"upload_id": upload_id, "offset": 0, "size": size,
-                    "chunk_size": config.VISION_CHUNK_BYTES}, status=201)
+        upload = create_vision_upload_session(
+            metadata,
+            upload_dir=Path(config.VISION_UPLOAD_DIR),
+            chunk_size=config.VISION_CHUNK_BYTES,
+        )
+        return _ok(upload, status=201)
     except OSError:
         logger.exception("影像续传会话初始化失败")
         return _err("vision_upload_unavailable", "无法创建视频上传任务，请稍后重试。", 503)
@@ -5010,35 +3197,10 @@ def manager_vision_upload_status(upload_id):
     auth_error = _require_admin()
     if auth_error:
         return auth_error
-    session_dir = _vision_upload_session_dir(upload_id)
-    if session_dir is None or not session_dir.is_dir():
-        return _err("upload_not_found", "视频续传任务不存在或已过期，请重新选择视频。", 404)
-    expired = False
     try:
-        with _lock_vision_upload(session_dir):
-            metadata = _read_vision_upload(session_dir)
-            if not metadata:
-                return _err("upload_not_found", "视频续传任务不存在或已过期，请重新选择视频。", 404)
-            if time.time() - float(metadata.get("updated_at", 0)) > _VISION_UPLOAD_TTL_SECONDS:
-                expired = True
-            else:
-                if metadata.get("completed_job"):
-                    return _ok({"upload_id": upload_id, "size": metadata["size"],
-                                "offset": metadata["size"], "completed": True,
-                                "job": metadata["completed_job"]})
-                part_path = session_dir / "upload.part"
-                offset = int(metadata.get("offset", 0))
-                if not part_path.is_file() or part_path.stat().st_size < offset:
-                    return _err("upload_data_unavailable", "已上传的视频数据不完整，请重新选择视频。", 409)
-                if part_path.stat().st_size > offset:
-                    with part_path.open("r+b") as output:
-                        output.truncate(offset)
-                return _ok({"upload_id": upload_id, "filename": metadata["filename"],
-                            "size": metadata["size"], "offset": offset,
-                            "chunk_size": metadata["chunk_size"]})
-        if expired:
-            shutil.rmtree(session_dir, ignore_errors=True)
-            return _err("upload_expired", "视频续传任务已过期，请重新选择视频。", 410)
+        return _ok(get_vision_upload_status(upload_id))
+    except VisionUploadSessionError as error:
+        return _err(error.code, str(error), error.status)
     except OSError:
         logger.exception("读取影像续传状态失败")
         return _err("vision_upload_unavailable", "暂时无法读取视频上传进度，请稍后重试。", 503)
@@ -5057,53 +3219,14 @@ def append_manager_vision_upload_chunk(upload_id):
     except (TypeError, ValueError):
         return _err("invalid_upload_offset", "视频分块位置无效。", 400)
     try:
-        with _lock_vision_upload(session_dir):
-            metadata = _read_vision_upload(session_dir)
-            if not metadata:
-                return _err("upload_not_found", "视频续传任务不存在或已过期，请重新选择视频。", 404)
-            now = time.time()
-            if now - float(metadata.get("updated_at", 0)) > _VISION_UPLOAD_TTL_SECONDS:
-                return _err("upload_expired", "视频续传任务已过期，请重新选择视频。", 410)
-            offset = int(metadata.get("offset", 0))
-            if requested_offset != offset:
-                return _err("upload_offset_conflict", "上传进度已变化，请读取最新进度后继续。", 409)
-            total_size = int(metadata["size"])
-            chunk_size = int(metadata["chunk_size"])
-            if offset < 0 or offset >= total_size:
-                return _err("upload_already_complete", "视频数据已全部上传。", 409)
-            expected_size = min(chunk_size, total_size - offset)
-            if request.content_length != expected_size:
-                return _err("invalid_chunk_size", "视频分块大小不正确，请重新上传当前分块。", 400)
-            part_path = session_dir / "upload.part"
-            if not part_path.is_file() or part_path.stat().st_size < offset:
-                return _err("upload_data_unavailable", "已上传的视频数据不完整，请重新选择视频。", 409)
-            if part_path.stat().st_size > offset:
-                with part_path.open("r+b") as output:
-                    output.truncate(offset)
-
-            staging_path = session_dir / "chunk.tmp"
-            received = 0
-            with staging_path.open("wb") as staging:
-                while received < expected_size:
-                    data = request.stream.read(min(1024 * 1024, expected_size - received))
-                    if not data:
-                        break
-                    received += len(data)
-                    staging.write(data)
-            if received != expected_size:
-                staging_path.unlink(missing_ok=True)
-                return _err("invalid_chunk_size", "视频分块未完整到达，请重试。", 400)
-            with part_path.open("r+b") as output, staging_path.open("rb") as staging:
-                output.seek(offset)
-                shutil.copyfileobj(staging, output, length=1024 * 1024)
-                output.flush()
-                os.fsync(output.fileno())
-                output.truncate(offset + expected_size)
-            staging_path.unlink(missing_ok=True)
-            metadata["offset"] = offset + expected_size
-            metadata["updated_at"] = now
-            _write_vision_upload(session_dir, metadata)
-            return _ok({"upload_id": upload_id, "offset": metadata["offset"], "size": total_size})
+        return _ok(append_vision_upload_chunk(
+            upload_id,
+            requested_offset=requested_offset,
+            content_length=request.content_length,
+            stream=request.stream,
+        ))
+    except VisionUploadSessionError as error:
+        return _err(error.code, str(error), error.status)
     except OSError:
         logger.exception("写入视频分块失败")
         return _err("vision_upload_unavailable", "保存视频分块失败，请重试当前上传。", 503)
@@ -5118,7 +3241,6 @@ def complete_manager_vision_upload(upload_id):
     if session_dir is None or not session_dir.is_dir():
         return _err("upload_not_found", "视频续传任务不存在或已过期，请重新选择视频。", 404)
     completed_job = None
-    target = None
     try:
         with _lock_vision_upload(session_dir):
             metadata = _read_vision_upload(session_dir)
@@ -5136,51 +3258,23 @@ def complete_manager_vision_upload(upload_id):
             part_path = session_dir / "upload.part"
             if not part_path.is_file() or part_path.stat().st_size != int(metadata["size"]):
                 return _err("upload_data_unavailable", "视频文件不完整，请重新上传。", 409)
-            if not _vision_video_header_valid(part_path, metadata["extension"]):
-                return _err("invalid_media", "文件内容与扩展名不匹配，或视频文件已损坏。", 400)
-            digest = hashlib.sha256()
-            with part_path.open("rb") as source:
-                for block in iter(lambda: source.read(1024 * 1024), b""):
-                    digest.update(block)
-            upload_dir = Path(config.VISION_UPLOAD_DIR).resolve()
-            job_id = str(uuid.uuid4())
-            stored_name = job_id + metadata["extension"]
-            target = upload_dir / stored_name
-            os.replace(part_path, target)
-            try:
-                from storage import database, vision_repository
-                database.initialize(current_app.config.get("DATABASE_URL"))
-                scene_values = {}
-                if metadata.get("scene_id"):
-                    scene_values = _resolve_vision_scene(
-                        metadata["scene_id"], target, "video",
-                        anchor_override=metadata.get("anchor_gcj"),
-                        camera_stabilized_override=metadata.get("camera_stabilized"),
-                        observation_regions_override=metadata.get("observation_regions"),
-                    )
-                completed_job = vision_repository.create_job(
-                    current_app.config.get("DATABASE_URL"),
-                    created_by=metadata["created_by"], original_name=metadata["filename"],
-                    media_kind="video", media_path=stored_name, sha256=digest.hexdigest(),
-                    anchor_gcj=scene_values.get("anchor_gcj", metadata["anchor_gcj"]),
-                    camera_stabilized=scene_values.get("camera_stabilized", metadata["camera_stabilized"]),
-                    captured_at=(datetime.fromtimestamp(float(metadata["captured_at"]), tz=timezone.utc)
-                                 if metadata.get("captured_at") is not None else None),
-                    capture_time_source=metadata.get("capture_time_source", "unknown"),
-                    capture_timezone=metadata.get("capture_timezone"),
-                    observation_regions=scene_values.get(
-                        "observation_regions", metadata.get("observation_regions") or [],
-                    ),
-                    observation_scene_id=scene_values.get("scene_id"),
-                    camera_pose=_prepare_vision_camera_pose(
-                        metadata.get("camera_pose"), target, "video",
-                    ),
-                    purpose=purpose,
-                )
-            except Exception:
-                os.replace(target, part_path)
-                target = None
-                raise
+            from storage import database, vision_repository
+            completed_job = vision_job_submission.submit_completed_video_upload(
+                session_dir,
+                metadata,
+                purpose,
+                dependencies=VideoUploadSubmissionDependencies(
+                    upload_dir=Path(config.VISION_UPLOAD_DIR).resolve(),
+                    database_url=current_app.config.get("DATABASE_URL"),
+                    initialize_database=database.initialize,
+                    create_job=vision_repository.create_job,
+                    resolve_scene=_resolve_vision_scene,
+                    prepare_camera_pose=_prepare_vision_camera_pose,
+                    new_job_id=uuid.uuid4,
+                    move_file=os.replace,
+                    video_header_valid=_vision_video_header_valid,
+                ),
+            )
             public_job = json.loads(current_app.json.dumps(_public_vision_job(completed_job)))
             metadata["completed_job"] = public_job
             metadata["updated_at"] = time.time()
@@ -5205,223 +3299,132 @@ def complete_manager_vision_upload(upload_id):
     except Exception:
         logger.exception("影像任务入队失败")
         return _err("vision_enqueue_failed", "影像任务暂时无法入队，请稍后重试。", 503)
-    finally:
-        if completed_job is None and target is not None:
-            target.unlink(missing_ok=True)
 
 
-@api_bp.route("/manager/vision-jobs", methods=["GET", "POST"])
+@api_bp.route("/manager/vision-jobs", methods=["GET"])
 def manager_vision_jobs():
-    if request.method == "GET":
-        auth_error = _require_admin()
-        if auth_error:
-            return auth_error
-        try:
-            from storage import database, vision_repository
-            database.initialize(current_app.config.get("DATABASE_URL"))
-            database_url = current_app.config.get("DATABASE_URL")
-            pending_deletions = vision_repository.list_pending_deletions(database_url, limit=200)
-            if pending_deletions:
-                _purge_tombstoned_vision_jobs(database_url, pending_deletions)
-            try:
-                limit = int(request.args.get("limit", "50"))
-            except (TypeError, ValueError):
-                return _err("invalid_limit", "limit 必须是 1 到 200 之间的整数。", 400)
-            if not 1 <= limit <= 200:
-                return _err("invalid_limit", "limit 必须是 1 到 200 之间的整数。", 400)
-            items = vision_repository.list_jobs(current_app.config.get("DATABASE_URL"), limit=limit)
-            return _ok({"jobs": [_public_vision_job(item) for item in items]})
-        except RuntimeError as error:
-            logger.exception("影像任务列表存储不可用")
-            return _err("vision_storage_unavailable", "影像任务暂时不可用，请稍后重试。", 503)
-
     auth_error = _require_admin()
     if auth_error:
         return auth_error
-    purpose, purpose_error = _vision_submission_purpose(request.form.get("purpose"))
-    if purpose_error:
-        return purpose_error
-    trial_mode, mode_error = _vision_trial_mode(purpose, request.form.get("trial_mode"))
-    if mode_error:
-        return mode_error
-    flood_assistance, flag_error = _parse_flood_assistance_flag(request.form.get("flood_assistance"))
-    if flag_error:
-        return flag_error
-    worker_capabilities = (
-        _vision_worker_capabilities(current_app.config.get("DATABASE_URL"))
-        if flood_assistance else {}
-    )
-    if flood_assistance:
-        if not _vision_flood_assistance_ready(worker_capabilities):
-            return _err("flood_assistance_not_ready", "积水辅助识别尚未就绪，请稍后重试。", 503)
-    elif purpose != "trial":
-        inference_ready, _, _, _ = _vision_inference_readiness(
-            current_app.config.get("DATABASE_URL"),
-        )
-        if not inference_ready:
-            return _err(
-                "vision_not_ready",
-                "视觉模型、依赖或后台工作进程尚未就绪，暂不能提交任务。",
-                503,
-            )
-    uploaded = request.files.get("media")
-    if uploaded is None or not uploaded.filename:
-        return _err("missing_media", "请选择一张图片或一个视频文件。", 400)
-    safe_name = secure_filename(uploaded.filename)
-    extension = Path(safe_name).suffix.lower()
-    image_extensions = {".jpg", ".jpeg", ".png", ".webp"}
-    video_extensions = {".mp4", ".mov", ".avi", ".webm"}
-    if extension not in image_extensions | video_extensions:
-        return _err("unsupported_media", "只支持 JPG、PNG、WebP 图片和 MP4、MOV、AVI、WebM 视频。", 415)
-    is_video = extension in video_extensions
-    if flood_assistance and is_video:
-        return _err("flood_assistance_image_only", "积水辅助识别仅支持单张图片。", 415)
     try:
-        captured_at = _parse_vision_capture_time(request.form.get("captured_at"), required=purpose != "trial")
-        capture_time_source, capture_timezone = _parse_vision_capture_provenance(
-            request.form.get("capture_time_source"), request.form.get("capture_timezone"),
-        )
-        scene_id = request.form.get("scene_id", "").strip() or None
-        if purpose == "trial" and (scene_id or request.form.get("lng") or request.form.get("lat")):
-            return _err("trial_location_not_allowed", "试用影像不关联校园位置或观察场景。", 400)
-        if scene_id:
-            uuid.UUID(scene_id)
-            from storage import database
-            database.initialize(current_app.config.get("DATABASE_URL"))
-            if not vision_scene_repository.get_scene(current_app.config.get("DATABASE_URL"), scene_id):
-                return _err("vision_scene_not_found", "观察场景不存在，请刷新场景列表。", 404)
-            observation_regions = (
-                _parse_scene_regions(request.form.get("observation_regions"))
-                if "observation_regions" in request.form else None
-            )
-        else:
-            observation_regions = _parse_vision_observation_regions(
-                request.form.get("observation_regions"),
-            )
-        region_error = _validate_trial_regions(
-            purpose, observation_regions, "video" if is_video else "image", trial_mode,
-        )
-        if region_error:
-            return region_error
-        region_error = _validate_flood_assistance_request(
-            flood_assistance, purpose, observation_regions,
-            "video" if is_video else "image", worker_capabilities,
-        )
-        if region_error:
-            return region_error
-    except (TypeError, ValueError) as error:
-        return _err("invalid_observation_metadata", str(error), 400)
-    raw_lng = request.form.get("lng", "").strip()
-    raw_lat = request.form.get("lat", "").strip()
-    anchor_gcj = None
-    if raw_lng or raw_lat:
-        if not raw_lng or not raw_lat:
-            return _err("invalid_anchor", "经纬度必须同时提供。", 400)
-        try:
-            lng, lat = float(raw_lng), float(raw_lat)
-        except (TypeError, ValueError):
-            return _err("invalid_anchor", "影像区域坐标无效。", 400)
-        bbox = config.WHU_BBOX
-        if not (bbox["west"] - .01 <= lng <= bbox["east"] + .01
-                and bbox["south"] - .01 <= lat <= bbox["north"] + .01):
-            return _err("outside_campus", "观察点需要落在武汉大学校园范围附近。", 400)
-        anchor_gcj = {"lng": lng, "lat": lat, "crs": "GCJ02"}
-    upload_dir = Path(config.VISION_UPLOAD_DIR).resolve()
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    job_id = secrets.token_hex(16)
-    stored_name = job_id + extension
-    target = upload_dir / stored_name
-    digest = __import__("hashlib").sha256()
-    size = 0
-    try:
-        with target.open("wb") as output:
-            while True:
-                chunk = uploaded.stream.read(1024 * 1024)
-                if not chunk:
-                    break
-                size += len(chunk)
-                if size > config.VISION_MAX_MEDIA_BYTES:
-                    raise OverflowError
-                digest.update(chunk)
-                output.write(chunk)
-        if not size:
-            raise ValueError("上传文件为空。")
-        with target.open("rb") as source:
-            header = source.read(16)
-        if extension in image_extensions:
-            valid_header = (
-                header.startswith(b"\xff\xd8\xff")
-                or header.startswith(b"\x89PNG\r\n\x1a\n")
-                or (header.startswith(b"RIFF") and header[8:12] == b"WEBP")
-            )
-        else:
-            valid_header = (
-                (header[4:8] == b"ftyp")
-                or (header.startswith(b"RIFF") and header[8:12] == b"AVI ")
-                or header.startswith(b"\x1aE\xdf\xa3")
-            )
-        if not valid_header:
-            raise ValueError("文件内容与扩展名不匹配，或影像文件已损坏。")
         from storage import database, vision_repository
         database.initialize(current_app.config.get("DATABASE_URL"))
-        scene_values = {}
-        if scene_id:
-            media_kind = "video" if is_video else "image"
-            scene_values = _resolve_vision_scene(
-                scene_id, target, media_kind,
-                anchor_override=anchor_gcj,
-                camera_stabilized_override=(
-                    extension in video_extensions
-                    and request.form.get("camera_stabilized", "false").strip().lower() == "true"
-                ),
-                observation_regions_override=observation_regions,
-            )
-        final_regions = scene_values.get("observation_regions", observation_regions)
-        final_regions = _tag_assisted_flood_regions(final_regions, flood_assistance)
-        final_regions = _tag_public_trial_mode(final_regions, purpose, trial_mode)
-        final_anchor = scene_values.get("anchor_gcj", anchor_gcj)
-        if flood_assistance and final_anchor is None:
-            target.unlink(missing_ok=True)
-            return _err("flood_assistance_anchor_required", "请先在地图上标注这张图片所在的校园区域。", 400)
-        job = vision_repository.create_job(
-            current_app.config.get("DATABASE_URL"),
-            created_by=_admin_identity() or "unknown",
-            original_name=safe_name[:180],
-            media_kind="image" if extension in image_extensions else "video",
-            media_path=stored_name,
-            sha256=digest.hexdigest(),
-            anchor_gcj=final_anchor,
-            camera_stabilized=scene_values.get("camera_stabilized", (
-                extension in video_extensions
-                and request.form.get("camera_stabilized", "false").strip().lower() == "true"
-            )),
+        database_url = current_app.config.get("DATABASE_URL")
+        pending_deletions = vision_repository.list_pending_deletions(database_url, limit=200)
+        if pending_deletions:
+            _purge_tombstoned_vision_jobs(database_url, pending_deletions)
+        try:
+            limit = int(request.args.get("limit", "50"))
+        except (TypeError, ValueError):
+            return _err("invalid_limit", "limit 必须是 1 到 200 之间的整数。", 400)
+        if not 1 <= limit <= 200:
+            return _err("invalid_limit", "limit 必须是 1 到 200 之间的整数。", 400)
+        items = vision_repository.list_jobs(current_app.config.get("DATABASE_URL"), limit=limit)
+        return _ok({"jobs": [_public_vision_job(item) for item in items]})
+    except RuntimeError:
+        logger.exception("影像任务列表存储不可用")
+        return _err("vision_storage_unavailable", "影像任务暂时不可用，请稍后重试。", 503)
+
+
+@api_bp.route("/manager/vision-jobs", methods=["POST"])
+def submit_manager_vision_job():
+    auth_error = _require_admin()
+    if auth_error:
+        return auth_error
+    from api.vision_upload_request import (
+        VisionUploadRequestDependencies, validate_vision_upload_request,
+    )
+
+    parsed, request_error = validate_vision_upload_request(
+        request.form,
+        request.files.get("media"),
+        dependencies=VisionUploadRequestDependencies(
+            database_url=current_app.config.get("DATABASE_URL"),
+            image_extensions=_VISION_IMAGE_EXTENSIONS,
+            video_extensions=_VISION_VIDEO_EXTENSIONS,
+            campus_bounds=config.WHU_BBOX,
+            error_response=_err,
+            submission_purpose=_vision_submission_purpose,
+            trial_mode=_vision_trial_mode,
+            flood_assistance_flag=_parse_flood_assistance_flag,
+            worker_capabilities=_vision_worker_capabilities,
+            flood_assistance_ready=_vision_flood_assistance_ready,
+            inference_readiness=_vision_inference_readiness,
+            secure_filename=secure_filename,
+            parse_capture_time=_parse_vision_capture_time,
+            parse_capture_provenance=_parse_vision_capture_provenance,
+            initialize_database=_initialize_vision_database,
+            scene_exists=lambda database_url, scene_id: bool(
+                vision_scene_repository.get_scene(database_url, scene_id)
+            ),
+            parse_scene_regions=_parse_scene_regions,
+            parse_observation_regions=_parse_vision_observation_regions,
+            validate_trial_regions=_validate_trial_regions,
+            validate_flood_assistance_request=_validate_flood_assistance_request,
+        ),
+    )
+    if request_error:
+        return request_error
+    purpose = parsed["purpose"]
+    trial_mode = parsed["trial_mode"]
+    flood_assistance = parsed["flood_assistance"]
+    uploaded = parsed["uploaded"]
+    safe_name = parsed["safe_name"]
+    extension = parsed["extension"]
+    image_extensions = parsed["image_extensions"]
+    video_extensions = parsed["video_extensions"]
+    captured_at = parsed["captured_at"]
+    capture_time_source = parsed["capture_time_source"]
+    capture_timezone = parsed["capture_timezone"]
+    scene_id = parsed["scene_id"]
+    observation_regions = parsed["observation_regions"]
+    anchor_gcj = parsed["anchor_gcj"]
+    try:
+        from storage import database, vision_repository
+        job = vision_job_submission.submit_uploaded_vision_job(
+            uploaded.stream,
+            safe_name=safe_name,
+            extension=extension,
+            purpose=purpose,
+            trial_mode=trial_mode,
+            flood_assistance=flood_assistance,
             captured_at=captured_at,
             capture_time_source=capture_time_source,
             capture_timezone=capture_timezone,
-            observation_regions=final_regions,
-            observation_scene_id=scene_values.get("scene_id"),
-            camera_pose=_prepare_vision_camera_pose(
-                request.form.get("camera_pose"), target,
-                "image" if extension in image_extensions else "video",
+            scene_id=scene_id,
+            observation_regions=observation_regions,
+            anchor_gcj=anchor_gcj,
+            camera_stabilized=parsed["camera_stabilized"],
+            camera_pose=parsed["camera_pose"],
+            dependencies=vision_job_submission.DirectVisionJobSubmissionDependencies(
+                upload_dir=Path(config.VISION_UPLOAD_DIR),
+                database_url=current_app.config.get("DATABASE_URL"),
+                max_media_bytes=config.VISION_MAX_MEDIA_BYTES,
+                image_extensions=frozenset(image_extensions),
+                video_extensions=frozenset(video_extensions),
+                store_media=store_uploaded_vision_media,
+                initialize_database=database.initialize,
+                resolve_scene=_resolve_vision_scene,
+                tag_assisted_regions=_tag_assisted_flood_regions,
+                tag_trial_mode=_tag_public_trial_mode,
+                create_job=vision_repository.create_job,
+                admin_identity=_admin_identity,
+                prepare_camera_pose=_prepare_vision_camera_pose,
             ),
-            purpose=purpose,
         )
         return _ok({"job": _public_vision_job(job)}, status=202)
     except _VisionSceneError as error:
-        target.unlink(missing_ok=True)
         return _err(error.code, str(error), error.status)
+    except vision_job_submission.FloodAssistanceAnchorRequired as error:
+        return _err("flood_assistance_anchor_required", str(error), 400)
     except OverflowError:
-        target.unlink(missing_ok=True)
         return _err("media_too_large", f"文件超过 {round(config.VISION_MAX_MEDIA_BYTES / (1024 * 1024))} MB。", 413)
     except ValueError as error:
-        target.unlink(missing_ok=True)
         return _err("invalid_media", str(error), 400)
-    except RuntimeError as error:
-        target.unlink(missing_ok=True)
+    except RuntimeError:
         logger.exception("影像任务存储不可用")
         return _err("vision_storage_unavailable", "影像任务暂时不可用，请稍后重试。", 503)
-    except Exception as error:
-        target.unlink(missing_ok=True)
+    except Exception:
         logger.exception("影像任务入队失败")
         return _err("vision_enqueue_failed", "影像任务暂时无法入队，请稍后重试。", 503)
 

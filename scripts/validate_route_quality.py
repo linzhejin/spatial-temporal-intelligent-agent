@@ -25,7 +25,6 @@ from spatial.network import (
 )
 from spatial.routing import (
     compute_route, _edge_highway_tags, _edge_blocked_modes,
-    _NON_VEHICULAR_HIGHWAY,
 )
 from spatial.coord_transform import gcj02_to_wgs84
 

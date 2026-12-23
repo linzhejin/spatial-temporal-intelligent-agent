@@ -358,7 +358,9 @@ def test_development_dataset_has_exact_protocol_quota():
         category: 10 for category in protocol["categories"]
     }
     from agents.tools import TOOL_NAMES
-    assert set(protocol["gold_contract"]["available_tools"]) == TOOL_NAMES
+    # The frozen protocol records the tool set used when it was created.
+    # New production tools may be added without rewriting that historical contract.
+    assert set(protocol["gold_contract"]["available_tools"]) <= TOOL_NAMES
 
 
 def test_shipped_development_dataset_is_explicitly_draft_and_schema_valid():

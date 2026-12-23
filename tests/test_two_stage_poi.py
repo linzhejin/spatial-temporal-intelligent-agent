@@ -38,7 +38,8 @@ BBOX = {"north": 30.5510, "south": 30.5170, "east": 114.3880, "west": 114.3460}
 
 class TestPoiDataIntegrity:
     @pytest.fixture(scope="class")
-    def pois_data(self):
+    @classmethod
+    def pois_data(cls):
         with open(POIS_PATH, encoding="utf-8") as f:
             return json.load(f)
 
@@ -285,7 +286,8 @@ class TestGateCoordinates:
     }
 
     @pytest.fixture(scope="class")
-    def gates(self):
+    @classmethod
+    def gates(cls):
         with open(POIS_PATH, encoding="utf-8") as f:
             pois = json.load(f)["pois"]
         return {p["name"]: p for p in pois if p.get("subcategory") == "gate"}
@@ -356,8 +358,9 @@ class TestCulturePrompt:
     )
 
     @pytest.fixture(scope="class")
-    def prompt(self):
-        with open(self.PROMPT_PATH, encoding="utf-8") as f:
+    @classmethod
+    def prompt(cls):
+        with open(cls.PROMPT_PATH, encoding="utf-8") as f:
             return f.read()
 
     def test_culture_qa_authorized(self, prompt):

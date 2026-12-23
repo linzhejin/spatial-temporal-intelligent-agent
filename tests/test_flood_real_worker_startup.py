@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from tests.real_resources import model_resource, validation_resource
 
 from storage import database, vision_repository
 from vision.model_release import assisted_flood_runtime_config, automatic_flood_runtime_config
@@ -24,7 +25,7 @@ pytestmark = pytest.mark.usefixtures("isolated_test_database")
                     reason="requires isolated PostgreSQL, actual model and completed evidence")
 def test_release_manifest_starts_real_worker_for_trial_and_operational_images(tmp_path):
     automatic = os.getenv("RUN_FLOOD_AUTOMATIC_REAL_WORKER_STARTUP") == "1"
-    root = Path(r"D:\LuoJiaValidation")
+    root = validation_resource()
     active = json.loads((root / "flood_resource_active_20261110.json").read_text(encoding="utf-8-sig"))
     evidence_paths = {
         "parity": root / "doodleverse_onnx_parity_low_memory_20261110.json",
@@ -38,7 +39,7 @@ def test_release_manifest_starts_real_worker_for_trial_and_operational_images(tm
         evidence[kind] = {"status": "passed", "path": str(path),
                           "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
     model_path = root / "doodleverse_floodnet_v7_fp32.onnx"
-    traffic = Path(r"D:\LuoJiaModels\visdrone-rtdetrv4-s.onnx")
+    traffic = model_resource("visdrone-rtdetrv4-s.onnx")
     runtime = Path(os.getenv("VISION_FLOOD_TEST_RUNTIME",
                              str(root / "flood_runtime_release_20261110/Scripts/python.exe")))
     image = root / "model_comparison_20261109/flood/road_inundation_delta_ian_2024/samples_v1_2/test/HURRICANE-IAN_000352_image.png"

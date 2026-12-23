@@ -194,6 +194,146 @@ def _route_comparison_satisfies(response: dict[str, Any]) -> bool:
             and bool(unavailable_strategies))
 
 
+def _model_tool_trace_payload(item: dict[str, Any]) -> dict[str, Any]:
+    """Keep model trace metadata bounded and exclude prompt or tool contents."""
+    item = item if isinstance(item, dict) else {}
+    payload = {
+        "tool_name": str(item.get("tool_name") or "unknown")[:80],
+        "argument_keys": [str(key)[:80] for key in (item.get("argument_keys") or [])][:50],
+        "outcome": str(item.get("outcome") or "unknown")[:80],
+        "artifact_kind": item.get("artifact_kind"),
+        "phase": item.get("phase"),
+        "duration_ms": item.get("duration_ms"),
+        "error_code": item.get("error_code"),
+        "provider_status": item.get("provider_status"),
+    }
+    request_id = item.get("request_id")
+    if isinstance(request_id, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", request_id):
+        payload["request_id"] = request_id
+    summary = item.get("request_summary")
+    if isinstance(summary, dict):
+        safe_summary = {}
+        model = summary.get("model")
+        if isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9_.:/-]{1,80}", model):
+            safe_summary["model"] = model
+        for key in ("message_count", "content_chars", "tool_count", "max_tokens"):
+            value = summary.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                safe_summary[key] = value
+        for key in ("temperature", "timeout_seconds"):
+            value = summary.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                safe_summary[key] = float(value)
+        role_counts = summary.get("role_counts")
+        if isinstance(role_counts, dict) and all(
+            isinstance(role, str) and isinstance(count, int) and not isinstance(count, bool)
+            and count >= 0 for role, count in role_counts.items()
+        ):
+            safe_summary["role_counts"] = dict(role_counts)
+        payload["request_summary"] = safe_summary
+    return payload
+
+
+def _execute_model_led(state, runtime, data, agent, database_url):
+    """Run the model-led conversation branch with its persistence callbacks."""
+    from storage.task_repository import bind_model_task, read_conversation_result
+
+    request = data.get("request") or {}
+    route_spec = request.get("route_spec") or {}
+    history = data.get("history") or []
+    tasks = data.get("tasks") or []
+    for task in tasks:
+        route = next(
+            (
+                (item.get("metadata") or {}).get("route_state")
+                for item in reversed(history)
+                if item.get("task_id") == task.get("task_id")
+                and isinstance((item.get("metadata") or {}).get("route_state"), dict)
+            ),
+            None,
+        )
+        if route:
+            task["route_state"] = route
+    records = []
+    for item in history:
+        metadata = dict(item.get("metadata") or {})
+        if "route_state" in metadata:
+            metadata["route_state_ref"] = {
+                "task_id": item.get("task_id"),
+                "run_id": metadata.get("run_id"),
+            }
+            metadata.pop("route_state", None)
+        records.append(
+            {
+                **{key: item.get(key) for key in ("seq", "message_id", "task_id", "role")},
+                "metadata": metadata,
+            }
+        )
+    context = {
+        "available_tasks": tasks,
+        "message_records": records,
+        "selected_poi_id": request.get("selected_poi_id"),
+        "selected_task_id": request.get("continuation_task_id"),
+        "input_action": request.get("ui_action"),
+        "location_observation": request.get("location_observation"),
+    }
+    proof_identity = {
+        "database_url": database_url,
+        "owner_id": data.get("owner_id"),
+        "task_id": data.get("task_id"),
+        "task_revision": data.get("task_revision"),
+    }
+
+    def bind_task(**proposal):
+        bound = bind_model_task(
+            database_url, state["run_id"], runtime.context["worker_id"], **proposal
+        )
+        proof_identity.update({"task_id": bound["task_id"], "task_revision": bound["task_revision"]})
+        return bound
+
+    def read_result(**reference):
+        return read_conversation_result(database_url, data["conversation_id"], **reference)
+
+    def trace(item):
+        item = item if isinstance(item, dict) else {}
+        payload = _model_tool_trace_payload(item)
+        if item.get("phase") == "started":
+            label = "正在处理"
+            node = "model_dialogue" if item.get("tool_name") == "model_dialogue" else "spatial_tool"
+            _emit(state, runtime, "node_started", node, label, database_url)
+        _emit_agent_tool_trace(state, runtime, database_url, "agent_tool_call", payload)
+
+    remaining = max(0.0, (data["deadline_at"] - datetime.now(timezone.utc)).total_seconds())
+    response = agent(
+        data["query"],
+        context=context,
+        history=history,
+        coord_start=_coordinate(route_spec.get("start")),
+        coord_end=_coordinate(route_spec.get("end")),
+        coord_waypoints=[
+            point for point in (_coordinate(item) for item in route_spec.get("stops", [])) if point
+        ],
+        travel_mode=route_spec.get("travel_mode"),
+        uid=data.get("owner_id"),
+        proof_identity=proof_identity,
+        tool_trace_callback=trace,
+        bind_task_callback=bind_task,
+        read_result_callback=read_result,
+        deadline_monotonic=time.monotonic() + remaining,
+    )
+    if not isinstance(response, dict):
+        raise TypeError("agent returned a non-object response")
+    response.setdefault(
+        "execution_status",
+        "needs_input" if response.get("response_kind") in {"clarify", "candidates"} else "completed",
+    )
+    response["needs_input"] = bool(response.get("needs_input")) or response.get("response_kind") in {
+        "clarify", "candidates",
+    }
+    _emit(state, runtime, "node_completed", "execute_agent", "需求分析与空间工具执行完成", database_url)
+    return {"agent_response": response}
+
+
 def build_agent_workflow(
     checkpointer, agent: Callable[..., dict] | None = None,
     database_url: str | None = None,
@@ -218,99 +358,7 @@ def build_agent_workflow(
         _emit(state, runtime, "node_started", "execute_agent", "正在识别需求并调用校园空间工具", database_url)
         data = state["input"]
         if data.get("model_led"):
-            from storage.task_repository import bind_model_task, read_conversation_result
-
-            request = data.get("request") or {}
-            route_spec = request.get("route_spec") or {}
-            history = data.get("history") or []
-            tasks = data.get("tasks") or []
-            for task in tasks:
-                route = next(((item.get("metadata") or {}).get("route_state") for item in reversed(history)
-                              if item.get("task_id") == task.get("task_id")
-                              and isinstance((item.get("metadata") or {}).get("route_state"), dict)), None)
-                if route:
-                    task["route_state"] = route
-            records = []
-            for item in history:
-                metadata = dict(item.get("metadata") or {})
-                if "route_state" in metadata:
-                    metadata["route_state_ref"] = {"task_id": item.get("task_id"),
-                                                   "run_id": metadata.get("run_id")}
-                    metadata.pop("route_state", None)
-                records.append({**{key: item.get(key) for key in ("seq", "message_id", "task_id", "role")},
-                                "metadata": metadata})
-            context = {
-                "available_tasks": tasks,
-                "message_records": records,
-                "selected_poi_id": request.get("selected_poi_id"),
-                "selected_task_id": request.get("continuation_task_id"),
-                "input_action": request.get("ui_action"),
-                "location_observation": request.get("location_observation"),
-            }
-            proof_identity = {"database_url": database_url, "owner_id": data.get("owner_id"),
-                              "task_id": data.get("task_id"), "task_revision": data.get("task_revision")}
-
-            def bind_task(**proposal):
-                bound = bind_model_task(database_url, state["run_id"], runtime.context["worker_id"], **proposal)
-                proof_identity.update({"task_id": bound["task_id"], "task_revision": bound["task_revision"]})
-                return bound
-
-            def read_result(**reference):
-                return read_conversation_result(database_url, data["conversation_id"], **reference)
-
-            def trace(item):
-                item = item if isinstance(item, dict) else {}
-                payload = {"tool_name": str(item.get("tool_name") or "unknown")[:80],
-                           "argument_keys": [str(key)[:80] for key in (item.get("argument_keys") or [])][:50],
-                           "outcome": str(item.get("outcome") or "unknown")[:80],
-                           "artifact_kind": item.get("artifact_kind"),
-                           "phase": item.get("phase"), "duration_ms": item.get("duration_ms"),
-                           "error_code": item.get("error_code"), "provider_status": item.get("provider_status")}
-                request_id = item.get("request_id")
-                if isinstance(request_id, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", request_id):
-                    payload["request_id"] = request_id
-                summary = item.get("request_summary")
-                if isinstance(summary, dict):
-                    safe_summary = {}
-                    model = summary.get("model")
-                    if isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9_.:/-]{1,80}", model):
-                        safe_summary["model"] = model
-                    for key in ("message_count", "content_chars", "tool_count", "max_tokens"):
-                        value = summary.get(key)
-                        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-                            safe_summary[key] = value
-                    for key in ("temperature", "timeout_seconds"):
-                        value = summary.get(key)
-                        if isinstance(value, (int, float)) and not isinstance(value, bool):
-                            safe_summary[key] = float(value)
-                    role_counts = summary.get("role_counts")
-                    if isinstance(role_counts, dict) and all(
-                            isinstance(role, str) and isinstance(count, int) and not isinstance(count, bool)
-                            and count >= 0 for role, count in role_counts.items()):
-                        safe_summary["role_counts"] = dict(role_counts)
-                    payload["request_summary"] = safe_summary
-                if item.get("phase") == "started":
-                    label = "正在处理"
-                    _emit(state, runtime, "node_started", "model_dialogue" if item.get("tool_name") == "model_dialogue" else "spatial_tool", label, database_url)
-                _emit_agent_tool_trace(state, runtime, database_url, "agent_tool_call", payload)
-
-            remaining = max(0.0, (data["deadline_at"] - datetime.now(timezone.utc)).total_seconds())
-            response = agent(
-                data["query"], context=context, history=history,
-                coord_start=_coordinate(route_spec.get("start")), coord_end=_coordinate(route_spec.get("end")),
-                coord_waypoints=[point for point in (_coordinate(item) for item in route_spec.get("stops", [])) if point],
-                travel_mode=route_spec.get("travel_mode"), uid=data.get("owner_id"),
-                proof_identity=proof_identity, tool_trace_callback=trace, bind_task_callback=bind_task,
-                read_result_callback=read_result,
-                deadline_monotonic=time.monotonic() + remaining,
-            )
-            if not isinstance(response, dict):
-                raise TypeError("agent returned a non-object response")
-            response.setdefault("execution_status", "needs_input" if response.get("response_kind") in {"clarify", "candidates"}
-                                else "completed")
-            response["needs_input"] = bool(response.get("needs_input")) or response.get("response_kind") in {"clarify", "candidates"}
-            _emit(state, runtime, "node_completed", "execute_agent", "需求分析与空间工具执行完成", database_url)
-            return {"agent_response": response}
+            return _execute_model_led(state, runtime, data, agent, database_url)
         task = data.get("task") or {}
         route_spec = task.get("route_spec") or {}
         start = _coordinate(route_spec.get("start"))

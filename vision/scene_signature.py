@@ -28,7 +28,8 @@ def difference_hash(image) -> str:
     if not isinstance(image, Image.Image):
         image = Image.fromarray(image)
     grayscale = image.convert("L").resize((9, 8), Image.Resampling.BILINEAR)
-    pixels = list(grayscale.getdata())
+    get_pixels = getattr(grayscale, "get_flattened_data", grayscale.getdata)
+    pixels = list(get_pixels())
     bits = 0
     for y in range(8):
         row = y * 9

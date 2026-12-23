@@ -18,7 +18,6 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import networkx as nx
 from shapely.ops import transform as sh_transform
 from shapely.wkt import loads as wkt_loads
 
