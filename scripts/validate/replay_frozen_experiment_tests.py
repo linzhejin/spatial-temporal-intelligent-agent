@@ -37,6 +37,7 @@ COMPLEX_TESTS = (
     "tests/test_complex_multiturn_dev.py::test_audit_checks_activity_state_when_a_search_returns_empty",
     "tests/test_complex_multiturn_dev.py::test_audit_recovers_an_explicit_null_from_a_saved_bound_task_result",
     "tests/test_complex_multiturn_dev.py::test_audit_treats_a_failed_candidate_time_witness_as_failure",
+    "tests/test_complex_multiturn_dev.py::test_frozen_sources_survive_git_newline_settings",
 )
 
 
@@ -93,6 +94,10 @@ def main() -> int:
 
         complex_repo = _clone(scratch, "complex-multiturn")
         shutil.copyfile(fixture, complex_repo / "data/pois.json")
+        subprocess.run(
+            ["git", "add", "--", "data/pois.json"], cwd=complex_repo,
+            check=True, capture_output=True,
+        )
 
         controlled_ok = _run_group(controlled, scratch, "controlled", CONTROLLED_TESTS)
         complex_ok = _run_group(complex_repo, scratch, "complex-multiturn", COMPLEX_TESTS)
