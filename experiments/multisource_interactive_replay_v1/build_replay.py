@@ -1,8 +1,9 @@
 """Build a self-contained replay from production route and clue code.
 
 All notices, reports, source reviews, and road states created here are synthetic.
-The script writes only within this experiment directory and never calls a live
-provider or the application's normal clue/event stores.
+The script writes experiment outputs and a static/research copy with linked,
+sanitized evidence files. It never calls a live provider or the application's
+normal clue/event stores.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -23,6 +25,8 @@ HERE = Path(__file__).resolve().parent
 GRAPH_PATH = ROOT / "data" / "whu_road_network.graphml"
 TEMPLATE_PATH = HERE / "viewer_template.html"
 OUTPUT_PATH = HERE / "多源时空场景回放.html"
+PUBLIC_PAGE = ROOT / "static/research/multisource_interactive_replay_v1/多源时空场景回放.html"
+PUBLIC_ALIAS_PAGE = ROOT / "static/research/multisource-scene-replay.html"
 DATA_PATH = HERE / "replay_data.json"
 SUMMARY_PATH = HERE / "verification_summary.json"
 
@@ -920,6 +924,30 @@ def build() -> dict:
     data_json = data_json.replace("<", "\\u003c").replace(">", "\\u003e")
     output = template.replace("__REPLAY_DATA__", data_json)
     OUTPUT_PATH.write_text(output, encoding="utf-8")
+    PUBLIC_PAGE.parent.mkdir(parents=True, exist_ok=True)
+    PUBLIC_PAGE.write_text(output, encoding="utf-8")
+    alias_output = output
+    for relative_path in (
+        "decision_relevant_source_scheduler_v1/index.html",
+        "amap_readonly_probe_v3/observed_summary.json",
+        "multisource_unified_case_v1/校园多源约束演示.html",
+        "whu_official_notice_current_graph_replay_v1/summary.json",
+    ):
+        alias_output = alias_output.replace(
+            f'href="../{relative_path}"', f'href="{relative_path}"',
+        )
+    PUBLIC_ALIAS_PAGE.write_text(alias_output, encoding="utf-8")
+    linked_materials = {
+        ROOT / "experiments/amap_readonly_probe_v3/observed_summary.json":
+            ROOT / "static/research/amap_readonly_probe_v3/observed_summary.json",
+        ROOT / "experiments/multisource_unified_case_v1/校园多源约束演示.html":
+            ROOT / "static/research/multisource_unified_case_v1/校园多源约束演示.html",
+        ROOT / "experiments/whu_official_notice_current_graph_replay_v1/summary.json":
+            ROOT / "static/research/whu_official_notice_current_graph_replay_v1/summary.json",
+    }
+    for source_path, public_path in linked_materials.items():
+        public_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source_path, public_path)
     DATA_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     SUMMARY_PATH.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return summary

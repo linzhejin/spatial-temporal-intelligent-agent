@@ -35,12 +35,44 @@ def test_replay_contrasts_field_count_with_minimax_route_regret():
 
 
 def test_public_research_page_is_generated_from_the_same_experiment_page():
-    public_page = MODULE.ROOT / "static/research/multisource-route-policy.html"
-    assert public_page.is_file()
-    assert public_page.read_text(encoding="utf-8") == MODULE.PAGE.read_text(encoding="utf-8")
-    page = public_page.read_text(encoding="utf-8")
-    assert "没有接入线上路线调度" in page
-    assert "构造输入" in page
+    source_page = MODULE.PAGE.read_text(encoding="utf-8")
+    canonical_page = MODULE.ROOT / "static/research/decision_relevant_source_scheduler_v1/index.html"
+    alias_page = MODULE.ROOT / "static/research/multisource-route-policy.html"
+    assert canonical_page.is_file()
+    assert canonical_page.read_text(encoding="utf-8") == source_page
+    assert "没有接入线上路线调度" in source_page
+    assert "构造输入" in source_page
+    assert "../multisource_interactive_replay_v1/多源时空场景回放.html" in source_page
+    assert alias_page.read_text(encoding="utf-8") == source_page.replace(
+        'href="../multisource_interactive_replay_v1/多源时空场景回放.html"',
+        'href="multisource-scene-replay.html"',
+    )
+
+
+def test_public_multisource_replay_matches_source_and_links_to_scheduler():
+    source_page = MODULE.ROOT / "experiments/multisource_interactive_replay_v1/多源时空场景回放.html"
+    source_html = source_page.read_text(encoding="utf-8")
+    canonical_page = MODULE.ROOT / "static/research/multisource_interactive_replay_v1/多源时空场景回放.html"
+    alias_page = MODULE.ROOT / "static/research/multisource-scene-replay.html"
+    assert canonical_page.is_file()
+    assert canonical_page.read_text(encoding="utf-8") == source_html
+    assert "../decision_relevant_source_scheduler_v1/index.html" in source_html
+    alias_html = source_html
+    linked_materials = [
+        "amap_readonly_probe_v3/observed_summary.json",
+        "multisource_unified_case_v1/校园多源约束演示.html",
+        "whu_official_notice_current_graph_replay_v1/summary.json",
+    ]
+    for relative_path in ["decision_relevant_source_scheduler_v1/index.html", *linked_materials]:
+        alias_html = alias_html.replace(
+            f'href="../{relative_path}"', f'href="{relative_path}"',
+        )
+    assert alias_page.read_text(encoding="utf-8") == alias_html
+    for relative_path in linked_materials:
+        source = MODULE.ROOT / "experiments" / relative_path
+        public = MODULE.ROOT / "static/research" / relative_path
+        assert public.is_file()
+        assert public.read_bytes() == source.read_bytes()
 
 
 def test_scheduler_rejects_non_scalar_scenario_answers():

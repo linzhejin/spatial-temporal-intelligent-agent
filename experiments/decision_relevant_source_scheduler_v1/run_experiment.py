@@ -12,7 +12,8 @@ BASELINE_SUMMARY = REPLAY_DIR / "verification_summary.json"
 REPLAY_DATA = REPLAY_DIR / "replay_data.json"
 RESULT = HERE / "decision_scheduler_results.json"
 PAGE = HERE / "index.html"
-PUBLIC_PAGE = ROOT / "static/research/multisource-route-policy.html"
+PUBLIC_PAGE = ROOT / "static/research/decision_relevant_source_scheduler_v1/index.html"
+PUBLIC_ALIAS_PAGE = ROOT / "static/research/multisource-route-policy.html"
 
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -209,7 +210,7 @@ def _page(data: dict) -> str:
 <style>
 :root{font-family:Inter,'Microsoft YaHei',sans-serif;color:#172b42;background:#f2f5f8}body{margin:0}.wrap{max-width:1180px;margin:auto;padding:34px 24px}.hero{background:#12345a;color:#fff;border-radius:18px;padding:30px 34px}.eyebrow{font-size:13px;letter-spacing:.1em;color:#9dc9f1}.hero h1{margin:10px 0;font-size:30px}.hero p{margin:0;line-height:1.7;color:#d9e7f5}.section{margin-top:26px}.section h2{font-size:20px;margin:0 0 13px}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.source-grid{grid-template-columns:repeat(4,minmax(0,1fr))}.card,.result,.policy-node,.leaf{background:#fff;border:1px solid #d8e1eb;border-radius:13px;padding:16px}.card b{display:block;margin-bottom:7px}.muted{font-size:14px;line-height:1.6;color:#54697f}.tag{display:inline-block;margin-top:8px;padding:4px 8px;border-radius:999px;background:#e8f1fb;color:#225b91;font-size:12px}.bar{display:flex;gap:8px;flex-wrap:wrap}.button{border:1px solid #c1cfdd;background:#fff;color:#1e466c;border-radius:9px;padding:9px 14px;cursor:pointer;font-weight:650}.button.active{background:#155db0;border-color:#155db0;color:#fff}.result{margin-top:12px;padding:20px}.pill{display:inline-block;padding:5px 9px;border-radius:999px;background:#e8f1fb;color:#155db0;font-size:13px;font-weight:700}.result h3{margin:10px 0 6px}.tree{display:grid;gap:10px;margin-top:14px}.policy-node{border-left:4px solid #2373bd}.branches{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:10px}.branch{background:#f7f9fc;border:1px solid #e0e7ef;border-radius:10px;padding:12px}.leaf{background:#f1f6f2;border-color:#cfe1d1}.table{width:100%;border-collapse:collapse;background:#fff;border-radius:12px;overflow:hidden}.table th,.table td{text-align:left;padding:11px;border-bottom:1px solid #e3eaf1;font-size:14px;vertical-align:top}.table th{background:#eaf1f8}.note{background:#fff7e9;border:1px solid #edd7b0;border-radius:12px;padding:14px;line-height:1.65;color:#624b24;margin-top:16px}.foot{font-size:13px;line-height:1.65;color:#5d7082;margin-top:16px}@media(max-width:850px){.source-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:620px){.wrap{padding:18px 12px}.hero{padding:22px 18px}.hero h1{font-size:24px}.grid,.source-grid,.branches{grid-template-columns:1fr}.table th,.table td{padding:8px 6px;font-size:12px}}
 </style></head><body><main class="wrap">
-<header class="hero"><div class="eyebrow">智慧出行智能体 · 多源时空约束方法演示</div><h1>来源查证要看它能否改变路线判断</h1><p>通知给出限制时间，现场核实给出道路状态。智能体按剩余时间安排查询，并根据已返回的信息决定下一步查谁、何时停止以及保留哪条路线。</p></header>
+<header class="hero"><div class="eyebrow">智慧出行智能体 · 多源时空约束方法演示</div><h1>来源查证要看它能否改变路线判断</h1><p>通知给出限制时间，现场核实给出道路状态。智能体按剩余时间安排查询，并根据已返回的信息决定下一步查谁、何时停止以及保留哪条路线。</p><p><a href="../multisource_interactive_replay_v1/多源时空场景回放.html" style="display:inline-block;margin-top:14px;color:#fff;font-weight:700">打开多源情景与路线回放 →</a></p></header>
 <section class="section"><h2>四类来源如何进入系统</h2><div id="sources" class="grid source-grid"></div></section>
 <section class="section"><h2>三种道路情景与路线结果</h2><div id="scenarios" class="grid"></div></section>
 <section class="section"><h2>行程还剩多少查证时间</h2><div class="bar"><button class="button" data-deadline="8">8 秒</button><button class="button" data-deadline="16">16 秒</button><button class="button active" data-deadline="20">20 秒</button></div><div id="result" class="result"></div></section>
@@ -258,8 +259,14 @@ def main() -> None:
     PAGE.write_text(page, encoding="utf-8")
     PUBLIC_PAGE.parent.mkdir(parents=True, exist_ok=True)
     PUBLIC_PAGE.write_text(page, encoding="utf-8")
+    alias_page = page.replace(
+        'href="../multisource_interactive_replay_v1/多源时空场景回放.html"',
+        'href="multisource-scene-replay.html"',
+    )
+    PUBLIC_ALIAS_PAGE.write_text(alias_page, encoding="utf-8")
     print(json.dumps({"result": str(RESULT), "page": str(PAGE),
-                      "public_page": str(PUBLIC_PAGE), "checks": data["checks"],
+                      "public_pages": [str(PUBLIC_PAGE), str(PUBLIC_ALIAS_PAGE)],
+                      "checks": data["checks"],
                       "baseline_choice": data["current_scheduler"].get("source_id"),
                      "single_query_20s": data["decision_relevant_scheduler"]["20"]["status"],
                       "adaptive_8s": data["adaptive_scheduler"]["8"]["action"],

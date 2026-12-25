@@ -66,7 +66,7 @@ def main() -> None:
         if not method_demo_path.is_file():
             raise AssertionError("The route-decision source scheduling demo is missing")
         method_demo.click()
-        if "路线决策选择查证来源" not in page.title():
+        if page.title() != "多源查证与路线决策":
             raise AssertionError("The route-decision source scheduling demo did not open")
         page.go_back(wait_until="load")
         if page.locator(".source-grid").evaluate(
