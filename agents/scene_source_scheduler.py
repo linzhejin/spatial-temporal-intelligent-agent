@@ -125,7 +125,13 @@ def choose_next_source(
             "missing_facts": sorted(missing),
             "excluded_candidates": sorted(excluded, key=lambda item: item["source_id"]),
         }
-    _, latency, source_id, covers, lineage_id, independence = min(eligible)
+    chosen = min(eligible)
+    _, latency, source_id, covers, lineage_id, independence = chosen
+    excluded.extend(
+        {"source_id": item[2], "reason": "ranked_below_selected_source",
+         "selected_source_id": source_id}
+        for item in eligible if item[2] != source_id
+    )
     return {
         "status": "scheduled",
         "source_id": source_id,

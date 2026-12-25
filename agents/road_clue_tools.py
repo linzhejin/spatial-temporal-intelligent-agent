@@ -129,7 +129,7 @@ def collect_road_clues(args, ctx):
 
     tool_started = time.monotonic()
     source = str(args.get("source") or "web").strip()
-    if source not in {"web", "official_notice"}:
+    if source not in {"web", "official_notice", "whu_public_notice"}:
         return {"error": "invalid_tool_request", "message": "采集来源不支持。"}, None
     query = str(args.get("query") or "").strip()
     place = str(args.get("place") or "").strip()
@@ -141,12 +141,15 @@ def collect_road_clues(args, ctx):
                 "error": "invalid_tool_request",
                 "message": "登记官方通知需要至少 10 个字的通知原文。",
             }, None
-    elif not (query or place or url):
+    elif source == "web" and not (query or place or url):
+        return {"error": "invalid_tool_request", "message": "请提供道路、地点或网页链接。"}, None
+    elif source == "whu_public_notice" and not (query or place):
         return {"error": "invalid_tool_request", "message": "请提供道路、地点或网页链接。"}, None
     place_key = normalize_clue_place(
         place or (notice_text[:40] if source == "official_notice" else "") or query or url)
     turn_key = "|".join([
         str((ctx or {}).get("uid") or "anon"),
+        source,
         normalize_clue_place(f"{place}|{query}|{url}|{notice_text[:40]}"),
     ])
     if source == "official_notice":
@@ -164,9 +167,17 @@ def collect_road_clues(args, ctx):
                 source_url=url or None,
                 source_tags=["official_notice", "agent_collected"],
             )
-    else:
+    elif source == "web":
         def collect():
             return road_clues.registry["web"].fetch(query=query, url=url, limit=3)
+    else:
+        def collect():
+            from spatial.whu_public_notices import fetch_notice_candidates
+
+            return fetch_notice_candidates(
+                query_keyword=query or place,
+                deadline_monotonic=collect_deadline,
+            )
 
     # The 8 second budget covers the whole tool call: collection, persistence
     # and the clue-store write. Persisting is inside the bounded worker so a
@@ -185,7 +196,7 @@ def collect_road_clues(args, ctx):
     def collect_and_persist():
         check_deadline()
         try:
-            allowed, retry_after = road_clues.claim_collect(place_key)
+            allowed, retry_after = road_clues.claim_collect(f"{source}:{place_key}")
         except (OSError, ValueError):
             return {"kind": "unavailable"}
         check_deadline()

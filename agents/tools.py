@@ -1260,13 +1260,127 @@ def _query_scene_evidence(args: dict, ctx: dict | None):
         "query_message": result.get("message", ""),
         "route_effect": "仅已采纳且在计划经过时刻有效的事件会影响路线；待复核线索不改变通行状态。",
     }
+    attempted_sources = _scene_collection_sources_attempted(context, keyword)
+    evidence["attempted_sources"] = attempted_sources
+    evidence["public_collection_attempted"] = bool(attempted_sources)
     if isinstance(ctx, dict):
         ctx["_route_scene_evidence_query"] = evidence
     return None, evidence
 
 
+def _route_scene_source_candidates():
+    return [
+        {
+            "source_id": "public_web_search",
+            "lineage_id": "public_web_search",
+            "capabilities": ["road_binding", "event_state", "validity"],
+            "max_latency_s": 8.0,
+            "independence_status": "unknown",
+        },
+        {
+            "source_id": "whu_public_notice_search",
+            "lineage_id": "whu_public_notice_search",
+            "capabilities": ["road_binding", "event_state", "validity"],
+            "max_latency_s": 8.0,
+            "independence_status": "unknown",
+        },
+        {
+            "source_id": "official_notice_submission",
+            "capabilities": ["road_binding", "event_state", "validity"],
+            "available": False,
+            "unavailable_reason": "requires_user_supplied_notice_text_or_media",
+        },
+        {
+            "source_id": "management_registry",
+            "capabilities": ["road_binding", "event_state", "validity",
+                             "direction", "affected_mode"],
+            "available": False,
+            "unavailable_reason": "requires_admin_submitted_record",
+        },
+        {
+            "source_id": "vision_submission",
+            "capabilities": ["road_binding", "event_state"],
+            "available": False,
+            "unavailable_reason": "requires_submitted_media_and_reviewable_vision_job",
+        },
+        {
+            "source_id": "field_report_submission",
+            "capabilities": ["road_binding", "event_state", "direction",
+                             "affected_mode"],
+            "available": False,
+            "unavailable_reason": "requires_user_supplied_location_and_description",
+        },
+    ]
+
+
+def _schedule_route_scene_source(evidence: dict):
+    from agents.scene_source_scheduler import choose_next_source
+    from agents.deadline import current_deadline
+
+    deadline = current_deadline()
+    remaining_time_s = 8.0 if deadline is None else max(0.0, deadline - time.monotonic())
+    schedule = choose_next_source(
+        required_facts={
+            "road_binding", "event_state", "validity", "direction", "affected_mode",
+        },
+        known_facts=set(),
+        candidates=_route_scene_source_candidates(),
+        mode=evidence.get("travel_mode") or "walk",
+        remaining_time_s=remaining_time_s,
+        remaining_queries=1,
+        attempted_lineage_ids=evidence.get("attempted_sources") or [],
+    )
+    evidence["source_query_schedule"] = schedule
+    return schedule
+
+
+def _route_scene_source_query_response(evidence: dict, schedule: dict):
+    source_args = {
+        "public_web_search": "web",
+        "whu_public_notice_search": "whu_public_notice",
+    }
+    source = source_args.get(schedule.get("source_id"))
+    if source is None:
+        return None
+    keyword = evidence["keyword"]
+    source_label = "公开网页" if source == "web" else "武汉大学公开通知"
+    if evidence.get("unverified_clue_count"):
+        summary = (
+            f"“{keyword}”已有 {evidence['unverified_clue_count']} 条待核实线索，"
+            f"继续查{source_label}交叉补充来源和时间信息。"
+        )
+    else:
+        summary = (
+            f"本地线索库没有找到“{keyword}”的可用记录。"
+            f"先查{source_label}补充道路、事件和时间线索。"
+        )
+    return {
+        "decision_status": "evidence_query_needed",
+        "message": (
+            summary + "方向与出行方式仍需核对，"
+            "搜索结果会登记为待复核线索，不会直接改变路线。"
+        ),
+        "scene_evidence_query": evidence,
+        "next_action": {
+            "tool": "collect_road_clues",
+            "arguments": {"source": source, "query": keyword, "place": keyword},
+            "schedule": schedule,
+        },
+        "decision_policy": {
+            "method": "route_fact_gap_source_scheduling_v1",
+            "decision_basis": "route_scene_evidence_gap",
+            "ranking_rule": schedule["ranking_rule"],
+            "probability_model_used": False,
+        },
+    }
+
+
 def _scene_evidence_clarification(evidence: dict):
     if evidence.get("unverified_clue_count"):
+        if evidence.get("attempted_sources"):
+            schedule = _schedule_route_scene_source(evidence)
+            if schedule["status"] == "scheduled":
+                return _route_scene_source_query_response(evidence, schedule), None
         question = (
             f"“{evidence['keyword']}”目前只有待核实线索，不能按已封路处理。"
             "要先按已核实路况规划，还是等道路情况核实后再规划？"
@@ -1275,89 +1389,17 @@ def _scene_evidence_clarification(evidence: dict):
         basis = "unverified_scene_evidence"
     elif evidence.get("status") == "no_matching_clues":
         keyword = evidence["keyword"]
-        if evidence.get("public_collection_attempted"):
-            question = (
-                f"本地线索和一次公开来源检索都没有找到“{keyword}”的已核实记录。"
-                "要先按当前已核实路况规划，还是等补充可靠信息后再规划？"
-            )
-            options = ["先按已核实路况规划", "等补充可靠信息后再规划"]
-            basis = "public_scene_evidence_unavailable"
-        else:
-            from agents.scene_source_scheduler import choose_next_source
-
-            schedule = choose_next_source(
-                required_facts={
-                    "road_binding", "event_state", "validity", "direction",
-                    "affected_mode",
-                },
-                known_facts=set(),
-                candidates=[
-                    {
-                        "source_id": "public_web_search",
-                        "capabilities": ["road_binding", "event_state", "validity"],
-                        "max_latency_s": 8.0,
-                        "lineage_id": None,
-                        "independence_status": "unknown",
-                    },
-                    {
-                        "source_id": "official_notice_submission",
-                        "capabilities": ["road_binding", "event_state", "validity"],
-                        "available": False,
-                        "unavailable_reason": "requires_user_supplied_notice_text_or_media",
-                    },
-                    {
-                        "source_id": "management_registry",
-                        "capabilities": ["road_binding", "event_state", "validity",
-                                         "direction", "affected_mode"],
-                        "available": False,
-                        "unavailable_reason": "requires_admin_submitted_record",
-                    },
-                    {
-                        "source_id": "vision_submission",
-                        "capabilities": ["road_binding", "event_state"],
-                        "available": False,
-                        "unavailable_reason": "requires_submitted_media_and_reviewable_vision_job",
-                    },
-                    {
-                        "source_id": "field_report_submission",
-                        "capabilities": ["road_binding", "event_state", "direction",
-                                         "affected_mode"],
-                        "available": False,
-                        "unavailable_reason": "requires_user_supplied_location_and_description",
-                    },
-                ],
-                mode=evidence.get("travel_mode") or "walk",
-                remaining_time_s=8.0,
-                remaining_queries=1,
-            )
-            evidence["source_query_schedule"] = schedule
-            if schedule["status"] == "scheduled":
-                return ({
-                    "decision_status": "evidence_query_needed",
-                    "message": (
-                        f"本地线索库没有找到“{keyword}”的记录。"
-                        "先查公开来源补充道路、事件和时段线索；方向与出行方式仍需核对，"
-                        "搜索结果不会直接改变路线。"
-                    ),
-                    "scene_evidence_query": evidence,
-                    "next_action": {
-                        "tool": "collect_road_clues",
-                        "arguments": {"source": "web", "query": keyword, "place": keyword},
-                        "schedule": schedule,
-                    },
-                    "decision_policy": {
-                        "method": "route_fact_gap_source_scheduling_v1",
-                        "decision_basis": "no_local_scene_evidence",
-                        "ranking_rule": schedule["ranking_rule"],
-                        "probability_model_used": False,
-                    },
-                }, None)
-            question = (
-                f"本地线索和当前可用来源都没有补齐“{keyword}”的路线信息。"
-                "要先按当前已核实路况规划，还是等补充可靠信息后再规划？"
-            )
-            options = ["先按已核实路况规划", "等补充可靠信息后再规划"]
-            basis = "no_eligible_source_for_missing_route_facts"
+        schedule = _schedule_route_scene_source(evidence)
+        if schedule["status"] == "scheduled":
+            return _route_scene_source_query_response(evidence, schedule), None
+        question = (
+            f"本地线索和当前可自动查询的公开来源都没有找到“{keyword}”的可用记录。"
+            "要先按当前已核实路况规划，还是等补充可靠信息后再规划？"
+        )
+        options = ["先按已核实路况规划", "等补充可靠信息后再规划"]
+        basis = ("public_scene_evidence_unavailable"
+                 if evidence.get("public_collection_attempted")
+                 else "no_eligible_source_for_missing_route_facts")
     else:
         question = (
             f"目前没有查到“{evidence['keyword']}”的已采纳或待核实线索。"
@@ -1382,6 +1424,17 @@ def _scene_collection_attempted(ctx: dict | None, keyword: str) -> bool:
     key = _normalize_clue_place(keyword)
     attempts = ctx.get("_route_scene_collection_attempts") or []
     return bool(key and key in attempts)
+
+
+def _scene_collection_sources_attempted(ctx: dict | None, keyword: str) -> list[str]:
+    if not isinstance(ctx, dict):
+        return []
+    key = _normalize_clue_place(keyword)
+    attempts = ctx.get("_route_scene_collection_source_attempts") or {}
+    if not key or not isinstance(attempts, dict):
+        return []
+    sources = attempts.get(key) or []
+    return sorted({source for source in sources if isinstance(source, str)})
 
 
 def _compute_route_with_condition_snapshot(compute_fn, context: dict, kwargs: dict):
@@ -1804,7 +1857,13 @@ def execute_tool(name: str, args: dict, ctx: dict = None) -> tuple:
         args = {}
     if isinstance(ctx, dict):
         if name == "collect_road_clues":
-            if str(args.get("source") or "web").strip() == "web":
+            source_id_by_tool_source = {
+                "web": "public_web_search",
+                "whu_public_notice": "whu_public_notice_search",
+            }
+            requested_source = str(args.get("source") or "web").strip()
+            source_id = source_id_by_tool_source.get(requested_source)
+            if source_id:
                 query = args.get("query") or args.get("place") or args.get("url")
                 key = _normalize_clue_place(query)
                 attempts = ctx.get("_route_scene_collection_attempts")
@@ -1814,6 +1873,19 @@ def execute_tool(name: str, args: dict, ctx: dict = None) -> tuple:
                 if key and key not in attempts:
                     attempts.append(key)
                     del attempts[:-20]
+                source_attempts = ctx.get("_route_scene_collection_source_attempts")
+                if not isinstance(source_attempts, dict):
+                    source_attempts = {}
+                    ctx["_route_scene_collection_source_attempts"] = source_attempts
+                if key:
+                    attempted_for_key = source_attempts.get(key)
+                    if not isinstance(attempted_for_key, list):
+                        attempted_for_key = []
+                        source_attempts[key] = attempted_for_key
+                    if source_id not in attempted_for_key:
+                        attempted_for_key.append(source_id)
+                    for old_key in list(source_attempts)[:-20]:
+                        source_attempts.pop(old_key, None)
             ctx.pop("_route_scene_evidence_query", None)
         elif name == "report_field_clue":
             ctx.pop("_route_scene_evidence_query", None)

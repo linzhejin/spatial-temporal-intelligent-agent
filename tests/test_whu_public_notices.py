@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from spatial import road_clues, temporal_routing, whu_public_notices as notices
@@ -42,6 +44,39 @@ def test_fetch_notice_candidates_keeps_only_official_road_notice_and_provenance(
     assert candidate["need_human"] is True
     assert candidate["confidence"] == 0.0
     assert candidate["edge_candidates"] == []
+
+
+def test_query_keyword_filters_public_notice_candidates(monkeypatch):
+    listing = '<a href="/info/5231/101.htm">校园道路施工通知</a>'
+    article = """
+      <meta name="ArticleTitle" content="校园道路施工通知" />
+      <meta name="ContentSource" content="保卫部" />
+      <div class="v_news_content"><p>自强大道因施工临时管控，请绕行。</p></div>
+    """
+    article_html = article
+    monkeypatch.setattr(
+        notices, "_fetch_public_html",
+        lambda _url, *, article: listing if not article else article_html,
+    )
+
+    matched = notices.fetch_notice_candidates(query_keyword="自强大道")
+    unmatched = notices.fetch_notice_candidates(query_keyword="珞珈山南路")
+
+    assert len(matched) == 1
+    assert matched[0]["status"] == "reviewing"
+    assert unmatched == []
+
+
+def test_public_notice_request_does_not_start_after_route_deadline(monkeypatch):
+    def unexpected_open(*_args, **_kwargs):
+        raise AssertionError("expired notice request must not open a connection")
+
+    monkeypatch.setattr(notices, "_open_public_url", unexpected_open)
+    with pytest.raises(ClueSourceUnavailable, match="路线查证时限"):
+        notices._fetch_public_html(
+            notices.LIST_URL, article=False,
+            deadline_monotonic=time.monotonic() - 1,
+        )
 
 
 def test_fetch_scans_the_first_three_pages_for_road_titles(monkeypatch):

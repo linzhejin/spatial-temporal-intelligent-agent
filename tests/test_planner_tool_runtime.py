@@ -1,3 +1,4 @@
+import copy
 from types import SimpleNamespace
 
 from agents.planner_tool_runtime import PlannerToolRuntime
@@ -23,7 +24,7 @@ def test_weather_snapshot_is_shared_inside_one_run_and_isolated_between_runs():
     calls = []
 
     def backend(name, args, context):
-        calls.append((name, dict(context)))
+        calls.append((name, copy.deepcopy(context)))
         if name == "get_weather":
             context["_route_weather_snapshot"] = {"version": "weather-v1"}
         return {}, None
@@ -53,13 +54,19 @@ def test_weather_snapshot_is_shared_inside_one_run_and_isolated_between_runs():
     assert calls[-1][1]["task_revision"] == 8
 
 
-def test_web_clue_collection_attempts_reach_later_tools_in_the_same_run():
+def test_each_public_clue_source_attempt_reaches_later_tools_in_the_same_run():
     calls = []
 
     def backend(name, args, context):
-        calls.append((name, dict(context)))
+        calls.append((name, copy.deepcopy(context)))
         if name == "collect_road_clues":
+            source_id = {
+                "web": "public_web_search",
+                "whu_public_notice": "whu_public_notice_search",
+            }[args["source"]]
             context["_route_scene_collection_attempts"] = ["east-road"]
+            source_attempts = context.setdefault("_route_scene_collection_source_attempts", {})
+            source_attempts.setdefault("east-road", []).append(source_id)
         return {}, None
 
     runtime = PlannerToolRuntime(
@@ -69,9 +76,19 @@ def test_web_clue_collection_attempts_reach_later_tools_in_the_same_run():
     runtime.execute(
         "collect_road_clues", {"source": "web"}, {"query": "查道路"}, record_trace=False
     )
+    runtime.execute(
+        "collect_road_clues", {"source": "whu_public_notice"},
+        {"query": "查道路"}, record_trace=False,
+    )
     runtime.execute("plan_route", {}, {"query": "规划路线"}, record_trace=False)
 
     assert calls[1][1]["_route_scene_collection_attempts"] == ["east-road"]
+    assert calls[1][1]["_route_scene_collection_source_attempts"] == {
+        "east-road": ["public_web_search"],
+    }
+    assert calls[2][1]["_route_scene_collection_source_attempts"] == {
+        "east-road": ["public_web_search", "whu_public_notice_search"],
+    }
 
 
 def test_finish_response_attaches_run_provenance_and_calls_completion_hook():

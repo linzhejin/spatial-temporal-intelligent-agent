@@ -84,6 +84,13 @@ def test_registry_contains_eighteen_tools_and_skill_cards():
     assert tool_skills.validate_skill_coverage() == []
     schema_names = {item["function"]["name"] for item in tools.TOOL_SCHEMAS}
     assert {"query_road_clues", "collect_road_clues", "report_field_clue"} <= schema_names
+    collect_schema = next(
+        item["function"] for item in tools.TOOL_SCHEMAS
+        if item["function"]["name"] == "collect_road_clues"
+    )
+    assert collect_schema["parameters"]["properties"]["source"]["enum"] == [
+        "web", "whu_public_notice", "official_notice",
+    ]
 
 
 def test_query_defaults_to_adopted_and_reviewing_without_raw_text():
@@ -240,6 +247,84 @@ def test_collect_registers_official_notice_through_the_registered_source(monkeyp
     assert row["need_human"] is True
     assert row["draft"]["road_hint"] == "自强大道"
     assert rc.list_conditions() == []
+
+
+def test_collect_can_fetch_public_whu_notices_as_review_only_clues(monkeypatch):
+    from spatial import whu_public_notices
+
+    monkeypatch.setattr(road_clues, "claim_collect", lambda _key: (True, 0))
+    observed = {}
+    candidate = {
+        "kind": "official_notice", "summary": "自强大道施工通知",
+        "raw_text": "武汉大学公开通知公告\n发布单位：保卫部\n自强大道施工管控。",
+        "source_url": "https://www.whu.edu.cn/info/5231/101.htm",
+        "source_label": "武汉大学公开通知公告 / 保卫部",
+        "source_tags": ["whu_public_notice", "public_page", "human_review_required"],
+        "draft": {"name": "自强大道施工通知", "road_hint": "自强大道"},
+        "edge_candidates": [], "confidence": 0.0,
+        "need_human": True, "status": "reviewing",
+    }
+
+    def fetch_notice_candidates(*, query_keyword, deadline_monotonic):
+        observed["query_keyword"] = query_keyword
+        observed["deadline_monotonic"] = deadline_monotonic
+        return [candidate]
+
+    monkeypatch.setattr(whu_public_notices, "fetch_notice_candidates", fetch_notice_candidates)
+    result, _ = tools.execute_tool("collect_road_clues", {
+        "source": "whu_public_notice", "query": "自强大道", "place": "自强大道",
+    }, {"uid": "whu-source-1"})
+
+    assert result["status"] == "ok"
+    assert result["source"] == "whu_public_notice"
+    assert observed["query_keyword"] == "自强大道"
+    assert observed["deadline_monotonic"] > time.monotonic()
+    row = road_clues.list_clues()[0]
+    assert row["kind"] == "official_notice"
+    assert row["source_url"] == candidate["source_url"]
+    assert row["status"] == "reviewing"
+    assert rc.list_conditions() == []
+
+
+def test_web_and_whu_adapters_for_same_url_share_source_lineage():
+    web = road_clues.create_clue(_web_candidate())
+    notice = road_clues.create_clue({
+        "kind": "official_notice", "summary": "校内道路通知",
+        "raw_text": "武汉大学公开通知公告。", "source_url": web["source_url"],
+        "source_label": "武汉大学公开通知公告", "draft": {},
+        "edge_candidates": [], "confidence": 0.0,
+        "need_human": True, "status": "reviewing",
+    })
+
+    assert web["source_lineage_id"] == notice["source_lineage_id"]
+    relation = road_clues.source_relationships([web, notice])
+    assert relation[0]["status"] == "known_same_source"
+
+
+def test_distinct_public_sources_can_be_queried_for_the_same_place(monkeypatch):
+    from spatial import whu_public_notices
+
+    monkeypatch.setattr(road_clues.registry["web"], "fetch",
+                        lambda **_kwargs: [_web_candidate()])
+    monkeypatch.setattr(whu_public_notices, "fetch_notice_candidates", lambda **_kwargs: [{
+        "kind": "official_notice", "summary": "自强大道公开通知",
+        "raw_text": "武汉大学公开通知公告。自强大道施工管控。",
+        "source_url": "https://www.whu.edu.cn/info/5231/101.htm",
+        "source_label": "武汉大学公开通知公告", "source_tags": ["whu_public_notice"],
+        "draft": {}, "edge_candidates": [], "confidence": 0.0,
+        "need_human": True, "status": "reviewing",
+    }])
+
+    web, _ = tools.execute_tool("collect_road_clues", {
+        "source": "web", "query": "自强大道", "place": "自强大道",
+    }, {"uid": "multi-source-1"})
+    notice, _ = tools.execute_tool("collect_road_clues", {
+        "source": "whu_public_notice", "query": "自强大道", "place": "自强大道",
+    }, {"uid": "multi-source-1"})
+
+    assert web["status"] == "ok"
+    assert notice["status"] == "ok"
+    assert [row["kind"] for row in road_clues.list_clues()] == ["web", "official_notice"]
 
 
 def test_collect_hard_deadline_holds_when_the_collector_ignores_it(monkeypatch):

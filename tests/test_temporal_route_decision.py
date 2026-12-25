@@ -320,7 +320,7 @@ def test_no_matching_scene_evidence_queries_public_source_before_asking(monkeypa
             "covers": ["event_state", "road_binding", "validity"],
             "remaining_facts": ["affected_mode", "direction"],
             "max_latency_s": 8.0,
-            "lineage_id": None,
+            "lineage_id": "public_web_search",
             "independence_status": "unknown",
             "ranking_rule": "new_facts_desc_then_latency_asc_then_source_id",
             "probability_model_used": False,
@@ -333,6 +333,9 @@ def test_no_matching_scene_evidence_queries_public_source_before_asking(monkeypa
                  "detail": "requires_user_supplied_notice_text_or_media"},
                 {"source_id": "vision_submission", "reason": "source_unavailable",
                  "detail": "requires_submitted_media_and_reviewable_vision_job"},
+                {"source_id": "whu_public_notice_search",
+                 "reason": "ranked_below_selected_source",
+                 "selected_source_id": "public_web_search"},
             ],
         },
     }
@@ -369,12 +372,14 @@ def test_route_rechecks_scene_evidence_after_public_collection(monkeypatch):
         "scene_query_keyword": "East Road",
     }, context)
 
-    assert result["decision_status"] == "clarification_needed"
+    assert result["decision_status"] == "evidence_query_needed"
     assert result["scene_evidence_query"]["status"] == "unverified_clues_found"
-    assert artifact["clarify"]["slot"] == "road_scene_evidence"
+    assert result["next_action"]["arguments"]["source"] == "whu_public_notice"
+    assert result["scene_evidence_query"]["source_query_schedule"]["status"] == "scheduled"
+    assert artifact is None
 
 
-def test_empty_public_collection_is_asked_once_without_retry_action(monkeypatch):
+def test_empty_web_collection_schedules_whu_public_notice_before_clarification(monkeypatch):
     context = {}
     monkeypatch.setitem(tools._EXECUTORS, "collect_road_clues", lambda *_args: ({
         "status": "ok", "count": 0,
@@ -391,10 +396,107 @@ def test_empty_public_collection_is_asked_once_without_retry_action(monkeypatch)
         "scene_query_keyword": "East Road",
     }, context)
 
-    assert result["decision_status"] == "clarification_needed"
+    assert result["decision_status"] == "evidence_query_needed"
     assert result["scene_evidence_query"]["public_collection_attempted"] is True
+    assert result["next_action"]["arguments"]["source"] == "whu_public_notice"
+    assert result["scene_evidence_query"]["source_query_schedule"]["excluded_candidates"]
+    assert artifact is None
+
+
+def test_pending_web_clue_schedules_public_notice_to_collect_second_source(monkeypatch):
+    context = {}
+    monkeypatch.setitem(tools._EXECUTORS, "collect_road_clues", lambda *_args: ({
+        "status": "ok", "count": 1,
+    }, None))
+    tools.execute_tool("collect_road_clues", {
+        "source": "web", "query": "East Road", "place": "East Road",
+    }, context)
+    monkeypatch.setattr(tools, "_tool_query_road_clues", lambda *_args, **_kwargs: ({
+        "clues": [{"clue_id": "web-clue", "status": "pending", "verified": False}],
+        "count": 1, "message": "one pending web clue",
+    }, None))
+
+    result, artifact = tools._tool_plan_route({
+        "start": {"name": "A"}, "end": {"name": "B"},
+        "scene_query_keyword": "East Road",
+    }, context)
+
+    assert result["decision_status"] == "evidence_query_needed"
+    assert result["next_action"]["arguments"]["source"] == "whu_public_notice"
+    assert result["scene_evidence_query"]["attempted_sources"] == ["public_web_search"]
+    assert artifact is None
+
+
+def test_failed_web_source_is_recorded_and_public_notice_can_be_scheduled(monkeypatch):
+    context = {}
+    monkeypatch.setitem(tools._EXECUTORS, "collect_road_clues", lambda *_args: ({
+        "error": "unavailable", "message": "provider timeout",
+    }, None))
+    failed, _ = tools.execute_tool("collect_road_clues", {
+        "source": "web", "query": "East Road", "place": "East Road",
+    }, context)
+    monkeypatch.setattr(tools, "_tool_query_road_clues", lambda *_args, **_kwargs: ({
+        "clues": [], "count": 0, "message": "no matching clues",
+    }, None))
+
+    result, artifact = tools._tool_plan_route({
+        "start": {"name": "A"}, "end": {"name": "B"},
+        "scene_query_keyword": "East Road",
+    }, context)
+
+    assert failed["error"] == "unavailable"
+    assert result["decision_status"] == "evidence_query_needed"
+    assert result["next_action"]["arguments"]["source"] == "whu_public_notice"
+    assert artifact is None
+
+
+def test_route_clarifies_after_both_automatic_sources_are_exhausted(monkeypatch):
+    context = {}
+    monkeypatch.setitem(tools._EXECUTORS, "collect_road_clues", lambda *_args: ({
+        "status": "ok", "count": 0,
+    }, None))
+    for source in ("web", "whu_public_notice"):
+        tools.execute_tool("collect_road_clues", {
+            "source": source, "query": "East Road", "place": "East Road",
+        }, context)
+    monkeypatch.setattr(tools, "_tool_query_road_clues", lambda *_args, **_kwargs: ({
+        "clues": [], "count": 0, "message": "no matching clues",
+    }, None))
+
+    result, artifact = tools._tool_plan_route({
+        "start": {"name": "A"}, "end": {"name": "B"},
+        "scene_query_keyword": "East Road",
+    }, context)
+
+    assert result["decision_status"] == "clarification_needed"
+    assert result["scene_evidence_query"]["attempted_sources"] == [
+        "public_web_search", "whu_public_notice_search",
+    ]
     assert "next_action" not in result
     assert artifact["clarify"]["decision_basis"] == "public_scene_evidence_unavailable"
+
+
+def test_route_source_scheduler_respects_remaining_agent_deadline(monkeypatch):
+    import time
+
+    from agents.deadline import shared_deadline
+
+    monkeypatch.setattr(tools, "_tool_query_road_clues", lambda *_args, **_kwargs: ({
+        "clues": [], "count": 0, "message": "no matching clues",
+    }, None))
+    with shared_deadline(time.monotonic() + 0.1):
+        result, artifact = tools._tool_plan_route({
+            "start": {"name": "A"}, "end": {"name": "B"},
+            "scene_query_keyword": "East Road",
+        }, {})
+
+    assert result["decision_status"] == "clarification_needed"
+    assert result["scene_evidence_query"]["source_query_schedule"]["status"] == "no_eligible_source"
+    assert result["scene_evidence_query"]["source_query_schedule"]["reason"] == (
+        "no_available_source_covers_missing_facts_before_deadline"
+    )
+    assert "next_action" not in result
+    assert artifact["clarify"]["decision_basis"] == "no_eligible_source_for_missing_route_facts"
 
 
 def test_future_departure_does_not_request_current_traffic_or_weather(monkeypatch):

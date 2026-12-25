@@ -21,6 +21,7 @@ class PlannerToolRuntime:
     proof_identity: dict | None = None
     weather_state: dict = field(default_factory=dict)
     scene_collection_attempts: list = field(default_factory=list)
+    scene_collection_source_attempts: dict = field(default_factory=dict)
 
     def trace(self, payload: dict) -> None:
         try:
@@ -223,6 +224,13 @@ class PlannerToolRuntime:
             )
         else:
             tool_context.pop("_route_scene_collection_attempts", None)
+        if self.scene_collection_source_attempts:
+            tool_context["_route_scene_collection_source_attempts"] = {
+                key: list(sources)
+                for key, sources in self.scene_collection_source_attempts.items()
+            }
+        else:
+            tool_context.pop("_route_scene_collection_source_attempts", None)
         if isinstance(self.context, dict) and isinstance(self.context.get("task_revision"), int):
             tool_context.setdefault("task_revision", self.context["task_revision"])
         if self.proof_identity is not None:
@@ -240,10 +248,17 @@ class PlannerToolRuntime:
             raise
         if "_route_weather_snapshot" in tool_context:
             self.weather_state["_route_weather_snapshot"] = tool_context["_route_weather_snapshot"]
-        if (name == "collect_road_clues" and isinstance(args, dict)
-                and str(args.get("source") or "web").strip() == "web"
-                and isinstance(tool_context.get("_route_scene_collection_attempts"), list)):
-            self.scene_collection_attempts[:] = tool_context["_route_scene_collection_attempts"]
+        if name == "collect_road_clues":
+            attempts = tool_context.get("_route_scene_collection_attempts")
+            if isinstance(attempts, list):
+                self.scene_collection_attempts[:] = attempts
+            source_attempts = tool_context.get("_route_scene_collection_source_attempts")
+            if isinstance(source_attempts, dict):
+                self.scene_collection_source_attempts = {
+                    key: list(sources)
+                    for key, sources in source_attempts.items()
+                    if isinstance(key, str) and isinstance(sources, list)
+                }
         if record_trace:
             self.record_tool_result(name, args, result, artifact)
         return result, artifact

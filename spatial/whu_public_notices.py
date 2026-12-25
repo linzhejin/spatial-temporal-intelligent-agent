@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import date, datetime, time, timedelta, timezone
 from html.parser import HTMLParser
 import re
+import time as monotonic_time
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -142,14 +143,20 @@ def _validated_public_url(url: str, *, article: bool) -> str:
     return url
 
 
-def _fetch_public_html(url: str, *, article: bool) -> str:
+def _fetch_public_html(url: str, *, article: bool,
+                       deadline_monotonic: float | None = None) -> str:
     url = _validated_public_url(url, article=article)
     request = Request(
         url,
         headers={"User-Agent": "CampusTravelAgent-NoticeReview/1.0", "Accept": "text/html"},
     )
     try:
-        with _open_public_url(request, timeout=8) as response:
+        timeout = 8.0
+        if deadline_monotonic is not None:
+            timeout = min(timeout, deadline_monotonic - monotonic_time.monotonic())
+            if timeout <= 0:
+                raise ClueSourceUnavailable("校内通知查询超过路线查证时限")
+        with _open_public_url(request, timeout=timeout) as response:
             final_url = response.geturl()
             _validated_public_url(final_url, article=article)
             content_type = str(response.headers.get("Content-Type") or "").lower()
@@ -285,10 +292,25 @@ def _notice_validity_window(text: str, published_at: str | None) -> dict:
     }
 
 
-def fetch_notice_candidates() -> list[dict]:
-    """Read up to five road-related notices across the first three list pages."""
+def fetch_notice_candidates(*, query_keyword: str | None = None,
+                            deadline_monotonic: float | None = None) -> list[dict]:
+    """Read road-related notices and optionally keep only keyword matches.
+
+    Route-time calls can pass a monotonic deadline. Every request uses the
+    remaining portion of that deadline so the adapter does not start another
+    page fetch after its caller's evidence budget has expired.
+    """
+    normalized_query = re.sub(r"[\W_]+", "", str(query_keyword or "").casefold())
+
+    def fetch(url, *, article):
+        if deadline_monotonic is None:
+            return _fetch_public_html(url, article=article)
+        return _fetch_public_html(
+            url, article=article, deadline_monotonic=deadline_monotonic,
+        )
+
     first_page = _NoticeListParser()
-    first_page.feed(_fetch_public_html(LIST_URL, article=False))
+    first_page.feed(fetch(LIST_URL, article=False))
     list_urls = [LIST_URL]
     for page_number, href in first_page.links:
         if page_number not in {"2", "3"}:
@@ -309,7 +331,7 @@ def fetch_notice_candidates() -> list[dict]:
     for page_index, list_url in enumerate(list_urls):
         listing = first_page if page_index == 0 else _NoticeListParser()
         if page_index > 0:
-            listing.feed(_fetch_public_html(list_url, article=False))
+            listing.feed(fetch(list_url, article=False))
         for list_title, href in listing.links:
             if not _is_road_related(list_title):
                 continue
@@ -332,7 +354,7 @@ def fetch_notice_candidates() -> list[dict]:
         if len(candidates) >= _MAX_NOTICE_PAGES:
             break
         article = _NoticeArticleParser()
-        article.feed(_fetch_public_html(url, article=True))
+        article.feed(fetch(url, article=True))
         title = article.meta.get("articletitle", "").strip()
         if not title or not _is_road_related(title):
             continue
@@ -353,6 +375,9 @@ def fetch_notice_candidates() -> list[dict]:
         if published_at:
             provenance.append("发布日期：" + published_at)
         raw_text = "\n".join(provenance) + "\n\n" + body
+        if (normalized_query
+                and normalized_query not in re.sub(r"[\W_]+", "", raw_text.casefold())):
+            continue
         windows = validity["validity_windows"] or [{"valid_from": None, "valid_to": None}]
         for window in windows:
             candidates.append({

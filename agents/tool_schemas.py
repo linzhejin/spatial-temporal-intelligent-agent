@@ -459,18 +459,19 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "collect_road_clues",
             "description": "通过服务端已注册的采集器登记道路线索：source=web 时检索网页（C 级），"
+                           "source=whu_public_notice 时按道路关键词检索武汉大学公开通知（官方来源、仍待人工复核），"
                            "source=official_notice 时把用户给出的通知原文登记为 A 级待核对线索。"
-                           "结果是待处理线索，最多登记 3 条；同一地点 10 分钟内限流，单次调用硬上限 8 秒。"
+                           "结果是待处理线索，最多登记 3 条；同一来源、同一地点 10 分钟内限流，单次调用硬上限 8 秒。"
                            "失败或超时统一返回 unavailable，不得编造道路或事件。"
                            "采集成功也只表示已登记待核实，不代表已确认或已影响路线。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "source": {
-                        "type": "string", "enum": ["web", "official_notice"],
-                        "description": "采集来源；默认 web。网页检索用 query/url，官方通知用 notice_text",
+                        "type": "string", "enum": ["web", "whu_public_notice", "official_notice"],
+                        "description": "采集来源；默认 web。公开网页和校内通知检索用 query，用户提供的通知用 notice_text",
                     },
-                    "query": {"type": "string", "description": "道路、地点或事件关键词（web）"},
+                    "query": {"type": "string", "description": "道路、地点或事件关键词（web 或 whu_public_notice）"},
                     "place": {"type": "string", "description": "用户关心的地点或区域，用于限流和检索"},
                     "url": {"type": "string", "description": "用户直接给出的公开网页链接"},
                     "notice_text": {
