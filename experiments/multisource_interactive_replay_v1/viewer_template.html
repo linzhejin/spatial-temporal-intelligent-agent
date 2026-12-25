@@ -51,6 +51,29 @@
       flex: 0 0 auto; border: 1px solid #6d5736; color: #f1c47a; background: #2a241b;
       padding: 9px 12px; font: 600 11px/1 var(--mono); letter-spacing: .04em;
     }
+    .source-overview { margin-top: 12px; border: 1px solid var(--line); background: #0d1c2a; }
+    .source-overview summary {
+      display: flex; align-items: center; justify-content: space-between; gap: 14px;
+      min-height: 42px; padding: 9px 13px; color: #dbe5ed; cursor: pointer;
+      list-style: none; font-size: 12px; font-weight: 600;
+    }
+    .source-overview summary::-webkit-details-marker { display: none; }
+    .source-overview summary::after { content: "+"; color: #f1c47a; font: 18px/1 var(--mono); }
+    .source-overview[open] summary::after { content: "−"; }
+    .source-overview summary span { color: var(--quiet); font: 10px/1.3 var(--mono); font-weight: 400; }
+    .source-overview summary:focus-visible { outline: 2px solid #f5c66e; outline-offset: 2px; }
+    .source-overview-body { padding: 0 13px 12px; }
+    .source-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
+    .source-card { min-width: 0; padding: 10px 11px; border-top: 2px solid #426276; background: #122638; }
+    .source-card:nth-child(2) { border-top-color: var(--amber); }
+    .source-card:nth-child(3) { border-top-color: var(--green); }
+    .source-card h2 { margin: 0 0 5px; color: #edf2f6; font: 600 14px/1.4 var(--body); }
+    .source-card .source-kind { color: #91a8b9; font: 11px/1.4 var(--mono); margin-bottom: 6px; }
+    .source-card p { margin: 0; color: #afbfcb; font-size: 13px; line-height: 1.6; }
+    .source-flow { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; padding: 11px 2px 2px; }
+    .source-flow span { color: #d7e2ea; font-size: 12px; line-height: 1.5; }
+    .source-flow i { color: #6e8799; font: 11px/1 var(--mono); font-style: normal; }
+    .source-boundary { margin: 8px 2px 0; color: #9aafbe; font-size: 11px; line-height: 1.55; }
     .workspace { display: grid; grid-template-columns: minmax(0, 1fr) 390px; gap: 16px; margin-top: 18px; }
     .map-card, .control-card { border: 1px solid var(--line); background: var(--panel); }
     .map-card { min-width: 0; overflow: hidden; }
@@ -137,6 +160,8 @@
     @media (max-width: 790px) {
       .masthead { align-items: flex-start; flex-direction: column; gap: 12px; }
       .workspace { grid-template-columns: 1fr; }
+      .source-grid { grid-template-columns: 1fr; }
+      .source-flow { align-items: flex-start; }
       #campus-map { height: min(60vh, 560px); min-height: 340px; }
       .control-card { min-height: 620px; }
       .footnotes { grid-template-columns: 1fr; gap: 8px; }
@@ -156,6 +181,33 @@
       </div>
       <div class="evidence-mark">模拟输入 · 算法实算</div>
     </header>
+
+    <details class="source-overview" id="source-overview">
+      <summary>数据来源与进入路线计算的方式 <span>展开查看来源和处理步骤</span></summary>
+      <div class="source-overview-body">
+        <div class="source-grid">
+          <article class="source-card">
+            <h2>公开网页与武汉大学通知</h2>
+            <div class="source-kind">路线关键词触发 · 自动查询</div>
+            <p>路线信息不全时，智能体按缺少的道路、事件或时段信息查询公开网页和校内通知。保留链接、发布方和时间，结果先作为待核线索。</p>
+          </article>
+          <article class="source-card">
+            <h2>管理登记、现场上报与影像</h2>
+            <div class="source-kind">用户或管理员提交 · 需要复核</div>
+            <p>文字、通知或照片进入线索流程。模型可整理通知字段或产生影像候选；具体路段、方向、出行方式和有效期由人员核对后再发布道路事件。</p>
+          </article>
+          <article class="source-card">
+            <h2>高德机动车交通</h2>
+            <div class="source-kind">路线规划时读取 · 有效期受限</div>
+            <p>新鲜且匹配到校园有向道路的缓行信息作为驾车路线成本。未匹配时保留未知，不把机动车缓行解释成封路或步行拥堵。</p>
+          </article>
+        </div>
+        <div class="source-flow" aria-label="线索处理顺序">
+          <span>识别路线缺口</span><i>→</i><span>调度可用来源</span><i>→</i><span>识别相同链接并复核转载关系</span><i>→</i><span>对齐道路、方向、方式和时段</span><i>→</i><span>复核冲突与道路状态</span><i>→</i><span>重算路线并检查版本</span>
+        </div>
+        <p class="source-boundary">本页回放使用模拟通知、现场上报和人工审核，路线由项目校园路网与路线算法实算。高德交通没有参与这条步行路线计算。</p>
+      </div>
+    </details>
 
     <section class="workspace" aria-label="多源线索路线回放">
       <section class="map-card" aria-label="校园路网与路线">

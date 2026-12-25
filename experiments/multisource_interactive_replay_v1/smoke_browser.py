@@ -41,10 +41,33 @@ def main() -> None:
             raise AssertionError("The route detour delta is not shown")
         if page.locator("#target-path").evaluate("el => el.style.display") != "block":
             raise AssertionError("The adopted closure corridor is not visible")
+
+        overview = page.locator("#source-overview")
+        if overview.evaluate("element => element.open"):
+            raise AssertionError("The source overview should stay collapsed at first")
+        overview.locator("summary").click()
+        for phrase in (
+            "公开网页与武汉大学通知", "管理登记、现场上报与影像",
+            "高德机动车交通", "识别相同链接并复核转载关系",
+            "高德交通没有参与这条步行路线计算",
+        ):
+            if phrase not in overview.inner_text():
+                raise AssertionError(f"Source overview is missing: {phrase}")
         if args.screenshot:
             args.screenshot.parent.mkdir(parents=True, exist_ok=True)
             page.screenshot(path=str(args.screenshot), full_page=True)
-
+        overview.locator("summary").click()
+        if overview.evaluate("element => element.open"):
+            raise AssertionError("The source overview did not collapse")
+        page.set_viewport_size({"width": 390, "height": 844})
+        overview.locator("summary").click()
+        if page.locator(".source-grid").evaluate(
+                "element => getComputedStyle(element).gridTemplateColumns.split(' ').length") != 1:
+            raise AssertionError("The source overview did not collapse to one column on mobile")
+        if page.evaluate("document.documentElement.scrollWidth > window.innerWidth"):
+            raise AssertionError("The mobile source overview causes horizontal overflow")
+        overview.locator("summary").click()
+        page.set_viewport_size({"width": 1440, "height": 1000})
         page.get_by_role("button", name="上一步").click()
         if page.locator("#status-chip").inner_text() != "来源已核 · 道路仍待核":
             raise AssertionError("Source review incorrectly changed the road state")
@@ -89,6 +112,8 @@ def main() -> None:
             "forwarded message stayed one lineage",
             "expired event returned to the baseline route",
             "reset and playback controls advanced",
+            "source overview distinguishes autonomous, submitted and traffic inputs",
+            "source overview stacks cleanly on mobile",
         ],
         "page_errors": page_errors,
     }
