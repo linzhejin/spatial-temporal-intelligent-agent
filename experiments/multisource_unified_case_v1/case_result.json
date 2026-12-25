@@ -1,6 +1,6 @@
 {
   "version": "multisource-unified-case-v1",
-  "generated_at_utc": "2026-12-25T02:31:21+00:00",
+  "generated_at_utc": "2026-12-25T06:46:33+00:00",
   "scenario_time_local": "2026-12-19T08:30:00+08:00",
   "scope": "真实历史照片与本地模型；道路位置、时间、管理登记、审核、交通和封闭为模拟输入",
   "graph": {
@@ -66,7 +66,7 @@
     "model_revision": "google/owlvit-base-patch32@cbc355fb364588351c5d51c7f74465e8e7ec6f72+onnx-dynamic-int8-ort1.23.2-opset18-transformers4.57.6-tokenizers0.22.2",
     "model_sha256": "2daaacc4d08dde09c55d71944929c68859a9e52076156252fe68d720080924cb",
     "runtime_backend": "onnxruntime-cpu-dynamic-int8",
-    "clue_id": "249907fa187d4661adaa4cb6a6a7817b",
+    "clue_id": "bfca6801809648d2b86f67cbc4762b95",
     "clue_kind": "vision"
   },
   "registry": {
@@ -86,11 +86,11 @@
       "valid_from": 1797638400.0,
       "valid_to": 1797647400.0
     },
-    "clue_id": "e250f80353c748fd9bcedf5f83012919",
+    "clue_id": "dbe64c8540934223ae111ada62920fc6",
     "clue_kind": "management_registry"
   },
   "event": {
-    "id": "805a56d1",
+    "id": "d9089173",
     "action": "closure",
     "affected_modes": [
       "drive"
@@ -98,8 +98,8 @@
     "start_time": 1797638400.0,
     "end_time": 1797643800.0,
     "source_kinds": {
-      "249907fa187d4661adaa4cb6a6a7817b": "vision",
-      "e250f80353c748fd9bcedf5f83012919": "management_registry"
+      "bfca6801809648d2b86f67cbc4762b95": "vision",
+      "dbe64c8540934223ae111ada62920fc6": "management_registry"
     },
     "edge": [
       13266196559,
