@@ -785,7 +785,7 @@ def _make_replay() -> tuple[dict, dict]:
                             _scenario_step(
                                 "两条模拟记录到达", "通知和现场上报指向同一候选道路，但记录的行驶方向不同。",
                                 route_keys=["baseline"], active_route="baseline",
-                                target_state="none", evidence=[{
+                                target_state="pending", evidence=[{
                                     "label": "模拟校方通知（构造）",
                                     "detail": "记录道路双向受影响",
                                     "relation": "来源关系未知",
@@ -799,7 +799,7 @@ def _make_replay() -> tuple[dict, dict]:
                             _scenario_step(
                                 "停止自动生成封闭路线", conflict_message,
                                 route_keys=["baseline"], active_route="baseline",
-                                target_state="none", evidence=[{
+                                target_state="pending", evidence=[{
                                     "label": "条件路线检查",
                                     "detail": "生产条件路线编译器拒绝冲突输入",
                                     "relation": "需人工核对道路方向",

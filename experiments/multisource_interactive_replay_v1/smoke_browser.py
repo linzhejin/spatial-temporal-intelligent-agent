@@ -100,6 +100,8 @@ def main() -> None:
             raise AssertionError("Conflicting source facts did not stop for manual review")
         if page.locator("#route-distance").inner_text() != "1,999.3":
             raise AssertionError("Conflicting source facts changed the verified baseline route")
+        if page.locator("#target-path").evaluate("el => el.style.display") != "block":
+            raise AssertionError("The disputed road candidate is not visible for manual review")
 
         page.locator('[data-scenario="expired"]').click()
         if page.locator("#route-distance").inner_text() != "1,999.3":
