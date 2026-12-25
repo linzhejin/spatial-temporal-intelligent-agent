@@ -310,6 +310,49 @@ def test_collect_can_fetch_public_whu_notices_as_review_only_clues(monkeypatch):
     assert rc.list_conditions() == []
 
 
+def test_route_planner_requeries_real_clue_store_and_selects_second_source(monkeypatch):
+    from spatial import whu_public_notices
+
+    monkeypatch.setattr(road_clues, "claim_collect", lambda _key: (True, 0))
+    monkeypatch.setattr(road_clues.registry["web"], "fetch", lambda **_kwargs: [{
+        "kind": "web", "summary": "第二来源网页材料", "raw_text": "施工通知网页正文",
+        "source_url": "https://example.org/road-notice", "source_label": "公开网页",
+        "draft": {}, "edge_candidates": [], "confidence": 0.0,
+        "need_human": True, "status": "pending",
+    }])
+    monkeypatch.setattr(whu_public_notices, "fetch_notice_candidates", lambda **_kwargs: [{
+        "kind": "official_notice", "summary": "东湖南路施工通知",
+        "raw_text": "武汉大学公开通知公告中的施工内容",
+        "source_url": "https://www.whu.edu.cn/info/1/notice.htm",
+        "source_label": "武汉大学公开通知公告",
+        "draft": {"valid_from": "2026-12-25T00:00:00Z",
+                  "valid_to": "2026-12-26T00:00:00Z"},
+        "valid_from": "2026-12-25T00:00:00Z", "valid_to": "2026-12-26T00:00:00Z",
+        "edge_candidates": [], "confidence": 0.0,
+        "need_human": True, "status": "reviewing",
+    }])
+    context = {"uid": "route-source-integration"}
+    route_args = {
+        "start": {"name": "起点"}, "end": {"name": "终点"},
+        "scene_query_keyword": "东湖南路",
+    }
+
+    first, _ = tools._tool_plan_route(route_args, context)
+    assert first["next_action"]["arguments"]["source"] == "whu_public_notice"
+    collected_notice, _ = tools.execute_tool(
+        "collect_road_clues", first["next_action"]["arguments"], context,
+    )
+    assert collected_notice["status"] == "ok"
+
+    second, _ = tools._tool_plan_route(route_args, context)
+    assert second["decision_status"] == "evidence_query_needed"
+    assert second["scene_evidence_query"]["observed_route_facts"] == [
+        "source_material", "validity",
+    ]
+    assert second["next_action"]["arguments"]["source"] == "web"
+    assert second["next_action"]["schedule"]["source_id"] == "public_web_search"
+
+
 def test_web_and_whu_adapters_for_same_url_share_source_lineage():
     web = road_clues.create_clue(_web_candidate())
     notice = road_clues.create_clue({
