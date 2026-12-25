@@ -324,6 +324,16 @@ def test_no_matching_scene_evidence_queries_public_source_before_asking(monkeypa
             "independence_status": "unknown",
             "ranking_rule": "new_facts_desc_then_latency_asc_then_source_id",
             "probability_model_used": False,
+            "excluded_candidates": [
+                {"source_id": "field_report_submission", "reason": "source_unavailable",
+                 "detail": "requires_user_supplied_location_and_description"},
+                {"source_id": "management_registry", "reason": "source_unavailable",
+                 "detail": "requires_admin_submitted_record"},
+                {"source_id": "official_notice_submission", "reason": "source_unavailable",
+                 "detail": "requires_user_supplied_notice_text_or_media"},
+                {"source_id": "vision_submission", "reason": "source_unavailable",
+                 "detail": "requires_submitted_media_and_reviewable_vision_job"},
+            ],
         },
     }
     assert result["decision_policy"]["method"] == "route_fact_gap_source_scheduling_v1"

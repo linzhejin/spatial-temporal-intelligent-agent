@@ -53,6 +53,32 @@ def test_scheduler_rejects_inapplicable_duplicate_late_and_unavailable_sources()
 
     assert result["status"] == "no_eligible_source"
     assert result["reason"] == "no_available_source_covers_missing_facts_before_deadline"
+    assert {item["source_id"]: item["reason"] for item in result["excluded_candidates"]} == {
+        "walk-only": "mode_not_supported",
+        "same-lineage": "source_lineage_already_attempted",
+        "late": "latency_exceeds_remaining_time",
+        "down": "source_unavailable",
+    }
+
+
+def test_scheduler_reports_adapter_specific_unavailable_reason():
+    result = choose_next_source(
+        required_facts={"road", "state"}, known_facts={"road"},
+        candidates=[{
+            "source_id": "management_registry",
+            "capabilities": ["state"], "max_latency_s": 2,
+            "available": False,
+            "unavailable_reason": "requires_admin_submitted_record",
+        }],
+        mode="walk", remaining_time_s=8, remaining_queries=1,
+    )
+
+    assert result["status"] == "no_eligible_source"
+    assert result["excluded_candidates"] == [{
+        "source_id": "management_registry",
+        "reason": "source_unavailable",
+        "detail": "requires_admin_submitted_record",
+    }]
 
 
 def test_scheduler_stops_when_facts_are_resolved_or_budget_is_empty():

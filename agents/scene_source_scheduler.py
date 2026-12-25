@@ -66,31 +66,48 @@ def choose_next_source(
         raise ValueError("candidates must be a list or tuple")
 
     eligible = []
+    excluded = []
+
+    def exclude(source_id, reason, detail=None):
+        item = {"source_id": source_id, "reason": reason}
+        if isinstance(detail, str) and detail.strip():
+            item["detail"] = detail.strip()
+        excluded.append(item)
+
     for candidate in candidates:
         if not isinstance(candidate, dict):
             continue
         source_id = candidate.get("source_id")
         if not isinstance(source_id, str) or not source_id.strip():
             continue
+        source_id = source_id.strip()
         if candidate.get("available", True) is not True:
+            exclude(source_id, "source_unavailable", candidate.get("unavailable_reason"))
             continue
         modes = candidate.get("modes")
         if modes is not None and mode not in _string_set(modes, "modes"):
+            exclude(source_id, "mode_not_supported")
             continue
         lineage_id = candidate.get("lineage_id")
         if isinstance(lineage_id, str) and lineage_id in attempted:
+            exclude(source_id, "source_lineage_already_attempted")
             continue
         try:
             latency = float(candidate.get("max_latency_s"))
         except (TypeError, ValueError):
+            exclude(source_id, "latency_bound_missing_or_invalid")
             continue
         if (isinstance(candidate.get("max_latency_s"), bool)
-                or not math.isfinite(latency) or latency < 0
-                or latency > remaining_time):
+                or not math.isfinite(latency) or latency < 0):
+            exclude(source_id, "latency_bound_missing_or_invalid")
+            continue
+        if latency > remaining_time:
+            exclude(source_id, "latency_exceeds_remaining_time")
             continue
         capabilities = _string_set(candidate.get("capabilities", []), "capabilities")
         covers = capabilities & missing
         if not covers:
+            exclude(source_id, "no_missing_required_fact_covered")
             continue
         independence = candidate.get("independence_status", "unknown")
         if independence not in {"unknown", "independent_verified", "known_same_source",
@@ -106,6 +123,7 @@ def choose_next_source(
             "status": "no_eligible_source",
             "reason": "no_available_source_covers_missing_facts_before_deadline",
             "missing_facts": sorted(missing),
+            "excluded_candidates": sorted(excluded, key=lambda item: item["source_id"]),
         }
     _, latency, source_id, covers, lineage_id, independence = min(eligible)
     return {
@@ -118,4 +136,5 @@ def choose_next_source(
         "independence_status": independence,
         "ranking_rule": _RANKING_RULE,
         "probability_model_used": False,
+        "excluded_candidates": sorted(excluded, key=lambda item: item["source_id"]),
     }
