@@ -1,4 +1,7 @@
-from agents.decision_relevant_source_scheduler import choose_decision_relevant_source
+from agents.decision_relevant_source_scheduler import (
+    choose_adaptive_source_policy,
+    choose_decision_relevant_source,
+)
 
 
 def _scenarios():
@@ -26,26 +29,24 @@ def _candidate(source_id, fields, latency, answers):
             "answers_by_scenario": answers}
 
 
-def test_selects_source_that_reduces_worst_case_route_regret():
+def test_single_source_is_not_scheduled_when_no_single_query_reduces_regret():
     result = choose_decision_relevant_source(
         scenarios=_scenarios(), candidates=[
-            _candidate("notice", ["validity", "notice_text", "publisher"], 5, {
-                "closed_active": {"validity": "active", "notice_text": "road work", "publisher": "campus"},
-                "open_active": {"validity": "active", "notice_text": "road work", "publisher": "campus"},
-                "closed_expired": {"validity": "expired", "notice_text": "road work", "publisher": "campus"},
+            _candidate("notice", ["validity"], 5, {
+                "closed_active": {"validity": "active"},
+                "open_active": {"validity": "active"},
+                "closed_expired": {"validity": "expired"},
             }),
-            _candidate("field_review", ["state", "validity"], 12, {
-                "closed_active": {"state": "closed", "validity": "active"},
-                "open_active": {"state": "open", "validity": "active"},
-                "closed_expired": {"state": "closed", "validity": "expired"},
+            _candidate("field_review", ["state"], 12, {
+                "closed_active": {"state": "closed"},
+                "open_active": {"state": "open"},
+                "closed_expired": {"state": "closed"},
             }),
         ], mode="walk", remaining_time_s=20, attempted_lineage_ids=set(),
     )
-    assert result["status"] == "scheduled"
-    assert result["source_id"] == "field_review"
+    assert result["status"] == "retain_contingency"
+    assert result["reason"] == "no_eligible_source_reduces_worst_case_route_regret_before_deadline"
     assert result["baseline"]["worst_case_route_regret_m"] == 321.3
-    assert result["worst_case_after_query"]["worst_case_route_regret_m"] == 0
-    assert result["worst_case_after_query"]["scenario_count"] == 1
 
 
 def test_deadline_exclusion_and_no_regret_reduction_returns_contingency():
@@ -102,3 +103,104 @@ def test_requires_a_feasible_backup_route_across_all_unresolved_scenarios():
         assert "share at least one feasible route" in str(error)
     else:
         raise AssertionError("the finite scenario set must include a safe common fallback")
+
+
+def test_adaptive_policy_uses_notice_then_field_review_when_both_are_needed():
+    candidates = [
+        _candidate("notice", ["validity"], 5, {
+            "closed_active": {"validity": "active"},
+            "open_active": {"validity": "active"},
+            "closed_expired": {"validity": "expired"},
+        }),
+        _candidate("field_review", ["state"], 12, {
+            "closed_active": {"state": "closed"},
+            "open_active": {"state": "open"},
+            "closed_expired": {"state": "closed"},
+        }),
+        _candidate("image_candidate", ["visual_candidate"], 4, {
+            scenario_id: {"visual_candidate": "work_material_candidate"}
+            for scenario_id in ("closed_active", "open_active", "closed_expired")
+        }),
+    ]
+
+    policy = choose_adaptive_source_policy(
+        scenarios=_scenarios(), candidates=candidates, mode="walk",
+        remaining_time_s=20,
+    )
+
+    assert policy["action"] == "query_source"
+    assert policy["source_id"] == "notice"
+    assert policy["worst_case_route_regret_m"] == 0
+    assert policy["worst_case_elapsed_s"] == 17
+    expired = next(
+        branch for branch in policy["branches"]
+        if branch["answer"]["validity"] == "expired"
+    )
+    active = next(
+        branch for branch in policy["branches"]
+        if branch["answer"]["validity"] == "active"
+    )
+    assert expired["answer"]["validity"] == "expired"
+    assert expired["policy"]["action"] == "execute_contingency"
+    assert active["answer"]["validity"] == "active"
+    assert active["policy"]["source_id"] == "field_review"
+
+
+def test_adaptive_policy_does_not_start_a_query_that_cannot_finish_the_plan():
+    notice = _candidate("notice", ["validity"], 5, {
+        "closed_active": {"validity": "active"},
+        "open_active": {"validity": "active"},
+        "closed_expired": {"validity": "expired"},
+    })
+    field_review = _candidate("field_review", ["state"], 12, {
+        "closed_active": {"state": "closed"},
+        "open_active": {"state": "open"},
+        "closed_expired": {"state": "closed"},
+    })
+    result = choose_adaptive_source_policy(
+        scenarios=_scenarios(), candidates=[notice, field_review], mode="walk",
+        remaining_time_s=16,
+    )
+
+    assert result["action"] == "execute_contingency"
+    assert result["worst_case_route_regret_m"] == 321.3
+    assert result["worst_case_elapsed_s"] == 0
+
+
+def test_adaptive_policy_does_not_query_two_adapters_for_the_same_lineage():
+    notice = _candidate("notice", ["validity"], 5, {
+        "closed_active": {"validity": "active"},
+        "open_active": {"validity": "active"},
+        "closed_expired": {"validity": "expired"},
+    })
+    repost = _candidate("notice_repost", ["validity"], 3, {
+        "closed_active": {"validity": "active"},
+        "open_active": {"validity": "active"},
+        "closed_expired": {"validity": "expired"},
+    })
+    field_review = _candidate("field_review", ["state"], 12, {
+        "closed_active": {"state": "closed"},
+        "open_active": {"state": "open"},
+        "closed_expired": {"state": "closed"},
+    })
+    candidates = [
+        {**notice, "lineage_id": "notice-document"},
+        {**repost, "lineage_id": "notice-document"},
+        {**field_review, "lineage_id": "field-review"},
+    ]
+
+    result = choose_adaptive_source_policy(
+        scenarios=_scenarios(), candidates=candidates, mode="walk",
+        remaining_time_s=20,
+    )
+    active = next(
+        branch for branch in result["branches"]
+        if branch["answer"]["validity"] == "active"
+    )
+
+    assert result["source_id"] in {"notice", "notice_repost"}
+    assert active["policy"]["source_id"] == "field_review"
+    assert all(
+        branch["policy"].get("source_id") != "notice_repost"
+        for branch in result["branches"]
+    )

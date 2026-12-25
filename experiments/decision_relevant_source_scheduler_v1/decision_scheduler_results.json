@@ -1,5 +1,5 @@
 {
-  "version": "decision-relevant-source-scheduler-v2",
+  "version": "decision-relevant-source-scheduler-v3",
   "evidence_boundary": {
     "route_distances": "read from replay_data.json produced by production route code and cross-checked with verification_summary.json",
     "route_edge_counts": {
@@ -12,6 +12,7 @@
     },
     "source_answer_profiles": "constructed synthetic inputs for method demonstration",
     "scheduler_runtime": "actual Python functions executed for both baseline and prototype",
+    "adaptive_policy": "exact enumeration over the supplied finite scenarios and source-answer partitions",
     "field_performance_claim": false,
     "probabilities_or_calibration": false
   },
@@ -53,13 +54,41 @@
       }
     }
   ],
+  "source_directions": [
+    {
+      "source_id": "校园通知与公开网页",
+      "ingress": "公开网页检索器与武汉大学通知适配器",
+      "extract": "正文、发布单位、页面时间和原文明示的有效时段",
+      "use": "产生可追溯的道路线索，地点和事件状态仍需核对",
+      "boundary": "适配器已实现，当前回答和响应上界为模拟"
+    },
+    {
+      "source_id": "管理登记与现场上报",
+      "ingress": "管理端登记接口与用户现场报告入口",
+      "extract": "道路、状态、方向、出行方式、观察时间及可选照片",
+      "use": "登记为待核线索，人工复核采纳后才成为路线约束",
+      "boundary": "软件入口已实现，本例现场核实回答为模拟"
+    },
+    {
+      "source_id": "现场影像",
+      "ingress": "影像上传、文字识别和视觉候选提取流程",
+      "extract": "告示文字和施工物候选，普通照片保留附近道路候选",
+      "use": "提供待核线索，不单凭识别结果判定道路封闭",
+      "boundary": "有历史样例，不代表当前校园实时现场"
+    },
+    {
+      "source_id": "外部交通与天气",
+      "ingress": "高德机动车交通查询及天气适配器",
+      "extract": "交通状态、道路匹配、方向和数据时间",
+      "use": "新鲜且匹配时调整驾车成本，不用于步行封路判断",
+      "boundary": "存在一次真实接口探测，本例未用于步行路线"
+    }
+  ],
   "source_profiles": [
     {
       "source_id": "公开通知检索",
       "fields": [
-        "validity",
-        "notice_text",
-        "publisher"
+        "validity"
       ],
       "capabilities": [
         "source_text",
@@ -71,8 +100,7 @@
     {
       "source_id": "现场核实",
       "fields": [
-        "state",
-        "validity"
+        "state"
       ],
       "capabilities": [
         "state",
@@ -167,26 +195,14 @@
         }
       ]
     },
-    "20": {
-      "status": "scheduled",
-      "source_id": "现场核实",
-      "fields": [
-        "state",
-        "validity"
-      ],
-      "max_latency_s": 12.0,
-      "outcome_group_count": 3,
+    "16": {
+      "status": "retain_contingency",
+      "reason": "no_eligible_source_reduces_worst_case_route_regret_before_deadline",
       "baseline": {
         "worst_case_route_regret_m": 321.3,
         "best_robust_route_id": "detour",
         "scenario_count": 3
       },
-      "worst_case_after_query": {
-        "worst_case_route_regret_m": 0.0,
-        "best_robust_route_id": "detour",
-        "scenario_count": 1
-      },
-      "ranking_rule": "minimize_worst_case_route_regret_then_latency_then_source_id",
       "probability_model_used": false,
       "perfect_answer_assumption": true,
       "excluded_candidates": [
@@ -199,6 +215,195 @@
           "reason": "no_route_regret_reduction"
         },
         {
+          "source_id": "现场核实",
+          "reason": "no_route_regret_reduction"
+        },
+        {
+          "source_id": "驾车交通接口",
+          "reason": "mode_not_supported"
+        }
+      ]
+    },
+    "20": {
+      "status": "retain_contingency",
+      "reason": "no_eligible_source_reduces_worst_case_route_regret_before_deadline",
+      "baseline": {
+        "worst_case_route_regret_m": 321.3,
+        "best_robust_route_id": "detour",
+        "scenario_count": 3
+      },
+      "probability_model_used": false,
+      "perfect_answer_assumption": true,
+      "excluded_candidates": [
+        {
+          "source_id": "公开通知检索",
+          "reason": "no_route_regret_reduction"
+        },
+        {
+          "source_id": "图片线索识别",
+          "reason": "no_route_regret_reduction"
+        },
+        {
+          "source_id": "现场核实",
+          "reason": "no_route_regret_reduction"
+        },
+        {
+          "source_id": "驾车交通接口",
+          "reason": "mode_not_supported"
+        }
+      ]
+    }
+  },
+  "adaptive_scheduler": {
+    "8": {
+      "action": "execute_contingency",
+      "scenario_ids": [
+        "closed_active",
+        "open_active",
+        "closed_expired"
+      ],
+      "best_robust_route_id": "detour",
+      "worst_case_route_regret_m": 321.3,
+      "worst_case_elapsed_s": 0.0,
+      "query_count": 0,
+      "baseline": {
+        "worst_case_route_regret_m": 321.3,
+        "best_robust_route_id": "detour",
+        "scenario_count": 3
+      },
+      "remaining_time_s": 8.0,
+      "probability_model_used": false,
+      "perfect_answer_assumption": true,
+      "objective": "minimax_terminal_route_regret_then_worst_case_query_time",
+      "excluded_candidates": [
+        {
+          "source_id": "驾车交通接口",
+          "reason": "mode_not_supported"
+        }
+      ]
+    },
+    "16": {
+      "action": "execute_contingency",
+      "scenario_ids": [
+        "closed_active",
+        "open_active",
+        "closed_expired"
+      ],
+      "best_robust_route_id": "detour",
+      "worst_case_route_regret_m": 321.3,
+      "worst_case_elapsed_s": 0.0,
+      "query_count": 0,
+      "baseline": {
+        "worst_case_route_regret_m": 321.3,
+        "best_robust_route_id": "detour",
+        "scenario_count": 3
+      },
+      "remaining_time_s": 16.0,
+      "probability_model_used": false,
+      "perfect_answer_assumption": true,
+      "objective": "minimax_terminal_route_regret_then_worst_case_query_time",
+      "excluded_candidates": [
+        {
+          "source_id": "驾车交通接口",
+          "reason": "mode_not_supported"
+        }
+      ]
+    },
+    "20": {
+      "action": "query_source",
+      "source_id": "公开通知检索",
+      "fields": [
+        "validity"
+      ],
+      "max_latency_s": 5.0,
+      "scenario_ids": [
+        "closed_active",
+        "open_active",
+        "closed_expired"
+      ],
+      "branches": [
+        {
+          "answer": {
+            "validity": "active"
+          },
+          "policy": {
+            "action": "query_source",
+            "source_id": "现场核实",
+            "fields": [
+              "state"
+            ],
+            "max_latency_s": 12.0,
+            "scenario_ids": [
+              "closed_active",
+              "open_active"
+            ],
+            "branches": [
+              {
+                "answer": {
+                  "state": "closed"
+                },
+                "policy": {
+                  "action": "execute_contingency",
+                  "scenario_ids": [
+                    "closed_active"
+                  ],
+                  "best_robust_route_id": "detour",
+                  "worst_case_route_regret_m": 0.0,
+                  "worst_case_elapsed_s": 0.0,
+                  "query_count": 0
+                }
+              },
+              {
+                "answer": {
+                  "state": "open"
+                },
+                "policy": {
+                  "action": "execute_contingency",
+                  "scenario_ids": [
+                    "open_active"
+                  ],
+                  "best_robust_route_id": "direct",
+                  "worst_case_route_regret_m": 0.0,
+                  "worst_case_elapsed_s": 0.0,
+                  "query_count": 0
+                }
+              }
+            ],
+            "worst_case_route_regret_m": 0.0,
+            "worst_case_elapsed_s": 12.0,
+            "query_count": 1
+          }
+        },
+        {
+          "answer": {
+            "validity": "expired"
+          },
+          "policy": {
+            "action": "execute_contingency",
+            "scenario_ids": [
+              "closed_expired"
+            ],
+            "best_robust_route_id": "direct",
+            "worst_case_route_regret_m": 0.0,
+            "worst_case_elapsed_s": 0.0,
+            "query_count": 0
+          }
+        }
+      ],
+      "worst_case_route_regret_m": 0.0,
+      "worst_case_elapsed_s": 17.0,
+      "query_count": 2,
+      "baseline": {
+        "worst_case_route_regret_m": 321.3,
+        "best_robust_route_id": "detour",
+        "scenario_count": 3
+      },
+      "remaining_time_s": 20.0,
+      "probability_model_used": false,
+      "perfect_answer_assumption": true,
+      "objective": "minimax_terminal_route_regret_then_worst_case_query_time",
+      "excluded_candidates": [
+        {
           "source_id": "驾车交通接口",
           "reason": "mode_not_supported"
         }
@@ -207,19 +412,21 @@
   },
   "checks": {
     "baseline_count_scheduler_prefers_notice": true,
-    "short_deadline_keeps_contingency": true,
-    "short_deadline_preserves_321m_worst_case_regret": true,
-    "longer_deadline_selects_field_review": true,
-    "field_review_removes_modeled_regret": true,
+    "one_query_is_not_enough_at_20s": true,
+    "adaptive_policy_keeps_contingency_at_8s": true,
+    "adaptive_policy_keeps_contingency_at_16s": true,
+    "adaptive_policy_uses_two_sources_at_20s": true,
+    "adaptive_policy_reduces_modeled_regret_to_zero": true,
+    "adaptive_policy_uses_seventeen_second_worst_case_path": true,
     "detour_uses_production_route_distance": true,
     "route_outputs_match_verification_summary": true,
     "algorithm_uses_no_probabilities": true
   },
   "interpretation": [
     "当前字段补齐规则倾向选公开通知，因为它能补三个字段。",
-    "公开通知只区分有效和过期，不能区分有效期间道路开放还是封闭，最坏路线后悔值仍为321.3米。",
-    "现场核实回答道路状态和有效时间，能分别选择适合每种情景的安全路线，示例中的最坏路线后悔值降到0。",
-    "剩余八秒不够现场核实时，算法保留条件路线与备选，不把待核信息当作封路。",
-    "来源回答和5秒/12秒时延是构造输入，不是实际来源的准确性或响应速度测量。"
+    "通知只能区分有效与过期，现场核实只能区分开放与封闭，单独查任何一项都不能排除最坏路线后悔值。",
+    "自适应策略先查通知；若通知已过期就停止查询，若仍有效再查现场状态，最坏路径共需17秒。",
+    "剩余16秒不足以完成需要的两类查证，算法不启动无法闭环的查询并保留备选路线。",
+    "路线距离来自项目实算，来源回答与5秒/12秒时延是构造输入，不代表实际准确率或速度。"
   ]
 }

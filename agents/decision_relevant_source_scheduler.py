@@ -7,9 +7,11 @@ estimate of information value or a full K-adaptability solver.
 
 from __future__ import annotations
 
+import json
 import math
 from collections import defaultdict
 from collections.abc import Mapping
+from functools import lru_cache
 from typing import Any
 
 
@@ -226,3 +228,174 @@ def choose_decision_relevant_source(
         "perfect_answer_assumption": True,
         "excluded_candidates": sorted(excluded, key=lambda item: item["source_id"]),
     }
+
+
+def choose_adaptive_source_policy(
+    *, scenarios, candidates, mode: str, remaining_time_s: float,
+    attempted_lineage_ids=(),
+) -> dict:
+    """Solve a finite adaptive query tree under a hard remaining-time budget.
+
+    Each query has a deterministic answer for every modeled scenario and a
+    conservative latency bound. The policy may stop after any answer and
+    choose one route that is feasible across the scenarios still unresolved.
+    It minimizes worst-case terminal route regret, then worst-case query time,
+    query count, and source ID. No probabilities are used.
+    """
+    rows = _scenario_rows(scenarios)
+    if len(rows) > 12:
+        raise ValueError("adaptive policy supports at most 12 finite scenarios")
+    if not isinstance(mode, str) or not mode.strip():
+        raise ValueError("mode must be a non-empty string")
+    budget = _finite_nonnegative(remaining_time_s, "remaining_time_s")
+    if not isinstance(candidates, (list, tuple)):
+        raise ValueError("candidates must be a list or tuple")
+    if len(candidates) > 10:
+        raise ValueError("adaptive policy supports at most 10 source candidates")
+    if not isinstance(attempted_lineage_ids, (list, tuple, set, frozenset)):
+        raise ValueError("attempted_lineage_ids must be a collection")
+    if any(not isinstance(value, str) for value in attempted_lineage_ids):
+        raise ValueError("attempted_lineage_ids must contain strings")
+    attempted = set(attempted_lineage_ids)
+    scenario_by_id = {row["scenario_id"]: row for row in rows}
+    scenario_order = tuple(row["scenario_id"] for row in rows)
+    source_rows = []
+    excluded = []
+    seen_source_ids = set()
+
+    for candidate in candidates:
+        if not isinstance(candidate, Mapping):
+            continue
+        source_id = candidate.get("source_id")
+        if not isinstance(source_id, str) or not source_id.strip():
+            continue
+        source_id = source_id.strip()
+        if source_id in seen_source_ids:
+            raise ValueError("source_id values must be unique")
+        seen_source_ids.add(source_id)
+        if candidate.get("available", True) is not True:
+            excluded.append({"source_id": source_id, "reason": "source_unavailable"})
+            continue
+        modes = candidate.get("modes")
+        if modes is not None and (
+            not isinstance(modes, (list, tuple, set, frozenset)) or mode not in modes
+        ):
+            excluded.append({"source_id": source_id, "reason": "mode_not_supported"})
+            continue
+        lineage = candidate.get("lineage_id")
+        if isinstance(lineage, str) and lineage in attempted:
+            excluded.append({
+                "source_id": source_id,
+                "reason": "source_lineage_already_attempted",
+            })
+            continue
+        try:
+            latency = _finite_nonnegative(candidate.get("max_latency_s"), "max_latency_s")
+        except ValueError:
+            excluded.append({
+                "source_id": source_id,
+                "reason": "latency_bound_missing_or_invalid",
+            })
+            continue
+        raw_fields = candidate.get("fields")
+        if not isinstance(raw_fields, (list, tuple, set, frozenset)) or not raw_fields:
+            excluded.append({"source_id": source_id, "reason": "no_declared_fields"})
+            continue
+        if any(not isinstance(field, str) or not field.strip() for field in raw_fields):
+            raise ValueError("candidate fields must contain non-empty strings")
+        fields = tuple(sorted(set(field.strip() for field in raw_fields)))
+        answers = {
+            scenario_id: _candidate_outcome(candidate, scenario_by_id[scenario_id], fields)
+            for scenario_id in scenario_order
+        }
+        source_rows.append({
+            "source_id": source_id,
+            "lineage_id": lineage if isinstance(lineage, str) else None,
+            "fields": fields,
+            "max_latency_s": latency,
+            "answers": answers,
+        })
+
+    source_rows.sort(key=lambda item: item["source_id"])
+    sources_by_id = {item["source_id"]: item for item in source_rows}
+
+    @lru_cache(maxsize=None)
+    def solve(unresolved_ids: tuple[str, ...], remaining_ids: tuple[str, ...], time_left: float):
+        unresolved = [scenario_by_id[scenario_id] for scenario_id in unresolved_ids]
+        baseline = _regret_summary(unresolved)
+        best = {
+            "action": "execute_contingency",
+            "scenario_ids": list(unresolved_ids),
+            "best_robust_route_id": baseline["best_robust_route_id"],
+            "worst_case_route_regret_m": baseline["worst_case_route_regret_m"],
+            "worst_case_elapsed_s": 0.0,
+            "query_count": 0,
+        }
+        best_key = (
+            best["worst_case_route_regret_m"], 0.0, 0, 0.0, "",
+        )
+
+        for source_id in remaining_ids:
+            source = sources_by_id[source_id]
+            latency = source["max_latency_s"]
+            if latency > time_left:
+                continue
+            grouped = defaultdict(list)
+            answer_by_key = {}
+            for scenario_id in unresolved_ids:
+                answer_tuple = source["answers"][scenario_id]
+                answer_key = json.dumps(answer_tuple, ensure_ascii=False, separators=(",", ":"))
+                grouped[answer_key].append(scenario_id)
+                answer_by_key[answer_key] = dict(answer_tuple)
+            if len(grouped) < 2:
+                continue
+            next_ids = tuple(
+                other_id for other_id in remaining_ids
+                if other_id != source_id
+                and not (
+                    source["lineage_id"]
+                    and sources_by_id[other_id]["lineage_id"] == source["lineage_id"]
+                )
+            )
+            branches = []
+            for answer_key in sorted(grouped):
+                child_ids = tuple(grouped[answer_key])
+                child = solve(child_ids, next_ids, time_left - latency)
+                branches.append({
+                    "answer": answer_by_key[answer_key],
+                    "policy": child,
+                })
+            regret = max(branch["policy"]["worst_case_route_regret_m"]
+                         for branch in branches)
+            elapsed = latency + max(
+                branch["policy"]["worst_case_elapsed_s"] for branch in branches
+            )
+            query_count = 1 + max(
+                branch["policy"]["query_count"] for branch in branches
+            )
+            candidate_key = (regret, elapsed, query_count, latency, source_id)
+            if candidate_key < best_key:
+                best = {
+                    "action": "query_source",
+                    "source_id": source_id,
+                    "fields": list(source["fields"]),
+                    "max_latency_s": latency,
+                    "scenario_ids": list(unresolved_ids),
+                    "branches": branches,
+                    "worst_case_route_regret_m": regret,
+                    "worst_case_elapsed_s": elapsed,
+                    "query_count": query_count,
+                }
+                best_key = candidate_key
+        return best
+
+    policy = solve(scenario_order, tuple(item["source_id"] for item in source_rows), budget)
+    policy.update({
+        "baseline": _regret_summary(rows),
+        "remaining_time_s": budget,
+        "probability_model_used": False,
+        "perfect_answer_assumption": True,
+        "objective": "minimax_terminal_route_regret_then_worst_case_query_time",
+        "excluded_candidates": sorted(excluded, key=lambda item: item["source_id"]),
+    })
+    return policy

@@ -13,14 +13,21 @@ def test_replay_contrasts_field_count_with_minimax_route_regret():
     assert result["current_scheduler"]["source_id"] == "公开通知检索"
     assert result["decision_relevant_scheduler"]["8"]["status"] == "retain_contingency"
     assert result["decision_relevant_scheduler"]["8"]["baseline"]["worst_case_route_regret_m"] == 321.3
-    assert result["decision_relevant_scheduler"]["20"]["source_id"] == "现场核实"
-    assert result["decision_relevant_scheduler"]["20"]["worst_case_after_query"]["worst_case_route_regret_m"] == 0
+    assert result["decision_relevant_scheduler"]["20"]["status"] == "retain_contingency"
+    assert result["adaptive_scheduler"]["8"]["action"] == "execute_contingency"
+    assert result["adaptive_scheduler"]["16"]["action"] == "execute_contingency"
+    assert result["adaptive_scheduler"]["20"]["source_id"] == "公开通知检索"
+    assert result["adaptive_scheduler"]["20"]["query_count"] == 2
+    assert result["adaptive_scheduler"]["20"]["worst_case_route_regret_m"] == 0
+    assert result["adaptive_scheduler"]["20"]["worst_case_elapsed_s"] == 17
     assert result["checks"] == {
         "baseline_count_scheduler_prefers_notice": True,
-        "short_deadline_keeps_contingency": True,
-        "short_deadline_preserves_321m_worst_case_regret": True,
-        "longer_deadline_selects_field_review": True,
-        "field_review_removes_modeled_regret": True,
+        "one_query_is_not_enough_at_20s": True,
+        "adaptive_policy_keeps_contingency_at_8s": True,
+        "adaptive_policy_keeps_contingency_at_16s": True,
+        "adaptive_policy_uses_two_sources_at_20s": True,
+        "adaptive_policy_reduces_modeled_regret_to_zero": True,
+        "adaptive_policy_uses_seventeen_second_worst_case_path": True,
         "detour_uses_production_route_distance": True,
         "route_outputs_match_verification_summary": True,
         "algorithm_uses_no_probabilities": True,
