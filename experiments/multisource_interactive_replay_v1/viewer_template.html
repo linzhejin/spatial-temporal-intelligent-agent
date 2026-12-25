@@ -97,6 +97,9 @@
     .scheduler-manual-option strong { color: #f1c47a; font-size: 11px; }
     .scheduler-manual-option p { margin: 3px 0 0; color: #a9bbc7; font-size: 11px; line-height: 1.5; }
     .scheduler-note { margin: 8px 1px 0; color: #91a6b5; font-size: 11px; line-height: 1.55; }
+    .method-prototype-link { display: block; margin-top: 9px; padding: 9px 11px; border: 1px solid #36546b; background: #102537; color: #f1c47a; font-size: 12px; font-weight: 600; text-decoration: none; }
+    .method-prototype-link:hover { border-color: #f1c47a; color: #ffe0a8; }
+    .method-prototype-link:focus-visible { outline: 2px solid #f5c66e; outline-offset: 2px; }
     .source-boundary { margin: 8px 2px 0; color: #9aafbe; font-size: 11px; line-height: 1.55; }
     .workspace { display: grid; grid-template-columns: minmax(0, 1fr) 390px; gap: 16px; margin-top: 18px; }
     .map-card, .control-card { border: 1px solid var(--line); background: var(--panel); }
@@ -260,6 +263,7 @@
           <div class="scheduler-stages" id="source-scheduler-stages"></div>
           <p class="scheduler-note" id="source-scheduler-note"></p>
         </section>
+        <a class="method-prototype-link" href="../decision_relevant_source_scheduler_v1/index.html">打开算法对照演示：来源选择怎样改变路线判断</a>
         <p class="source-boundary">本页路线回放中的通知、现场报告、人工核对和道路事件是模拟输入，路线使用项目校园路网和当前算法实算。历史图片推理和高德/天气接口探测分别见链接材料，不是这条步行路线的输入。</p>
       </div>
     </details>

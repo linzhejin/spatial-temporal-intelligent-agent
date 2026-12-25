@@ -57,6 +57,16 @@ def main() -> None:
                 raise AssertionError(f"Source overview is missing: {phrase}")
         if page.locator(".source-card").count() != 4:
             raise AssertionError("The overview must show four concrete source directions")
+        method_demo = page.get_by_role(
+            "link", name="打开算法对照演示：来源选择怎样改变路线判断"
+        )
+        method_demo_path = (HERE / "../decision_relevant_source_scheduler_v1/index.html").resolve()
+        if not method_demo_path.is_file():
+            raise AssertionError("The route-decision source scheduling demo is missing")
+        method_demo.click()
+        if "路线决策选择查证来源" not in page.title():
+            raise AssertionError("The route-decision source scheduling demo did not open")
+        page.go_back(wait_until="load")
         if page.locator(".source-grid").evaluate(
                 "element => getComputedStyle(element).gridTemplateColumns.split(' ').length") != 4:
             raise AssertionError("The four source directions did not render as four desktop columns")

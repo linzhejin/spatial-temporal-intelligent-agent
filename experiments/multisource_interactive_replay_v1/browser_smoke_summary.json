@@ -1,7 +1,7 @@
 {
   "status": "passed",
-  "verified_at_utc": "2026-12-25T12:30:29+00:00",
-  "html_sha256": "334119fc14bff98248202a323dfcbac7723f12f6e6844286275382626b3cd56a",
+  "verified_at_utc": "2026-12-25T12:54:35+00:00",
+  "html_sha256": "67ffec132dffaf673d4bc2391371de4a7c61b59d4ec5104d0e804031bcaac993",
   "opened_from_file_url": true,
   "checks": [
     "embedded graph and computed detour rendered",
