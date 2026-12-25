@@ -1251,6 +1251,7 @@ def _query_scene_evidence(args: dict, ctx: dict | None):
     pending = [clue for clue in clues if clue.get("status") in {"pending", "reviewing"}]
     evidence = {
         "keyword": keyword,
+        "travel_mode": args.get("mode") or "walk",
         "status": ("adopted_evidence_found" if adopted else
                    "unverified_clues_found" if pending else "no_matching_clues"),
         "clues": clues,
@@ -1282,22 +1283,53 @@ def _scene_evidence_clarification(evidence: dict):
             options = ["先按已核实路况规划", "等补充可靠信息后再规划"]
             basis = "public_scene_evidence_unavailable"
         else:
-            return ({
-                "decision_status": "evidence_query_needed",
-                "message": (
-                    f"本地线索库没有找到“{keyword}”的记录。"
-                    "如果这是近期道路变化，可先查一次公开来源；仍无可靠结果再向用户澄清。"
-                ),
-                "scene_evidence_query": evidence,
-                "next_action": {
-                    "tool": "collect_road_clues",
-                    "arguments": {"source": "web", "query": keyword, "place": keyword},
+            from agents.scene_source_scheduler import choose_next_source
+
+            schedule = choose_next_source(
+                required_facts={
+                    "road_binding", "event_state", "validity", "direction",
+                    "affected_mode",
                 },
-                "decision_policy": {
-                    "method": "query_before_clarification",
-                    "decision_basis": "no_local_scene_evidence",
-                },
-            }, None)
+                known_facts=set(),
+                candidates=[{
+                    "source_id": "public_web_search",
+                    "capabilities": ["road_binding", "event_state", "validity"],
+                    "max_latency_s": 8.0,
+                    "lineage_id": None,
+                    "independence_status": "unknown",
+                }],
+                mode=evidence.get("travel_mode") or "walk",
+                remaining_time_s=8.0,
+                remaining_queries=1,
+            )
+            evidence["source_query_schedule"] = schedule
+            if schedule["status"] == "scheduled":
+                return ({
+                    "decision_status": "evidence_query_needed",
+                    "message": (
+                        f"本地线索库没有找到“{keyword}”的记录。"
+                        "先查公开来源补充道路、事件和时段线索；方向与出行方式仍需核对，"
+                        "搜索结果不会直接改变路线。"
+                    ),
+                    "scene_evidence_query": evidence,
+                    "next_action": {
+                        "tool": "collect_road_clues",
+                        "arguments": {"source": "web", "query": keyword, "place": keyword},
+                        "schedule": schedule,
+                    },
+                    "decision_policy": {
+                        "method": "route_fact_gap_source_scheduling_v1",
+                        "decision_basis": "no_local_scene_evidence",
+                        "ranking_rule": schedule["ranking_rule"],
+                        "probability_model_used": False,
+                    },
+                }, None)
+            question = (
+                f"本地线索和当前可用来源都没有补齐“{keyword}”的路线信息。"
+                "要先按当前已核实路况规划，还是等补充可靠信息后再规划？"
+            )
+            options = ["先按已核实路况规划", "等补充可靠信息后再规划"]
+            basis = "no_eligible_source_for_missing_route_facts"
     else:
         question = (
             f"目前没有查到“{evidence['keyword']}”的已采纳或待核实线索。"

@@ -314,7 +314,20 @@ def test_no_matching_scene_evidence_queries_public_source_before_asking(monkeypa
     assert result["next_action"] == {
         "tool": "collect_road_clues",
         "arguments": {"source": "web", "query": "East Road", "place": "East Road"},
+        "schedule": {
+            "status": "scheduled",
+            "source_id": "public_web_search",
+            "covers": ["event_state", "road_binding", "validity"],
+            "remaining_facts": ["affected_mode", "direction"],
+            "max_latency_s": 8.0,
+            "lineage_id": None,
+            "independence_status": "unknown",
+            "ranking_rule": "new_facts_desc_then_latency_asc_then_source_id",
+            "probability_model_used": False,
+        },
     }
+    assert result["decision_policy"]["method"] == "route_fact_gap_source_scheduling_v1"
+    assert result["decision_policy"]["probability_model_used"] is False
     assert artifact is None
 
 
