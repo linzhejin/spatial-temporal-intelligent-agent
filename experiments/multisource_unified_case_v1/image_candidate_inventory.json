@@ -1,0 +1,83 @@
+{
+  "schema_version": "local-photo-candidate-inventory-v1",
+  "generated_at_utc": "2026-12-25T11:22:45+00:00",
+  "source": "four historical campus survey photos; local model inference",
+  "model_revision": "google/owlvit-base-patch32@cbc355fb364588351c5d51c7f74465e8e7ec6f72+onnx-dynamic-int8-ort1.23.2-opset18-transformers4.57.6-tokenizers0.22.2",
+  "model_sha256": "2daaacc4d08dde09c55d71944929c68859a9e52076156252fe68d720080924cb",
+  "runtime_backend": "onnxruntime-cpu-dynamic-int8",
+  "score_semantics": "uncalibrated_detection_score",
+  "images": [
+    {
+      "image": "image1.jpeg",
+      "image_sha256": "eed24a82a5e0a3ea750eedc5c06d32b3a2aca22d7a0087e58854a5f661cc75f6",
+      "status": "completed",
+      "candidate_count": 1,
+      "candidates": [
+        {
+          "kind": "possible_construction",
+          "uncalibrated_score": 0.1007,
+          "model_label": "a photo of construction materials",
+          "review_required": true,
+          "auto_publish": false,
+          "impact_on_road": "unknown"
+        }
+      ],
+      "model_revision": "google/owlvit-base-patch32@cbc355fb364588351c5d51c7f74465e8e7ec6f72+onnx-dynamic-int8-ort1.23.2-opset18-transformers4.57.6-tokenizers0.22.2",
+      "model_sha256": "2daaacc4d08dde09c55d71944929c68859a9e52076156252fe68d720080924cb",
+      "runtime_backend": "onnxruntime-cpu-dynamic-int8"
+    },
+    {
+      "image": "image2.jpeg",
+      "image_sha256": "272d3080778261d9b099f3607c7ba9aa2cb7c4aa24c83f287249494f97331b72",
+      "status": "completed",
+      "candidate_count": 2,
+      "candidates": [
+        {
+          "kind": "possible_construction",
+          "uncalibrated_score": 0.1344,
+          "model_label": "a photo of a traffic cone",
+          "review_required": true,
+          "auto_publish": false,
+          "impact_on_road": "unknown"
+        },
+        {
+          "kind": "possible_construction",
+          "uncalibrated_score": 0.1144,
+          "model_label": "a photo of road construction",
+          "review_required": true,
+          "auto_publish": false,
+          "impact_on_road": "unknown"
+        }
+      ],
+      "model_revision": "google/owlvit-base-patch32@cbc355fb364588351c5d51c7f74465e8e7ec6f72+onnx-dynamic-int8-ort1.23.2-opset18-transformers4.57.6-tokenizers0.22.2",
+      "model_sha256": "2daaacc4d08dde09c55d71944929c68859a9e52076156252fe68d720080924cb",
+      "runtime_backend": "onnxruntime-cpu-dynamic-int8"
+    },
+    {
+      "image": "image3.jpeg",
+      "image_sha256": "301be97f315a2d7986afb1abe1699bab63145dc163be9084737ed7ee080e1f02",
+      "status": "completed",
+      "candidate_count": 0,
+      "candidates": [],
+      "model_revision": "google/owlvit-base-patch32@cbc355fb364588351c5d51c7f74465e8e7ec6f72+onnx-dynamic-int8-ort1.23.2-opset18-transformers4.57.6-tokenizers0.22.2",
+      "model_sha256": "2daaacc4d08dde09c55d71944929c68859a9e52076156252fe68d720080924cb",
+      "runtime_backend": "onnxruntime-cpu-dynamic-int8"
+    },
+    {
+      "image": "image4.jpeg",
+      "image_sha256": "56bb3727cc8e1544a06c35e5843e6e641e95d89dc9e1cfa7fb3996ea65d2c6b6",
+      "status": "completed",
+      "candidate_count": 0,
+      "candidates": [],
+      "model_revision": "google/owlvit-base-patch32@cbc355fb364588351c5d51c7f74465e8e7ec6f72+onnx-dynamic-int8-ort1.23.2-opset18-transformers4.57.6-tokenizers0.22.2",
+      "model_sha256": "2daaacc4d08dde09c55d71944929c68859a9e52076156252fe68d720080924cb",
+      "runtime_backend": "onnxruntime-cpu-dynamic-int8"
+    }
+  ],
+  "limitations": [
+    "candidate count is not detection accuracy; no independent image labels were supplied",
+    "a visual candidate does not establish road binding, closure, direction, travel mode, or valid time",
+    "all proposals remain subject to human review and are not published as road events",
+    "inference is local and does not write to product databases or persistent event stores"
+  ]
+}

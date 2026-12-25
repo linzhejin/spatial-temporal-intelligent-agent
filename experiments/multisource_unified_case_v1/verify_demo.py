@@ -12,6 +12,7 @@ DATA_PATH = ROOT / "case_result.json"
 HTML_PATH = ROOT / "校园多源约束演示.html"
 PHOTO_PATH = PROJECT_ROOT / "output" / "experiments" / "scene_sources_audit" / "field_day4_images" / "image1.jpeg"
 GRAPH_PATH = PROJECT_ROOT / "data" / "whu_road_network.graphml"
+PHOTO_INVENTORY_PATH = ROOT / "image_candidate_inventory.json"
 
 
 def main() -> None:
@@ -35,6 +36,19 @@ def main() -> None:
     assert data["real_provider_probe"]["fetched_at"] != data["scenario_time_local"]
     assert "__CASE_DATA__" not in html and "__PHOTO_BASE64__" not in html
     assert "data:image/jpeg;base64," in html
+    if PHOTO_INVENTORY_PATH.is_file():
+        inventory = json.loads(PHOTO_INVENTORY_PATH.read_text(encoding="utf-8"))
+        assert inventory["schema_version"] == "local-photo-candidate-inventory-v1"
+        assert inventory["model_sha256"] == data["photo"]["model_sha256"]
+        assert inventory["score_semantics"] == "uncalibrated_detection_score"
+        assert len(inventory["images"]) == 4
+        for row in inventory["images"]:
+            image_path = (PROJECT_ROOT / "output" / "experiments" / "scene_sources_audit"
+                          / "field_day4_images" / row["image"])
+            assert hashlib.sha256(image_path.read_bytes()).hexdigest() == row["image_sha256"]
+            assert row["candidate_count"] == len(row["candidates"])
+            assert all(item["review_required"] is True and item["auto_publish"] is False
+                       for item in row["candidates"])
     for name in ("baseline", "construction", "traffic", "combined"):
         case = data["cases"][name]
         assert case["path"].startswith("M ")
