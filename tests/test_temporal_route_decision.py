@@ -278,7 +278,7 @@ def test_different_candidate_departure_times_request_clarification(monkeypatch):
     assert artifact["clarify"]["decision_basis"] == "counterfactual_route_divergence"
 
 
-def test_unverified_scene_query_clarifies_before_planning(monkeypatch):
+def test_unverified_scene_query_schedules_public_source_before_clarifying(monkeypatch):
     monkeypatch.setattr(tools, "_tool_query_road_clues", lambda *_args, **_kwargs: ({
         "clues": [{"clue_id": "clue-1", "status": "pending", "verified": False}],
         "count": 1,
@@ -294,9 +294,10 @@ def test_unverified_scene_query_clarifies_before_planning(monkeypatch):
         "scene_query_keyword": "East Road",
     }, {})
 
-    assert result["decision_status"] == "clarification_needed"
+    assert result["decision_status"] == "evidence_query_needed"
     assert result["scene_evidence_query"]["status"] == "unverified_clues_found"
-    assert artifact["clarify"]["slot"] == "road_scene_evidence"
+    assert result["next_action"]["arguments"]["source"] == "whu_public_notice"
+    assert artifact is None
 
 
 def test_no_matching_scene_evidence_queries_public_source_before_asking(monkeypatch):
@@ -353,6 +354,27 @@ def test_route_source_scheduler_uses_observed_fields_to_choose_remaining_source(
     assert schedule["covers"] == ["additional_source_material", "validity"]
     assert "source_material" not in schedule["remaining_facts"]
     assert evidence["fact_presence_note"].startswith("字段存在只表示")
+    assert artifact is None
+
+
+def test_pending_scene_clue_schedules_first_untried_public_source(monkeypatch):
+    monkeypatch.setattr(tools, "_tool_query_road_clues", lambda *_args, **_kwargs: ({
+        "clues": [{
+            "clue_id": "field-clue", "status": "pending", "verified": False,
+            "summary": "现场情况待核", "source_lineage_id": "lineage-field-1",
+            "route_fact_presence": ["source_material", "road_binding"],
+        }],
+        "count": 1, "message": "one pending field clue",
+    }, None))
+
+    result, artifact = tools._tool_plan_route({
+        "start": {"name": "A"}, "end": {"name": "B"},
+        "scene_query_keyword": "East Road",
+    }, {})
+
+    assert result["decision_status"] == "evidence_query_needed"
+    assert result["next_action"]["arguments"]["source"] == "whu_public_notice"
+    assert result["scene_evidence_query"]["attempted_sources"] == []
     assert artifact is None
 
 
@@ -558,6 +580,14 @@ def test_route_clarifies_after_both_automatic_sources_are_exhausted(monkeypatch)
     assert result["scene_evidence_query"]["attempted_sources"] == [
         "public_web_search", "whu_public_notice_search",
     ]
+    manual_request = result["manual_evidence_request"]
+    assert manual_request["review_required"] is True
+    assert "不会因为提交材料就自动改路线" in manual_request["message"]
+    assert {item["tool"] for item in manual_request["options"]} == {
+        "collect_road_clues", "report_field_clue",
+    }
+    assert any("通知原文" in item["prompt"] for item in manual_request["options"])
+    assert any("观察时间" in item["prompt"] for item in manual_request["options"])
     assert "next_action" not in result
     assert artifact["clarify"]["decision_basis"] == "public_scene_evidence_unavailable"
 

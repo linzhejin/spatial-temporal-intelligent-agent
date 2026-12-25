@@ -526,6 +526,10 @@ def test_prompts_and_dialogue_schema_expose_clue_rules():
         assert name in agent_prompt
         assert name in {item["function"]["name"] for item in __import__(
             "agents.dialogue", fromlist=["tool_schemas"]).tool_schemas()}
+    assert "manual_evidence_request" in agent_prompt
+    assert "manual_evidence_request" in dialogue_prompt
+    assert "先保持待核" in dialogue_prompt
+    assert "只提供公开链接时可用 web 来源" in dialogue_prompt
 
 
 def _reply(text="", **calls):

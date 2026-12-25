@@ -1338,6 +1338,13 @@ def _route_scene_source_candidates():
                              "direction", "affected_mode"],
             "available": False,
             "unavailable_reason": "requires_user_supplied_notice_text_or_media",
+            "manual_input": {
+                "audience": "user",
+                "tool": "collect_road_clues",
+                "source": "official_notice",
+                "prompt": "可提供至少十个字的校方通知原文，并指出涉及的道路；如有公开链接也请一并提供。登记后仍需人工核对。",
+                "route_effect": "pending_until_human_review",
+            },
         },
         {
             "source_id": "management_registry",
@@ -1345,6 +1352,12 @@ def _route_scene_source_candidates():
                              "direction", "affected_mode"],
             "available": False,
             "unavailable_reason": "requires_admin_submitted_record",
+            "manual_input": {
+                "audience": "administrator",
+                "tool": "management_registry",
+                "prompt": "管理员可登记校内管理记录并提交原始材料。",
+                "route_effect": "registered_for_review",
+            },
         },
         {
             "source_id": "vision_submission",
@@ -1358,6 +1371,15 @@ def _route_scene_source_candidates():
                              "affected_mode"],
             "available": False,
             "unavailable_reason": "requires_user_supplied_location_and_description",
+            "manual_input": {
+                "audience": "user",
+                "tool": "report_field_clue",
+                "prompt": (
+                    "可补充道路或附近位置、现场看到的情况；知道的话再写观察时间、影响方向和出行方式，"
+                    "也可附照片。"
+                ),
+                "route_effect": "registered_pending_no_route_change",
+            },
         },
     ]
 
@@ -1427,11 +1449,11 @@ def _route_scene_source_query_response(evidence: dict, schedule: dict):
 
 
 def _scene_evidence_clarification(evidence: dict):
+    schedule = None
     if evidence.get("unverified_clue_count"):
-        if evidence.get("attempted_sources"):
-            schedule = _schedule_route_scene_source(evidence)
-            if schedule["status"] == "scheduled":
-                return _route_scene_source_query_response(evidence, schedule), None
+        schedule = _schedule_route_scene_source(evidence)
+        if schedule["status"] == "scheduled":
+            return _route_scene_source_query_response(evidence, schedule), None
         question = (
             f"“{evidence['keyword']}”目前只有待核实线索，不能按已封路处理。"
             "要先按已核实路况规划，还是等道路情况核实后再规划？"
@@ -1458,12 +1480,32 @@ def _scene_evidence_clarification(evidence: dict):
         )
         options = ["按当前已核实路况规划", "补充道路信息后再规划"]
         basis = "scene_evidence_unavailable"
-    return ({
+    manual_options = (schedule or {}).get("manual_input_options") or []
+    manual_request = None
+    if manual_options:
+        manual_message = (
+            "当前没有可继续的自动公开来源。你也可以补充通知原文或现场材料；现场描述请尽量说明道路或附近位置、"
+            "观察到的情况、时间、方向和受影响的出行方式。材料会先登记为待核线索，"
+            "需人工核对后才能成为路线约束，不会因为提交材料就自动改路线。"
+        )
+        question += " " + manual_message
+        manual_request = {
+            "status": "waiting_for_user_material",
+            "review_required": True,
+            "route_impact_before_review": False,
+            "message": manual_message,
+            "options": manual_options,
+        }
+    response = {
         "decision_status": "clarification_needed",
         "message": question,
         "scene_evidence_query": evidence,
         "decision_policy": {"method": "query_before_clarification", "decision_basis": basis},
-    }, {"clarify": {
+    }
+    if manual_request is not None:
+        response["manual_evidence_request"] = manual_request
+        response["decision_policy"]["manual_review_required"] = True
+    return (response, {"clarify": {
         "question": question, "options": options,
         "slot": "road_scene_evidence", "decision_basis": basis,
     }})

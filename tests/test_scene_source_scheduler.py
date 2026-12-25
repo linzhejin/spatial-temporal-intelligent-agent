@@ -81,6 +81,57 @@ def test_scheduler_reports_adapter_specific_unavailable_reason():
     }]
 
 
+def test_scheduler_returns_actionable_manual_handoffs_after_automatic_sources_are_exhausted():
+    result = choose_next_source(
+        required_facts={"source_material", "road_binding", "validity"},
+        known_facts=set(),
+        candidates=[
+            {
+                "source_id": "public_web_search",
+                "capabilities": ["source_material"],
+                "max_latency_s": 8,
+                "available": False,
+                "unavailable_reason": "already_attempted",
+            },
+            {
+                "source_id": "user_field_report",
+                "capabilities": ["source_material", "road_binding"],
+                "available": False,
+                "unavailable_reason": "requires_user_input",
+                "manual_input": {
+                    "audience": "user",
+                    "tool": "report_field_clue",
+                    "prompt": "提供路段位置和现场观察情况。",
+                    "route_effect": "pending_until_reviewed",
+                },
+            },
+            {
+                "source_id": "management_registry",
+                "capabilities": ["source_material", "validity"],
+                "available": False,
+                "unavailable_reason": "requires_admin_input",
+                "manual_input": {
+                    "audience": "administrator",
+                    "tool": "management_registry",
+                    "prompt": "由管理员补充登记。",
+                    "route_effect": "pending_until_reviewed",
+                },
+            },
+        ],
+        mode="walk", remaining_time_s=8, remaining_queries=1,
+    )
+
+    assert result["status"] == "no_eligible_source"
+    assert result["manual_input_options"] == [{
+        "source_id": "user_field_report",
+        "requested_facts": ["road_binding", "source_material"],
+        "requested_information": ["道路名、路口或准确位置", "通知原文、公开链接或现场描述"],
+        "tool": "report_field_clue",
+        "prompt": "提供路段位置和现场观察情况。",
+        "route_effect": "pending_until_reviewed",
+    }]
+
+
 def test_scheduler_stops_when_facts_are_resolved_or_budget_is_empty():
     resolved = choose_next_source(
         required_facts={"road", "state"}, known_facts={"road", "state"},
@@ -88,9 +139,19 @@ def test_scheduler_stops_when_facts_are_resolved_or_budget_is_empty():
     )
     exhausted = choose_next_source(
         required_facts={"road", "state"}, known_facts={"road"},
-        candidates=[{"source_id": "web", "capabilities": ["state"], "max_latency_s": 1}],
+        candidates=[{
+            "source_id": "web", "capabilities": ["state"], "max_latency_s": 1,
+        }, {
+            "source_id": "field_report", "capabilities": ["state"],
+            "available": False,
+            "manual_input": {
+                "audience": "user", "tool": "report_field_clue",
+                "prompt": "补充现场状态。", "route_effect": "pending",
+            },
+        }],
         mode="walk", remaining_time_s=10, remaining_queries=0,
     )
 
     assert resolved["status"] == "not_needed"
     assert exhausted["status"] == "budget_exhausted"
+    assert exhausted["manual_input_options"][0]["tool"] == "report_field_clue"

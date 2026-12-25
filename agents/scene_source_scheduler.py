@@ -11,6 +11,15 @@ import math
 
 
 _RANKING_RULE = "new_facts_desc_then_latency_asc_then_source_id"
+_FACT_REQUESTS = {
+    "source_material": "通知原文、公开链接或现场描述",
+    "road_binding": "道路名、路口或准确位置",
+    "event_state": "现场或通知明确写出的道路状态",
+    "validity": "观察时间或通知有效时段",
+    "direction": "受影响方向",
+    "affected_mode": "受影响的步行、骑行或驾车方式",
+    "additional_source_material": "另一份来源材料（如有）",
+}
 
 
 def _string_set(value, field: str) -> set[str]:
@@ -19,6 +28,48 @@ def _string_set(value, field: str) -> set[str]:
     if any(not isinstance(item, str) or not item.strip() for item in value):
         raise ValueError(f"{field} must contain non-empty strings")
     return {item.strip() for item in value}
+
+
+def _manual_input_options(candidates, missing: set[str]) -> list[dict]:
+    """Expose user-actionable evidence intake without treating it as verified."""
+    if not isinstance(candidates, (list, tuple)):
+        return []
+    options = []
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            continue
+        manual = candidate.get("manual_input")
+        if not isinstance(manual, dict) or manual.get("audience") != "user":
+            continue
+        source_id = candidate.get("source_id")
+        tool = manual.get("tool")
+        prompt = manual.get("prompt")
+        route_effect = manual.get("route_effect")
+        if not all(isinstance(value, str) and value.strip()
+                   for value in (source_id, tool, prompt, route_effect)):
+            continue
+        try:
+            covers = _string_set(candidate.get("capabilities", []), "capabilities") & missing
+        except ValueError:
+            continue
+        if not covers:
+            continue
+        option = {
+            "source_id": source_id.strip(),
+            "requested_facts": sorted(covers),
+            "requested_information": [
+                _FACT_REQUESTS[fact] for fact in sorted(covers)
+                if fact in _FACT_REQUESTS
+            ],
+            "tool": tool.strip(),
+            "prompt": prompt.strip(),
+            "route_effect": route_effect.strip(),
+        }
+        submitted_source = manual.get("source")
+        if isinstance(submitted_source, str) and submitted_source.strip():
+            option["source"] = submitted_source.strip()
+        options.append(option)
+    return sorted(options, key=lambda item: item["source_id"])
 
 
 def choose_next_source(
@@ -60,8 +111,11 @@ def choose_next_source(
     if not missing:
         return {"status": "not_needed", "reason": "required_facts_already_known"}
     if remaining_queries == 0:
-        return {"status": "budget_exhausted", "reason": "query_budget_exhausted",
-                "missing_facts": sorted(missing)}
+        return {
+            "status": "budget_exhausted", "reason": "query_budget_exhausted",
+            "missing_facts": sorted(missing),
+            "manual_input_options": _manual_input_options(candidates, missing),
+        }
     if not isinstance(candidates, (list, tuple)):
         raise ValueError("candidates must be a list or tuple")
 
@@ -123,6 +177,7 @@ def choose_next_source(
             "status": "no_eligible_source",
             "reason": "no_available_source_covers_missing_facts_before_deadline",
             "missing_facts": sorted(missing),
+            "manual_input_options": _manual_input_options(candidates, missing),
             "excluded_candidates": sorted(excluded, key=lambda item: item["source_id"]),
         }
     chosen = min(eligible)
