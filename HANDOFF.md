@@ -195,7 +195,7 @@ OGE 比赛是独立工作区和交付边界。其 2026-11-05 记录描述了腾�
 
 <!-- FACTS:BEGIN -->
 （以下为自动生成区，勿手改；更新：python scripts/docs/gen_facts.py）
-- 版本：main @ d0c2473 ｜ origin/main 同步 ｜ gitee/main 同步 ｜ 生成于 2026-12-25 11:09
+- 版本：main @ 28cce95 ｜ origin/main 本地领先 1 ｜ gitee/main 本地领先 1 ｜ 生成于 2026-12-25 11:14
 - Agent 工具 18 ｜ POI 443（含校门 17） ｜ 路网 5,087 节点 / 14,622 有向边 ｜ 人工边覆盖 208
 - 前端 SW whu-walker-v168 ｜ Android 1.5.0 (versionCode 9) ｜ 数据库迁移 20（最新 020）
 <!-- FACTS:END -->
