@@ -95,6 +95,12 @@ def main() -> None:
         if page.locator("#independent-count").inner_text() != "0":
             raise AssertionError("A forwarded message was counted as independent evidence")
 
+        page.locator('[data-scenario="conflict"]').click()
+        if page.locator("#status-chip").inner_text() != "转人工复核":
+            raise AssertionError("Conflicting source facts did not stop for manual review")
+        if page.locator("#route-distance").inner_text() != "1,999.3":
+            raise AssertionError("Conflicting source facts changed the verified baseline route")
+
         page.locator('[data-scenario="expired"]').click()
         if page.locator("#route-distance").inner_text() != "1,999.3":
             raise AssertionError("An expired event changed the baseline route")
@@ -123,6 +129,7 @@ def main() -> None:
             "embedded graph and computed detour rendered",
             "source review did not independently close a road",
             "forwarded message stayed one lineage",
+            "conflicting source directions stopped before changing the route",
             "expired event returned to the baseline route",
             "reset and playback controls advanced",
             "source overview distinguishes autonomous, submitted and traffic inputs",

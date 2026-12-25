@@ -430,6 +430,26 @@ def _make_replay() -> tuple[dict, dict]:
                 valid_to=valid_to,
                 summary="模拟现场上报：东湖南路施工封闭。",
             ))
+            conflicting_report = dict(field_report)
+            conflicting_report["clue_id"] = "synthetic-conflicting-direction"
+            conflicting_report["source_label"] = "模拟方向不一致上报（构造）"
+            conflicting_report["source_url"] = (
+                "https://field-report.example/reports/road-work-direction"
+            )
+            conflicting_report["source_lineage_id"] = "synthetic-conflicting-source"
+            conflicting_report["draft"] = {**field_report["draft"], "direction": "forward"}
+            try:
+                scene_execution.build_pending_clue_scenarios(
+                    {"start_node": start, "end_node": end},
+                    [official, conflicting_report],
+                    route_graph=graph, mode=WALK_MODE, now_epoch=now_epoch,
+                )
+            except scene_execution.SceneExecutionInputError as error:
+                conflict_message = str(error)
+            else:
+                raise AssertionError("Conflicting source directions unexpectedly compiled")
+            if "冲突" not in conflict_message:
+                raise AssertionError("The conflict case did not identify a review requirement")
             _, _, independent_fallback_before = _build_branches(
                 graph, [official, field_report], start=start, end=end,
                 now_epoch=now_epoch,
@@ -752,6 +772,42 @@ def _make_replay() -> tuple[dict, dict]:
                             ),
                         ],
                     },
+                    "conflict": {
+                        "label": "来源信息互相矛盾",
+                        "steps": [
+                            _scenario_step(
+                                "出发前基线", "没有已核实的封闭事件，路线按当前已确认路况计算。",
+                                route_keys=["baseline"], active_route="baseline",
+                                target_state="none", evidence=[], source_count=0,
+                                lineage_count=0, independent_count=0,
+                                status="基线路线",
+                            ),
+                            _scenario_step(
+                                "两条模拟记录到达", "通知和现场上报指向同一候选道路，但记录的行驶方向不同。",
+                                route_keys=["baseline"], active_route="baseline",
+                                target_state="none", evidence=[{
+                                    "label": "模拟校方通知（构造）",
+                                    "detail": "记录道路双向受影响",
+                                    "relation": "来源关系未知",
+                                }, {
+                                    "label": "模拟现场上报（构造）",
+                                    "detail": "记录道路单向受影响",
+                                    "relation": "方向信息冲突",
+                                }], source_count=2, lineage_count=2,
+                                independent_count=0, status="方向不一致 · 暂不采纳",
+                            ),
+                            _scenario_step(
+                                "停止自动生成封闭路线", conflict_message,
+                                route_keys=["baseline"], active_route="baseline",
+                                target_state="none", evidence=[{
+                                    "label": "条件路线检查",
+                                    "detail": "生产条件路线编译器拒绝冲突输入",
+                                    "relation": "需人工核对道路方向",
+                                }], source_count=2, lineage_count=2,
+                                independent_count=0, status="转人工复核",
+                            ),
+                        ],
+                    },
                     "expired": {
                         "label": "事件已过期",
                         "steps": [
@@ -800,6 +856,8 @@ def _make_replay() -> tuple[dict, dict]:
                      "detail": f"时间窗求解收敛={bool(expiry_solver['converged'])}，有效事件数={len(expired_effective)}"},
                     {"name": "独立来源仍需道路状态复核", "passed": True,
                      "detail": "来源复核前后保底路线相同；仅采纳模拟封闭事件后走闭合情景"},
+                    {"name": "冲突来源不生成自动封闭路线", "passed": True,
+                     "detail": "方向不一致时生产条件路线编译器停止并要求人工核对"},
                 ],
             }
             summary = {

@@ -1,12 +1,13 @@
 {
   "status": "passed",
-  "verified_at_utc": "2026-12-25T10:06:53+00:00",
-  "html_sha256": "62f145c838e583047484330e103bf3d6a4efad5f228967ec29ae4db61d650d65",
+  "verified_at_utc": "2026-12-25T10:30:06+00:00",
+  "html_sha256": "f21d3d7a00496b4bd625e912663f999cb17b942b94d33326c4fcb6b8710bfd2d",
   "opened_from_file_url": true,
   "checks": [
     "embedded graph and computed detour rendered",
     "source review did not independently close a road",
     "forwarded message stayed one lineage",
+    "conflicting source directions stopped before changing the route",
     "expired event returned to the baseline route",
     "reset and playback controls advanced",
     "source overview distinguishes autonomous, submitted and traffic inputs",
