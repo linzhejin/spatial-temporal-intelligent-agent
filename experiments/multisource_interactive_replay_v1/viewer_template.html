@@ -82,6 +82,11 @@
     .scheduler-stage h3 { margin: 0 0 6px; color: #dce7ee; font-size: 12px; line-height: 1.45; }
     .scheduler-stage p { margin: 3px 0; color: #a9bbc7; font-size: 11px; line-height: 1.5; }
     .scheduler-stage b { color: #f1c47a; font-weight: 600; }
+    .scheduler-manual { margin-top: 8px; padding: 8px; border: 1px solid #385064; background: #0d1c29; }
+    .scheduler-manual h4 { margin: 0 0 5px; color: #dce7ee; font-size: 11px; }
+    .scheduler-manual-option { margin-top: 6px; padding-top: 6px; border-top: 1px solid #263b4c; }
+    .scheduler-manual-option strong { color: #f1c47a; font-size: 11px; }
+    .scheduler-manual-option p { margin: 3px 0 0; color: #a9bbc7; font-size: 11px; line-height: 1.5; }
     .scheduler-note { margin: 8px 1px 0; color: #91a6b5; font-size: 11px; line-height: 1.55; }
     .source-boundary { margin: 8px 2px 0; color: #9aafbe; font-size: 11px; line-height: 1.55; }
     .workspace { display: grid; grid-template-columns: minmax(0, 1fr) 390px; gap: 16px; margin-top: 18px; }
@@ -373,6 +378,10 @@
         public_web_search: "公开网页",
         whu_public_notice_search: "武汉大学公开通知",
       };
+      const manualToolLabels = {
+        collect_road_clues: "提交校方通知原文",
+        report_field_clue: "提交现场情况",
+      };
       const container = byId("source-scheduler-stages");
       container.replaceChildren();
       DATA.source_scheduler.stages.forEach((stage) => {
@@ -404,6 +413,30 @@
         const scope = document.createElement("p");
         scope.textContent = stage.input_scope;
         card.append(heading, observed, result, missing, scope);
+        const manualOptions = stage.schedule.manual_input_options || [];
+        if (manualOptions.length) {
+          const manual = document.createElement("section");
+          manual.className = "scheduler-manual";
+          const manualHeading = document.createElement("h4");
+          manualHeading.textContent = "可补充的材料";
+          manual.appendChild(manualHeading);
+          manualOptions.forEach((option) => {
+            const optionCard = document.createElement("div");
+            optionCard.className = "scheduler-manual-option";
+            const optionHeading = document.createElement("strong");
+            optionHeading.textContent = manualToolLabels[option.tool] || "用户补充材料";
+            const requested = document.createElement("p");
+            const requestedFacts = option.requested_information || [];
+            requested.textContent = `需要补充：${requestedFacts.join("、") || "相关道路信息"}`;
+            const prompt = document.createElement("p");
+            prompt.textContent = option.prompt;
+            const effect = document.createElement("p");
+            effect.textContent = "提交后先进入待核材料，人工核对前不会自动改变路线。";
+            optionCard.append(optionHeading, requested, prompt, effect);
+            manual.appendChild(optionCard);
+          });
+          card.appendChild(manual);
+        }
         container.appendChild(card);
       });
       byId("source-scheduler-note").textContent =

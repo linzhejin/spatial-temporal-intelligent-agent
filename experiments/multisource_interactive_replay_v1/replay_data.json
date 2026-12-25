@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-25 18:40:17",
+  "generated_at": "2026-12-25 19:05:49",
   "evidence_label": "模拟输入 · 项目生产算法实算",
   "map": {
     "view_width": 1000,
@@ -26,8 +26,8 @@
     "strategy": "shortest",
     "start_name": "武汉大学枫园食堂",
     "end_name": "武汉大学茶港门",
-    "departure_epoch": 1798195215.145,
-    "departure_label": "18:40"
+    "departure_epoch": 1798196746.212,
+    "departure_label": "19:05"
   },
   "target": {
     "road_name": "东湖南路",
@@ -197,6 +197,43 @@
             "direction",
             "event_state",
             "road_binding"
+          ],
+          "manual_input_options": [
+            {
+              "source_id": "field_report_submission",
+              "requested_facts": [
+                "affected_mode",
+                "direction",
+                "event_state",
+                "road_binding"
+              ],
+              "requested_information": [
+                "受影响的步行、骑行或驾车方式",
+                "受影响方向",
+                "现场或通知明确写出的道路状态",
+                "道路名、路口或准确位置"
+              ],
+              "tool": "report_field_clue",
+              "prompt": "可补充道路或附近位置、现场看到的情况；知道的话再写观察时间、影响方向和出行方式，也可附照片。",
+              "route_effect": "registered_pending_no_route_change"
+            },
+            {
+              "source_id": "official_notice_submission",
+              "requested_facts": [
+                "affected_mode",
+                "direction",
+                "event_state"
+              ],
+              "requested_information": [
+                "受影响的步行、骑行或驾车方式",
+                "受影响方向",
+                "现场或通知明确写出的道路状态"
+              ],
+              "tool": "collect_road_clues",
+              "prompt": "可提供至少十个字的校方通知原文，并指出涉及的道路；如有公开链接也请一并提供。登记后仍需人工核对。",
+              "route_effect": "pending_until_human_review",
+              "source": "official_notice"
+            }
           ],
           "excluded_candidates": [
             {

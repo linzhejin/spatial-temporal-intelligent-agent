@@ -63,6 +63,15 @@ def main() -> None:
             raise AssertionError("The source scheduler exposed an internal fact label")
         if "自动来源没有可补字段" not in scheduler_text:
             raise AssertionError("The source scheduler did not render its manual fallback")
+        for phrase in (
+            "提交校方通知原文", "提交现场情况", "道路名、路口或准确位置",
+            "现场或通知明确写出的道路状态",
+            "待核材料", "不会自动改变路线",
+        ):
+            if phrase not in scheduler_text:
+                raise AssertionError(f"The source scheduler is missing its manual intake detail: {phrase}")
+        if "management_registry" in scheduler_text:
+            raise AssertionError("The source scheduler exposed an administrator-only intake option")
         if args.screenshot:
             args.screenshot.parent.mkdir(parents=True, exist_ok=True)
             page.screenshot(path=str(args.screenshot), full_page=True)
