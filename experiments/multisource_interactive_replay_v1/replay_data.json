@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-25 20:15:25",
+  "generated_at": "2026-12-25 20:30:14",
   "evidence_label": "模拟输入 · 项目生产算法实算",
   "map": {
     "view_width": 1000,
@@ -26,8 +26,8 @@
     "strategy": "shortest",
     "start_name": "武汉大学枫园食堂",
     "end_name": "武汉大学茶港门",
-    "departure_epoch": 1798200918.523,
-    "departure_label": "20:15"
+    "departure_epoch": 1798201807.686,
+    "departure_label": "20:30"
   },
   "target": {
     "road_name": "东湖南路",

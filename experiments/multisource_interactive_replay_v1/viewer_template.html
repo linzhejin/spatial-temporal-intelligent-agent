@@ -73,7 +73,7 @@
     .source-card p { margin: 0; color: #afbfcb; font-size: 13px; line-height: 1.6; }
     .source-card a { color: #f1c47a; text-decoration-color: #806f4f; text-underline-offset: 2px; }
     .source-card a:hover { color: #ffe0a8; }
-    .method-model { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 9px; margin-top: 10px; }
+    .method-model { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; margin-top: 10px; }
     .method-box { min-width: 0; padding: 10px 11px; border: 1px solid #2b4254; background: #0a1723; }
     .method-box h3 { margin: 0 0 6px; color: #dce7ee; font-size: 12px; }
     .method-box p { margin: 0; color: #a9bbc7; font-size: 12px; line-height: 1.6; }
@@ -244,8 +244,12 @@
             <p>字段齐全只说明材料写到了这些内容。相同链接按一份来源处理；方向或时间矛盾时转人工核对。</p>
           </section>
           <section class="method-box">
-            <h3>只让适用且已核的状态进入路线</h3>
+            <h3>判断事件是否适用于这次行程</h3>
             <p><strong>已确认并采纳的封闭</strong>设为禁行；<strong>新鲜且匹配的驾车缓行</strong>增加驾车成本；待核、冲突、过期或未匹配信息不自动封路。</p>
+          </section>
+          <section class="method-box">
+            <h3>预留备选，再边走边核实</h3>
+            <p>出发前准备通行、封闭和未确认三种情景，保留保底路线。行至路线分叉前按核实结果切换，超时继续走保底；途中有新事件时从当前位置复算。</p>
           </section>
         </div>
         <section class="scheduler-panel" aria-label="路线事实缺口调度演示">

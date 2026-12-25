@@ -1,7 +1,7 @@
 {
   "status": "passed",
-  "verified_at_utc": "2026-12-25T12:24:39+00:00",
-  "html_sha256": "327491ad91056cc29c6f9d7baed03c2a5a443006e9685fc92a7ce527cf9950f9",
+  "verified_at_utc": "2026-12-25T12:30:29+00:00",
+  "html_sha256": "334119fc14bff98248202a323dfcbac7723f12f6e6844286275382626b3cd56a",
   "opened_from_file_url": true,
   "checks": [
     "embedded graph and computed detour rendered",
@@ -11,7 +11,7 @@
     "expired event returned to the baseline route",
     "reset and playback controls advanced",
     "four source directions and their real/simulated evidence boundaries are visible",
-    "common event fields and route-effect rules are visible",
+    "common event fields, route gates, and conditional execution are visible",
     "source scheduler displays computed selection and manual fallback",
     "source overview stacks cleanly on mobile"
   ],

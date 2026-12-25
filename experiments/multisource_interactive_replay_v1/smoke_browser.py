@@ -51,7 +51,7 @@ def main() -> None:
             "本页的登记内容为模拟输入", "历史校园照片",
             "有效时间", "相同链接按一份来源处理",
             "已确认并采纳的封闭", "增加驾车成本",
-            "独立路线影响尚未隔离",
+            "独立路线影响尚未隔离", "路线分叉前按核实结果切换",
         ):
             if phrase not in overview.inner_text():
                 raise AssertionError(f"Source overview is missing: {phrase}")
@@ -75,8 +75,8 @@ def main() -> None:
         if page.locator("body").inner_text().find("roads_count") < 0:
             raise AssertionError("The traffic-source link did not open its sanitized probe summary")
         page.go_back(wait_until="load")
-        if page.locator(".method-box").count() != 2:
-            raise AssertionError("The common event model and route rules are not both visible")
+        if page.locator(".method-box").count() != 3:
+            raise AssertionError("The event model, route gate, and execution method are not all visible")
         scheduler_text = page.locator("#source-scheduler-stages").inner_text()
         if "下一步查询：武汉大学公开通知" not in scheduler_text:
             raise AssertionError("The source scheduler did not render its computed first choice")
@@ -167,7 +167,7 @@ def main() -> None:
             "expired event returned to the baseline route",
             "reset and playback controls advanced",
             "four source directions and their real/simulated evidence boundaries are visible",
-            "common event fields and route-effect rules are visible",
+            "common event fields, route gates, and conditional execution are visible",
             "source scheduler displays computed selection and manual fallback",
             "source overview stacks cleanly on mobile",
         ],
