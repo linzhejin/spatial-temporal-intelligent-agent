@@ -179,6 +179,7 @@ def main() -> None:
             "four source directions and their real/simulated evidence boundaries are visible",
             "common event fields, route gates, and conditional execution are visible",
             "source scheduler displays computed selection and manual fallback",
+            "route-decision source scheduler opens from the main replay page",
             "source overview stacks cleanly on mobile",
         ],
         "page_errors": page_errors,
