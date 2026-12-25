@@ -49,10 +49,20 @@ def main() -> None:
         for phrase in (
             "公开网页与武汉大学通知", "管理登记、现场上报与影像",
             "高德机动车交通", "识别相同链接并复核转载关系",
-            "高德交通没有参与这条步行路线计算",
+            "高德交通没有参与这条步行路线计算", "路线事实缺口调度",
+            "先比新增字段数，再比时限", "两份材料也不自动视为独立来源",
         ):
             if phrase not in overview.inner_text():
                 raise AssertionError(f"Source overview is missing: {phrase}")
+        scheduler_text = page.locator("#source-scheduler-stages").inner_text()
+        if "下一步查询：武汉大学公开通知" not in scheduler_text:
+            raise AssertionError("The source scheduler did not render its computed first choice")
+        if "下一步查询：公开网页" not in scheduler_text:
+            raise AssertionError("The source scheduler did not render its computed second source")
+        if "第二份来源材料" not in scheduler_text or "additional_source_material" in scheduler_text:
+            raise AssertionError("The source scheduler exposed an internal fact label")
+        if "自动来源没有可补字段" not in scheduler_text:
+            raise AssertionError("The source scheduler did not render its manual fallback")
         if args.screenshot:
             args.screenshot.parent.mkdir(parents=True, exist_ok=True)
             page.screenshot(path=str(args.screenshot), full_page=True)
@@ -64,6 +74,9 @@ def main() -> None:
         if page.locator(".source-grid").evaluate(
                 "element => getComputedStyle(element).gridTemplateColumns.split(' ').length") != 1:
             raise AssertionError("The source overview did not collapse to one column on mobile")
+        if page.locator(".scheduler-stages").evaluate(
+                "element => getComputedStyle(element).gridTemplateColumns.split(' ').length") != 1:
+            raise AssertionError("The source scheduler did not collapse to one column on mobile")
         if page.evaluate("document.documentElement.scrollWidth > window.innerWidth"):
             raise AssertionError("The mobile source overview causes horizontal overflow")
         overview.locator("summary").click()
@@ -113,6 +126,7 @@ def main() -> None:
             "expired event returned to the baseline route",
             "reset and playback controls advanced",
             "source overview distinguishes autonomous, submitted and traffic inputs",
+            "source scheduler displays computed selection and manual fallback",
             "source overview stacks cleanly on mobile",
         ],
         "page_errors": page_errors,

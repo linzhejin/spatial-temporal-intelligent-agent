@@ -1,7 +1,7 @@
 {
   "status": "passed",
-  "verified_at_utc": "2026-12-25T08:16:39+00:00",
-  "html_sha256": "65339314c673ced8df189db37bed270f7c62fbb474fb9240bef25d0617232e74",
+  "verified_at_utc": "2026-12-25T10:06:53+00:00",
+  "html_sha256": "62f145c838e583047484330e103bf3d6a4efad5f228967ec29ae4db61d650d65",
   "opened_from_file_url": true,
   "checks": [
     "embedded graph and computed detour rendered",
@@ -10,6 +10,7 @@
     "expired event returned to the baseline route",
     "reset and playback controls advanced",
     "source overview distinguishes autonomous, submitted and traffic inputs",
+    "source scheduler displays computed selection and manual fallback",
     "source overview stacks cleanly on mobile"
   ],
   "page_errors": []

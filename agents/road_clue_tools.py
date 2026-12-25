@@ -13,6 +13,27 @@ def normalize_clue_place(value) -> str:
     return re.sub(r"[\s，。；：、,.;:!?！？/\\\-_]+", "", str(value or "").strip()).casefold()[:40]
 
 
+def _route_fact_presence(row: dict) -> list[str]:
+    """Describe structured route fields present in a clue, without validating them."""
+    draft = row.get("draft") if isinstance(row.get("draft"), dict) else {}
+    facts = ["source_material"] if any(
+        row.get(field) for field in ("source_url", "raw_text", "media_ref", "summary")
+    ) else []
+    if row.get("edge_candidates"):
+        facts.append("road_binding")
+    if (row.get("status") == "adopted"
+            or draft.get("action") in {"closure", "slowdown", "notice"}):
+        facts.append("event_state")
+    if row.get("valid_from") and row.get("valid_to"):
+        facts.append("validity")
+    if draft.get("direction") in {"forward", "reverse", "both"}:
+        facts.append("direction")
+    modes = draft.get("affected_modes") or draft.get("blocked_modes")
+    if isinstance(modes, list) and modes:
+        facts.append("affected_mode")
+    return facts
+
+
 def query_road_clues(args, ctx):
     from spatial import road_clues
 
@@ -75,8 +96,10 @@ def query_road_clues(args, ctx):
             "valid_from": row.get("valid_from"),
             "valid_to": row.get("valid_to"),
             "road_names": road_names,
+            "route_fact_presence": _route_fact_presence(row),
             "condition_ids": row.get("condition_ids") or [],
             "reported_at": row.get("reported_at"),
+            "source_lineage_id": row.get("source_lineage_id"),
             "verified": adopted,
             "verification_note": (
                 "已采纳，可在路况事件库核对" if adopted

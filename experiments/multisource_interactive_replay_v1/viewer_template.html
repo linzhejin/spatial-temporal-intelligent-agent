@@ -73,6 +73,16 @@
     .source-flow { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; padding: 11px 2px 2px; }
     .source-flow span { color: #d7e2ea; font-size: 12px; line-height: 1.5; }
     .source-flow i { color: #6e8799; font: 11px/1 var(--mono); font-style: normal; }
+    .scheduler-panel { margin-top: 12px; padding: 11px; border: 1px solid #2b4254; background: #0a1723; }
+    .scheduler-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 8px; }
+    .scheduler-heading strong { color: #e5edf3; font-size: 12px; }
+    .scheduler-heading span { color: #8da2b2; font: 10px/1.4 var(--mono); }
+    .scheduler-stages { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .scheduler-stage { min-width: 0; padding: 9px 10px; border-left: 2px solid #52768a; background: #122638; }
+    .scheduler-stage h3 { margin: 0 0 6px; color: #dce7ee; font-size: 12px; line-height: 1.45; }
+    .scheduler-stage p { margin: 3px 0; color: #a9bbc7; font-size: 11px; line-height: 1.5; }
+    .scheduler-stage b { color: #f1c47a; font-weight: 600; }
+    .scheduler-note { margin: 8px 1px 0; color: #91a6b5; font-size: 11px; line-height: 1.55; }
     .source-boundary { margin: 8px 2px 0; color: #9aafbe; font-size: 11px; line-height: 1.55; }
     .workspace { display: grid; grid-template-columns: minmax(0, 1fr) 390px; gap: 16px; margin-top: 18px; }
     .map-card, .control-card { border: 1px solid var(--line); background: var(--panel); }
@@ -162,6 +172,7 @@
       .workspace { grid-template-columns: 1fr; }
       .source-grid { grid-template-columns: 1fr; }
       .source-flow { align-items: flex-start; }
+      .scheduler-stages { grid-template-columns: 1fr; }
       #campus-map { height: min(60vh, 560px); min-height: 340px; }
       .control-card { min-height: 620px; }
       .footnotes { grid-template-columns: 1fr; gap: 8px; }
@@ -189,7 +200,7 @@
           <article class="source-card">
             <h2>公开网页与武汉大学通知</h2>
             <div class="source-kind">路线关键词触发 · 自动查询</div>
-            <p>路线信息不全时，智能体按缺少的道路、事件或时段信息查询公开网页和校内通知。保留链接、发布方和时间，结果先作为待核线索。</p>
+            <p>路线信息不全时，系统先检查线索里已有的结构字段。公开网页提供原文材料，武汉大学通知还可解析原文明示的有效时段；路段、事件影响、方向和方式仍须补充或复核。</p>
           </article>
           <article class="source-card">
             <h2>管理登记、现场上报与影像</h2>
@@ -205,6 +216,14 @@
         <div class="source-flow" aria-label="线索处理顺序">
           <span>识别路线缺口</span><i>→</i><span>调度可用来源</span><i>→</i><span>识别相同链接并复核转载关系</span><i>→</i><span>对齐道路、方向、方式和时段</span><i>→</i><span>复核冲突与道路状态</span><i>→</i><span>重算路线并检查版本</span>
         </div>
+        <section class="scheduler-panel" aria-label="路线事实缺口调度演示">
+          <div class="scheduler-heading">
+            <strong>路线事实缺口调度</strong>
+            <span>先比新增字段数，再比时限，最后按来源编号</span>
+          </div>
+          <div class="scheduler-stages" id="source-scheduler-stages"></div>
+          <p class="scheduler-note" id="source-scheduler-note"></p>
+        </section>
         <p class="source-boundary">本页回放使用模拟通知、现场上报和人工审核，路线由项目校园路网与路线算法实算。高德交通没有参与这条步行路线计算。</p>
       </div>
     </details>
@@ -344,6 +363,53 @@
       });
     }
 
+    function renderSourceScheduler() {
+      const factLabels = {
+        source_material: "来源材料", road_binding: "目标路段", event_state: "事件影响",
+        validity: "有效时段", direction: "影响方向", affected_mode: "出行方式",
+        additional_source_material: "第二份来源材料",
+      };
+      const sourceLabels = {
+        public_web_search: "公开网页",
+        whu_public_notice_search: "武汉大学公开通知",
+      };
+      const container = byId("source-scheduler-stages");
+      container.replaceChildren();
+      DATA.source_scheduler.stages.forEach((stage) => {
+        const card = document.createElement("article");
+        card.className = "scheduler-stage";
+        const heading = document.createElement("h3");
+        heading.textContent = stage.title;
+        const observed = document.createElement("p");
+        const observedNames = stage.observed_facts.map((fact) => factLabels[fact] || fact);
+        observed.textContent = `已出现字段：${observedNames.length ? observedNames.join("、") : "暂无"}`;
+        const result = document.createElement("p");
+        if (stage.schedule.status === "scheduled") {
+          const selected = sourceLabels[stage.schedule.source_id] || stage.schedule.source_id;
+          result.append("下一步查询：");
+          const selectedText = document.createElement("b");
+          selectedText.textContent = selected;
+          result.append(selectedText, `（可补 ${stage.schedule.covers.map((fact) => factLabels[fact] || fact).join("、")}）`);
+        } else {
+          result.append("调度结果：");
+          const stopped = document.createElement("b");
+          stopped.textContent = "自动来源没有可补字段，转人工补充或澄清";
+          result.append(stopped);
+        }
+        const missing = document.createElement("p");
+        const missingFacts = stage.schedule.remaining_facts || stage.schedule.missing_facts || [];
+        missing.textContent = `仍缺：${missingFacts.length
+          ? missingFacts.map((fact) => factLabels[fact] || fact).join("、")
+          : "无"}`;
+        const scope = document.createElement("p");
+        scope.textContent = stage.input_scope;
+        card.append(heading, observed, result, missing, scope);
+        container.appendChild(card);
+      });
+      byId("source-scheduler-note").textContent =
+        "调度只检查记录里有哪些字段，不把字段存在当成事实已核实；两份材料也不自动视为独立来源，未确认的道路状态不会直接进入路线约束。";
+    }
+
     function renderSources(step) {
       const container = byId("source-list");
       container.replaceChildren();
@@ -472,6 +538,7 @@
 
     drawMap();
     buildTabs();
+    renderSourceScheduler();
     byId("map-scope").textContent = `${DATA.graph.node_count.toLocaleString()} 节点 · ${DATA.graph.directed_edge_count.toLocaleString()} 有向边`;
     byId("graph-fingerprint").textContent = `GraphML SHA-256  ${DATA.graph.sha256}`;
     render();

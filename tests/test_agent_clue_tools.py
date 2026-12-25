@@ -117,6 +117,9 @@ def test_query_defaults_to_adopted_and_reviewing_without_raw_text():
     assert adopted_item["verified"] is True
     assert adopted_item["condition_ids"] == [condition["id"]]
     assert adopted_item["road_names"] == ["自强大道"]
+    assert {"source_material", "road_binding", "event_state", "validity"} <= set(
+        adopted_item["route_fact_presence"]
+    )
     conditions, _ = tools.execute_tool("list_road_conditions", {})
     linked_event = next(item for item in conditions["conditions"]
                         if item["id"] == condition["id"])
@@ -125,6 +128,10 @@ def test_query_defaults_to_adopted_and_reviewing_without_raw_text():
     pending_item = next(item for item in result["clues"] if item["status"] == "pending")
     assert pending_item["verified"] is False
     assert "尚未核实" in pending_item["verification_note"]
+    assert {"source_material", "road_binding", "validity"} <= set(
+        pending_item["route_fact_presence"]
+    )
+    assert "event_state" not in pending_item["route_fact_presence"]
     assert pending["clue_id"] in {item["clue_id"] for item in result["clues"]}
 
 
@@ -143,6 +150,23 @@ def test_query_near_requires_explicit_crs_and_excludes_unbound():
     ids = {item["clue_id"] for item in result["clues"]}
     assert bound["clue_id"] in ids
     assert unbound["clue_id"] not in ids
+
+
+def test_query_reports_structured_route_fact_presence_without_changing_review_status():
+    row = road_clues.create_clue(_sample(draft={
+        "event_type": "construction", "action": "closure", "direction": "reverse",
+        "affected_modes": ["walk"],
+    }))
+
+    result, _artifact = tools.execute_tool("query_road_clues", {"keyword": "自强大道"})
+    clue = next(item for item in result["clues"] if item["clue_id"] == row["clue_id"])
+
+    assert clue["route_fact_presence"] == [
+        "source_material", "road_binding", "event_state", "validity", "direction",
+        "affected_mode",
+    ]
+    assert clue["status"] == "pending"
+    assert clue["verified"] is False
 
 
 def _web_candidate(summary="自强大道施工"):
@@ -324,7 +348,7 @@ def test_distinct_public_sources_can_be_queried_for_the_same_place(monkeypatch):
 
     assert web["status"] == "ok"
     assert notice["status"] == "ok"
-    assert [row["kind"] for row in road_clues.list_clues()] == ["web", "official_notice"]
+    assert {row["kind"] for row in road_clues.list_clues()} == {"web", "official_notice"}
 
 
 def test_collect_hard_deadline_holds_when_the_collector_ignores_it(monkeypatch):

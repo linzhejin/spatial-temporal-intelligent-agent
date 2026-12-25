@@ -311,37 +311,123 @@ def test_no_matching_scene_evidence_queries_public_source_before_asking(monkeypa
 
     assert result["decision_status"] == "evidence_query_needed"
     assert result["scene_evidence_query"]["status"] == "no_matching_clues"
-    assert result["next_action"] == {
-        "tool": "collect_road_clues",
-        "arguments": {"source": "web", "query": "East Road", "place": "East Road"},
-        "schedule": {
-            "status": "scheduled",
-            "source_id": "public_web_search",
-            "covers": ["event_state", "road_binding", "validity"],
-            "remaining_facts": ["affected_mode", "direction"],
-            "max_latency_s": 8.0,
-            "lineage_id": "public_web_search",
-            "independence_status": "unknown",
-            "ranking_rule": "new_facts_desc_then_latency_asc_then_source_id",
-            "probability_model_used": False,
-            "excluded_candidates": [
-                {"source_id": "field_report_submission", "reason": "source_unavailable",
-                 "detail": "requires_user_supplied_location_and_description"},
-                {"source_id": "management_registry", "reason": "source_unavailable",
-                 "detail": "requires_admin_submitted_record"},
-                {"source_id": "official_notice_submission", "reason": "source_unavailable",
-                 "detail": "requires_user_supplied_notice_text_or_media"},
-                {"source_id": "vision_submission", "reason": "source_unavailable",
-                 "detail": "requires_submitted_media_and_reviewable_vision_job"},
-                {"source_id": "whu_public_notice_search",
-                 "reason": "ranked_below_selected_source",
-                 "selected_source_id": "public_web_search"},
-            ],
-        },
+    action = result["next_action"]
+    assert action["tool"] == "collect_road_clues"
+    assert action["arguments"] == {
+        "source": "whu_public_notice", "query": "East Road", "place": "East Road",
     }
+    assert action["schedule"]["source_id"] == "whu_public_notice_search"
+    assert action["schedule"]["covers"] == ["source_material", "validity"]
+    assert action["schedule"]["remaining_facts"] == [
+        "affected_mode", "direction", "event_state", "road_binding",
+    ]
+    assert action["schedule"]["probability_model_used"] is False
     assert result["decision_policy"]["method"] == "route_fact_gap_source_scheduling_v1"
     assert result["decision_policy"]["probability_model_used"] is False
     assert artifact is None
+
+
+def test_route_source_scheduler_uses_observed_fields_to_choose_remaining_source(monkeypatch):
+    context = {"_route_scene_collection_source_attempts": {
+        "eastroad": ["public_web_search"],
+    }}
+    monkeypatch.setattr(tools, "_tool_query_road_clues", lambda *_args, **_kwargs: ({
+        "clues": [{
+            "clue_id": "web-clue", "status": "pending", "verified": False,
+            "summary": "网页原文待核", "source_lineage_id": "lineage-web-1",
+            "route_fact_presence": ["source_material"],
+        }],
+        "count": 1, "message": "one pending web clue",
+    }, None))
+
+    result, artifact = tools._tool_plan_route({
+        "start": {"name": "A"}, "end": {"name": "B"},
+        "scene_query_keyword": "East Road",
+    }, context)
+
+    evidence = result["scene_evidence_query"]
+    schedule = evidence["source_query_schedule"]
+    assert result["decision_status"] == "evidence_query_needed"
+    assert result["next_action"]["arguments"]["source"] == "whu_public_notice"
+    assert evidence["observed_route_facts"] == ["source_material"]
+    assert schedule["covers"] == ["additional_source_material", "validity"]
+    assert "source_material" not in schedule["remaining_facts"]
+    assert evidence["fact_presence_note"].startswith("字段存在只表示")
+    assert artifact is None
+
+
+def test_route_source_scheduler_stops_when_clue_already_has_all_required_fields(monkeypatch):
+    context = {"_route_scene_collection_source_attempts": {
+        "eastroad": ["public_web_search"],
+    }}
+    monkeypatch.setattr(tools, "_tool_query_road_clues", lambda *_args, **_kwargs: ({
+        "clues": [
+            {
+                "clue_id": "full-clue-1", "status": "pending", "verified": False,
+                "summary": "登记线索待核", "source_lineage_id": "lineage-1",
+                "route_fact_presence": [
+                    "source_material", "road_binding", "event_state", "validity",
+                    "direction", "affected_mode",
+                ],
+            },
+            {
+                "clue_id": "full-clue-2", "status": "pending", "verified": False,
+                "summary": "另一份材料待核", "source_lineage_id": "lineage-2",
+                "route_fact_presence": ["source_material"],
+            },
+        ],
+        "count": 2, "message": "two pending clues",
+    }, None))
+
+    result, artifact = tools._tool_plan_route({
+        "start": {"name": "A"}, "end": {"name": "B"},
+        "scene_query_keyword": "East Road",
+    }, context)
+
+    assert result["decision_status"] == "clarification_needed"
+    assert result["scene_evidence_query"]["missing_route_facts"] == []
+    assert "additional_source_material" in result["scene_evidence_query"]["observed_route_facts"]
+    assert result["scene_evidence_query"]["route_fact_sources"][
+        "additional_source_material"
+    ][0]["independence_verified"] is False
+    assert result["scene_evidence_query"]["source_query_schedule"]["status"] == "not_needed"
+    assert "next_action" not in result
+    assert artifact["clarify"]["decision_basis"] == "unverified_scene_evidence"
+
+
+def test_route_source_scheduler_does_not_count_reposted_documents_twice(monkeypatch):
+    context = {"_route_scene_collection_source_attempts": {
+        "eastroad": ["public_web_search", "whu_public_notice_search"],
+    }}
+    monkeypatch.setattr(tools, "_tool_query_road_clues", lambda *_args, **_kwargs: ({
+        "clues": [
+            {
+                "clue_id": "web-clue", "status": "pending", "verified": False,
+                "summary": "原始通知", "source_lineage_id": "same-url-lineage",
+                "route_fact_presence": ["source_material", "validity"],
+            },
+            {
+                "clue_id": "notice-clue", "status": "pending", "verified": False,
+                "summary": "同一通知转载", "source_lineage_id": "same-url-lineage",
+                "route_fact_presence": ["source_material", "validity"],
+            },
+        ],
+        "count": 2, "message": "same notice from two adapters",
+    }, None))
+
+    result, artifact = tools._tool_plan_route({
+        "start": {"name": "A"}, "end": {"name": "B"},
+        "scene_query_keyword": "East Road",
+    }, context)
+
+    evidence = result["scene_evidence_query"]
+    assert result["decision_status"] == "clarification_needed"
+    assert "additional_source_material" in evidence["missing_route_facts"]
+    assert "additional_source_material" not in evidence["observed_route_facts"]
+    assert evidence["source_query_schedule"]["status"] == "no_eligible_source"
+    assert "独立" in evidence["fact_presence_note"]
+    assert "next_action" not in result
+    assert artifact["clarify"]["decision_basis"] == "unverified_scene_evidence"
 
 
 def test_route_rechecks_scene_evidence_after_public_collection(monkeypatch):

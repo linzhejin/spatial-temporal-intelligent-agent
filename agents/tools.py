@@ -1263,9 +1263,57 @@ def _query_scene_evidence(args: dict, ctx: dict | None):
     attempted_sources = _scene_collection_sources_attempted(context, keyword)
     evidence["attempted_sources"] = attempted_sources
     evidence["public_collection_attempted"] = bool(attempted_sources)
+    fact_sources = {}
+    for clue in clues:
+        if not isinstance(clue, dict):
+            continue
+        for fact in clue.get("route_fact_presence") or []:
+            if isinstance(fact, str):
+                fact_sources.setdefault(fact, []).append({
+                    "clue_id": clue.get("clue_id"),
+                    "status": clue.get("status"),
+                    "source_label": clue.get("source_label"),
+                })
+    evidence["observed_route_facts"] = sorted(fact_sources)
+    evidence["route_fact_sources"] = fact_sources
+    document_lineages = {
+        clue.get("source_lineage_id") for clue in clues
+        if isinstance(clue, dict)
+        and "source_material" in (clue.get("route_fact_presence") or [])
+        and isinstance(clue.get("source_lineage_id"), str)
+        and clue["source_lineage_id"]
+    }
+    if len(document_lineages) >= 2:
+        evidence["observed_route_facts"].append("additional_source_material")
+        evidence["observed_route_facts"].sort()
+        fact_sources["additional_source_material"] = [{
+            "source_lineage_count": len(document_lineages),
+            "independence_verified": False,
+        }]
+    required_facts = set(ROUTE_SCENE_REQUIRED_FACTS)
+    has_pending_document = any(
+        isinstance(clue, dict)
+        and clue.get("status") in {"pending", "reviewing"}
+        and "source_material" in (clue.get("route_fact_presence") or [])
+        for clue in clues
+    )
+    if has_pending_document:
+        required_facts.add("additional_source_material")
+    evidence["required_route_facts"] = sorted(required_facts)
+    evidence["missing_route_facts"] = sorted(required_facts - set(evidence["observed_route_facts"]))
+    evidence["fact_presence_note"] = (
+        "字段存在只表示线索记录中有相应结构化内容，不代表内容已核实或可直接影响路线；"
+        "不同来源记录也不自动证明相互独立。"
+    )
     if isinstance(ctx, dict):
         ctx["_route_scene_evidence_query"] = evidence
     return None, evidence
+
+
+ROUTE_SCENE_REQUIRED_FACTS = frozenset({
+    "source_material", "road_binding", "event_state", "validity", "direction",
+    "affected_mode",
+})
 
 
 def _route_scene_source_candidates():
@@ -1273,39 +1321,40 @@ def _route_scene_source_candidates():
         {
             "source_id": "public_web_search",
             "lineage_id": "public_web_search",
-            "capabilities": ["road_binding", "event_state", "validity"],
+            "capabilities": ["source_material", "additional_source_material"],
             "max_latency_s": 8.0,
             "independence_status": "unknown",
         },
         {
             "source_id": "whu_public_notice_search",
             "lineage_id": "whu_public_notice_search",
-            "capabilities": ["road_binding", "event_state", "validity"],
+            "capabilities": ["source_material", "validity", "additional_source_material"],
             "max_latency_s": 8.0,
             "independence_status": "unknown",
         },
         {
             "source_id": "official_notice_submission",
-            "capabilities": ["road_binding", "event_state", "validity"],
+            "capabilities": ["source_material", "event_state", "validity",
+                             "direction", "affected_mode"],
             "available": False,
             "unavailable_reason": "requires_user_supplied_notice_text_or_media",
         },
         {
             "source_id": "management_registry",
-            "capabilities": ["road_binding", "event_state", "validity",
+            "capabilities": ["source_material", "event_state", "validity",
                              "direction", "affected_mode"],
             "available": False,
             "unavailable_reason": "requires_admin_submitted_record",
         },
         {
             "source_id": "vision_submission",
-            "capabilities": ["road_binding", "event_state"],
+            "capabilities": ["source_material", "road_binding", "event_state"],
             "available": False,
             "unavailable_reason": "requires_submitted_media_and_reviewable_vision_job",
         },
         {
             "source_id": "field_report_submission",
-            "capabilities": ["road_binding", "event_state", "direction",
+            "capabilities": ["source_material", "road_binding", "event_state", "direction",
                              "affected_mode"],
             "available": False,
             "unavailable_reason": "requires_user_supplied_location_and_description",
@@ -1319,11 +1368,13 @@ def _schedule_route_scene_source(evidence: dict):
 
     deadline = current_deadline()
     remaining_time_s = 8.0 if deadline is None else max(0.0, deadline - time.monotonic())
+    required_facts = set(ROUTE_SCENE_REQUIRED_FACTS)
+    if evidence.get("unverified_clue_count") and "source_material" in (
+            evidence.get("observed_route_facts") or []):
+        required_facts.add("additional_source_material")
     schedule = choose_next_source(
-        required_facts={
-            "road_binding", "event_state", "validity", "direction", "affected_mode",
-        },
-        known_facts=set(),
+        required_facts=required_facts,
+        known_facts=evidence.get("observed_route_facts") or [],
         candidates=_route_scene_source_candidates(),
         mode=evidence.get("travel_mode") or "walk",
         remaining_time_s=remaining_time_s,

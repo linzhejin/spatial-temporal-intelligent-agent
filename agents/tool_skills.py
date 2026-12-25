@@ -150,7 +150,7 @@ TOOL_SKILLS = {
     },
     "query_road_clues": {
         "category": "环境",
-        "capability": "查询已采纳事件和待复核线索，并保留各自状态以区分已确认与未核实",
+        "capability": "查询已采纳事件和待复核线索，并返回道路、事件、时段、方向、方式等结构字段覆盖；字段出现不代表事实已核实",
         "requires": "无必填参数；near 空间筛选必须明确 GCJ02 坐标",
         "produces": None,
         "use_when": "用户问某条路是否有施工或管制线索，或需要把路况答复追溯到 clue_id",

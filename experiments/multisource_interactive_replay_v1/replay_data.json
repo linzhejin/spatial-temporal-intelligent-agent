@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-25 16:16:35",
+  "generated_at": "2026-12-25 18:06:49",
   "evidence_label": "模拟输入 · 项目生产算法实算",
   "map": {
     "view_width": 1000,
@@ -26,8 +26,8 @@
     "strategy": "shortest",
     "start_name": "武汉大学枫园食堂",
     "end_name": "武汉大学茶港门",
-    "departure_epoch": 1798186593.734,
-    "departure_label": "16:16"
+    "departure_epoch": 1798193206.823,
+    "departure_label": "18:06"
   },
   "target": {
     "road_name": "东湖南路",
@@ -52,7 +52,186 @@
     "source_relation": "spatial.road_clues.source_relationships / review_source_relationship",
     "conditional_plan": "agents.scene_execution.build_pending_clue_scenarios",
     "event_adoption": "spatial.road_clues.adopt_clues + spatial.road_conditions.list_conditions",
-    "expiry": "spatial.temporal_routing.compute_route_with_temporal_conditions"
+    "expiry": "spatial.temporal_routing.compute_route_with_temporal_conditions",
+    "source_scheduler": "agents.scene_source_scheduler.choose_next_source",
+    "source_orchestration": "agents.tools._schedule_route_scene_source",
+    "fact_presence": "agents.road_clue_tools._route_fact_presence"
+  },
+  "source_scheduler": {
+    "method": "route_fact_gap_source_scheduling_v1",
+    "ranking_rule": "new_facts_desc_then_latency_asc_then_source_id",
+    "probability_model_used": false,
+    "fact_presence_is_not_verification": true,
+    "required_facts": [
+      "affected_mode",
+      "direction",
+      "event_state",
+      "road_binding",
+      "source_material",
+      "validity"
+    ],
+    "stages": [
+      {
+        "title": "现有线索库没有匹配材料",
+        "observed_facts": [],
+        "attempted_lineages": [],
+        "schedule": {
+          "status": "scheduled",
+          "source_id": "whu_public_notice_search",
+          "covers": [
+            "source_material",
+            "validity"
+          ],
+          "remaining_facts": [
+            "affected_mode",
+            "direction",
+            "event_state",
+            "road_binding"
+          ],
+          "max_latency_s": 8.0,
+          "lineage_id": "whu_public_notice_search",
+          "independence_status": "unknown",
+          "ranking_rule": "new_facts_desc_then_latency_asc_then_source_id",
+          "probability_model_used": false,
+          "excluded_candidates": [
+            {
+              "source_id": "field_report_submission",
+              "reason": "source_unavailable",
+              "detail": "requires_user_supplied_location_and_description"
+            },
+            {
+              "source_id": "management_registry",
+              "reason": "source_unavailable",
+              "detail": "requires_admin_submitted_record"
+            },
+            {
+              "source_id": "official_notice_submission",
+              "reason": "source_unavailable",
+              "detail": "requires_user_supplied_notice_text_or_media"
+            },
+            {
+              "source_id": "public_web_search",
+              "reason": "ranked_below_selected_source",
+              "selected_source_id": "whu_public_notice_search"
+            },
+            {
+              "source_id": "vision_submission",
+              "reason": "source_unavailable",
+              "detail": "requires_submitted_media_and_reviewable_vision_job"
+            }
+          ]
+        },
+        "input_scope": "演示用状态输入；调度结果由项目算法计算"
+      },
+      {
+        "title": "通知材料和明确时段已登记",
+        "observed_facts": [
+          "source_material",
+          "validity"
+        ],
+        "attempted_lineages": [
+          "whu_public_notice_search"
+        ],
+        "schedule": {
+          "status": "scheduled",
+          "source_id": "public_web_search",
+          "covers": [
+            "additional_source_material"
+          ],
+          "remaining_facts": [
+            "affected_mode",
+            "direction",
+            "event_state",
+            "road_binding"
+          ],
+          "max_latency_s": 8.0,
+          "lineage_id": "public_web_search",
+          "independence_status": "unknown",
+          "ranking_rule": "new_facts_desc_then_latency_asc_then_source_id",
+          "probability_model_used": false,
+          "excluded_candidates": [
+            {
+              "source_id": "field_report_submission",
+              "reason": "source_unavailable",
+              "detail": "requires_user_supplied_location_and_description"
+            },
+            {
+              "source_id": "management_registry",
+              "reason": "source_unavailable",
+              "detail": "requires_admin_submitted_record"
+            },
+            {
+              "source_id": "official_notice_submission",
+              "reason": "source_unavailable",
+              "detail": "requires_user_supplied_notice_text_or_media"
+            },
+            {
+              "source_id": "vision_submission",
+              "reason": "source_unavailable",
+              "detail": "requires_submitted_media_and_reviewable_vision_job"
+            },
+            {
+              "source_id": "whu_public_notice_search",
+              "reason": "source_lineage_already_attempted"
+            }
+          ]
+        },
+        "input_scope": "模拟字段覆盖；不代表校内实际通知"
+      },
+      {
+        "title": "第二份来源材料已登记",
+        "observed_facts": [
+          "source_material",
+          "validity",
+          "additional_source_material"
+        ],
+        "attempted_lineages": [
+          "whu_public_notice_search",
+          "public_web_search"
+        ],
+        "schedule": {
+          "status": "no_eligible_source",
+          "reason": "no_available_source_covers_missing_facts_before_deadline",
+          "missing_facts": [
+            "affected_mode",
+            "direction",
+            "event_state",
+            "road_binding"
+          ],
+          "excluded_candidates": [
+            {
+              "source_id": "field_report_submission",
+              "reason": "source_unavailable",
+              "detail": "requires_user_supplied_location_and_description"
+            },
+            {
+              "source_id": "management_registry",
+              "reason": "source_unavailable",
+              "detail": "requires_admin_submitted_record"
+            },
+            {
+              "source_id": "official_notice_submission",
+              "reason": "source_unavailable",
+              "detail": "requires_user_supplied_notice_text_or_media"
+            },
+            {
+              "source_id": "public_web_search",
+              "reason": "source_lineage_already_attempted"
+            },
+            {
+              "source_id": "vision_submission",
+              "reason": "source_unavailable",
+              "detail": "requires_submitted_media_and_reviewable_vision_job"
+            },
+            {
+              "source_id": "whu_public_notice_search",
+              "reason": "source_lineage_already_attempted"
+            }
+          ]
+        },
+        "input_scope": "来源关系仍待人工核对，不自动认定相互独立"
+      }
+    ]
   },
   "routes": {
     "baseline": {
@@ -1408,6 +1587,16 @@
       "name": "转发不增加来源数",
       "passed": true,
       "detail": "两条记录，1 个来源谱系"
+    },
+    {
+      "name": "缺项调度选择可补字段较多的来源",
+      "passed": true,
+      "detail": "武汉大学通知可补原文材料与明确时段，调度结果由生产函数计算"
+    },
+    {
+      "name": "来源材料齐备后停止无效自动查询",
+      "passed": true,
+      "detail": "第二份材料到达后，剩余路段/影响/方向/方式缺口转人工核对"
     },
     {
       "name": "确认封闭后避开目标道路",
