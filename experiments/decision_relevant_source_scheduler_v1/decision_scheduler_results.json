@@ -1,0 +1,211 @@
+{
+  "version": "decision-relevant-source-scheduler-v1",
+  "evidence_boundary": {
+    "route_distances": "read from existing production route replay summary on local campus graph",
+    "source_answer_profiles": "constructed synthetic inputs for method demonstration",
+    "scheduler_runtime": "actual Python functions executed for both baseline and prototype",
+    "field_performance_claim": false,
+    "probabilities_or_calibration": false
+  },
+  "route_scenarios": [
+    {
+      "scenario_id": "closed_active",
+      "label": "核实封闭且仍有效",
+      "facts": {
+        "state": "closed",
+        "validity": "active"
+      },
+      "route_id": "detour",
+      "reachable": true,
+      "route_cost_m": 2320.6
+    },
+    {
+      "scenario_id": "open_active",
+      "label": "核实开放且仍有效",
+      "facts": {
+        "state": "open",
+        "validity": "active"
+      },
+      "route_id": "direct",
+      "reachable": true,
+      "route_cost_m": 1999.3
+    },
+    {
+      "scenario_id": "closed_expired",
+      "label": "曾封闭但已经过期",
+      "facts": {
+        "state": "closed",
+        "validity": "expired"
+      },
+      "route_id": "direct",
+      "reachable": true,
+      "route_cost_m": 1999.3
+    }
+  ],
+  "source_profiles": [
+    {
+      "source_id": "公开通知检索",
+      "fields": [
+        "validity",
+        "notice_text",
+        "publisher"
+      ],
+      "capabilities": [
+        "source_text",
+        "road_binding",
+        "validity"
+      ],
+      "max_latency_s": 5
+    },
+    {
+      "source_id": "现场核实",
+      "fields": [
+        "state",
+        "validity"
+      ],
+      "capabilities": [
+        "state",
+        "validity"
+      ],
+      "max_latency_s": 12
+    },
+    {
+      "source_id": "图片线索识别",
+      "fields": [
+        "visual_candidate"
+      ],
+      "capabilities": [
+        "source_text"
+      ],
+      "max_latency_s": 4
+    },
+    {
+      "source_id": "驾车交通接口",
+      "fields": [
+        "drive_slowdown"
+      ],
+      "capabilities": [
+        "state"
+      ],
+      "modes": [
+        "drive"
+      ],
+      "max_latency_s": 4
+    }
+  ],
+  "current_scheduler": {
+    "status": "scheduled",
+    "source_id": "公开通知检索",
+    "covers": [
+      "road_binding",
+      "source_text",
+      "validity"
+    ],
+    "remaining_facts": [
+      "state"
+    ],
+    "max_latency_s": 5.0,
+    "lineage_id": null,
+    "independence_status": "unknown",
+    "ranking_rule": "new_facts_desc_then_latency_asc_then_source_id",
+    "probability_model_used": false,
+    "excluded_candidates": [
+      {
+        "source_id": "图片线索识别",
+        "reason": "ranked_below_selected_source",
+        "selected_source_id": "公开通知检索"
+      },
+      {
+        "source_id": "现场核实",
+        "reason": "ranked_below_selected_source",
+        "selected_source_id": "公开通知检索"
+      },
+      {
+        "source_id": "驾车交通接口",
+        "reason": "mode_not_supported"
+      }
+    ]
+  },
+  "decision_relevant_scheduler": {
+    "8": {
+      "status": "retain_contingency",
+      "reason": "no_eligible_source_reduces_route_ambiguity_before_deadline",
+      "baseline_ambiguity": {
+        "reachability_ambiguous": false,
+        "distinct_route_count": 2,
+        "route_cost_range_m": 321.3
+      },
+      "probability_model_used": false,
+      "perfect_answer_assumption": true,
+      "excluded_candidates": [
+        {
+          "source_id": "公开通知检索",
+          "reason": "no_route_decision_reduction"
+        },
+        {
+          "source_id": "图片线索识别",
+          "reason": "no_route_decision_reduction"
+        },
+        {
+          "source_id": "现场核实",
+          "reason": "latency_exceeds_remaining_time"
+        },
+        {
+          "source_id": "驾车交通接口",
+          "reason": "mode_not_supported"
+        }
+      ]
+    },
+    "20": {
+      "status": "scheduled",
+      "source_id": "现场核实",
+      "fields": [
+        "state",
+        "validity"
+      ],
+      "max_latency_s": 12.0,
+      "outcome_group_count": 3,
+      "baseline_ambiguity": {
+        "reachability_ambiguous": false,
+        "distinct_route_count": 2,
+        "route_cost_range_m": 321.3
+      },
+      "worst_case_remaining_ambiguity": {
+        "reachability_ambiguous": false,
+        "distinct_route_count": 1,
+        "route_cost_range_m": 0.0
+      },
+      "ranking_rule": "minimize_worst_case_route_ambiguity_then_latency_then_source_id",
+      "probability_model_used": false,
+      "perfect_answer_assumption": true,
+      "excluded_candidates": [
+        {
+          "source_id": "公开通知检索",
+          "reason": "no_route_decision_reduction"
+        },
+        {
+          "source_id": "图片线索识别",
+          "reason": "no_route_decision_reduction"
+        },
+        {
+          "source_id": "驾车交通接口",
+          "reason": "mode_not_supported"
+        }
+      ]
+    }
+  },
+  "checks": {
+    "baseline_count_scheduler_prefers_notice": true,
+    "short_deadline_keeps_contingency": true,
+    "longer_deadline_selects_field_review": true,
+    "detour_uses_production_route_distance": true,
+    "algorithm_uses_no_probabilities": true
+  },
+  "interpretation": [
+    "当前字段补齐规则倾向选公开通知，因为它能补三个字段。",
+    "按路线差异评估时，公开通知只区分有效和过期，仍分不清有效期间道路是开还是关。",
+    "现场核实同时回答道路状态和有效时间，能把三个可能路线分别区分。",
+    "剩余八秒不够现场核实时，算法保留条件路线和备选，不把待核信息当作封路。",
+    "上述来源结果是为验证选择逻辑构造的答案，不是对真实通知、现场人员或接口速度的测量。"
+  ]
+}
