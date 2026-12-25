@@ -12,6 +12,7 @@ BASELINE_SUMMARY = REPLAY_DIR / "verification_summary.json"
 REPLAY_DATA = REPLAY_DIR / "replay_data.json"
 RESULT = HERE / "decision_scheduler_results.json"
 PAGE = HERE / "index.html"
+PUBLIC_PAGE = ROOT / "static/research/multisource-route-policy.html"
 
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -253,8 +254,12 @@ show(20);
 def main() -> None:
     data = _build()
     RESULT.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    PAGE.write_text(_page(data), encoding="utf-8")
-    print(json.dumps({"result": str(RESULT), "page": str(PAGE), "checks": data["checks"],
+    page = _page(data)
+    PAGE.write_text(page, encoding="utf-8")
+    PUBLIC_PAGE.parent.mkdir(parents=True, exist_ok=True)
+    PUBLIC_PAGE.write_text(page, encoding="utf-8")
+    print(json.dumps({"result": str(RESULT), "page": str(PAGE),
+                      "public_page": str(PUBLIC_PAGE), "checks": data["checks"],
                       "baseline_choice": data["current_scheduler"].get("source_id"),
                      "single_query_20s": data["decision_relevant_scheduler"]["20"]["status"],
                       "adaptive_8s": data["adaptive_scheduler"]["8"]["action"],

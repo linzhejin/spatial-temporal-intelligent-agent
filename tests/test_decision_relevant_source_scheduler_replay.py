@@ -34,6 +34,15 @@ def test_replay_contrasts_field_count_with_minimax_route_regret():
     }
 
 
+def test_public_research_page_is_generated_from_the_same_experiment_page():
+    public_page = MODULE.ROOT / "static/research/multisource-route-policy.html"
+    assert public_page.is_file()
+    assert public_page.read_text(encoding="utf-8") == MODULE.PAGE.read_text(encoding="utf-8")
+    page = public_page.read_text(encoding="utf-8")
+    assert "没有接入线上路线调度" in page
+    assert "构造输入" in page
+
+
 def test_scheduler_rejects_non_scalar_scenario_answers():
     try:
         MODULE.choose_decision_relevant_source(
