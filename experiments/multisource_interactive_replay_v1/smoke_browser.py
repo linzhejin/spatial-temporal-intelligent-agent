@@ -49,6 +49,8 @@ def main() -> None:
             "校园通知与公开网页", "管理登记与现场报告",
             "现场影像识别", "外部交通与天气",
             "本页的登记内容为模拟输入", "历史校园照片",
+            "查看公告原文", "查看通知到路线的项目回放",
+            "查看管理登记接口的模拟回放",
             "有效时间", "相同链接按一份来源处理",
             "已确认并采纳的封闭", "增加驾车成本",
             "独立路线影响尚未隔离", "路线分叉前按核实结果切换",
@@ -73,6 +75,7 @@ def main() -> None:
         for href in (
             "../multisource_unified_case_v1/校园多源约束演示.html",
             "../amap_readonly_probe_v3/observed_summary.json",
+            "../whu_official_notice_current_graph_replay_v1/summary.json",
         ):
             linked_material = (HERE / href).resolve()
             if not linked_material.is_file():
@@ -85,6 +88,13 @@ def main() -> None:
         if page.locator("body").inner_text().find("roads_count") < 0:
             raise AssertionError("The traffic-source link did not open its sanitized probe summary")
         page.go_back(wait_until="load")
+        page.get_by_role("link", name="查看管理登记接口的模拟回放").click()
+        if "场景约束" not in page.title():
+            raise AssertionError("The management intake link did not open its demo replay")
+        page.go_back(wait_until="load")
+        notice_link = page.get_by_role("link", name="查看公告原文")
+        if notice_link.get_attribute("href") != "https://www.whu.edu.cn/info/5231/280604.htm":
+            raise AssertionError("The official notice source link is incorrect")
         if page.locator(".method-box").count() != 3:
             raise AssertionError("The event model, route gate, and execution method are not all visible")
         scheduler_text = page.locator("#source-scheduler-stages").inner_text()
@@ -177,6 +187,7 @@ def main() -> None:
             "expired event returned to the baseline route",
             "reset and playback controls advanced",
             "four source directions and their real/simulated evidence boundaries are visible",
+            "public notice, management, image, and traffic evidence links are available",
             "common event fields, route gates, and conditional execution are visible",
             "source scheduler displays computed selection and manual fallback",
             "route-decision source scheduler opens from the main replay page",

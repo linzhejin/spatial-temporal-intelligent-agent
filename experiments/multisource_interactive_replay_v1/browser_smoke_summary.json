@@ -1,7 +1,7 @@
 {
   "status": "passed",
-  "verified_at_utc": "2026-12-25T12:59:11+00:00",
-  "html_sha256": "67ffec132dffaf673d4bc2391371de4a7c61b59d4ec5104d0e804031bcaac993",
+  "verified_at_utc": "2026-12-25T13:21:47+00:00",
+  "html_sha256": "62d1058d170b69f80b2a5ccf886d18c8a2ed08d9c185a2c4da6dfcf57c56e3bd",
   "opened_from_file_url": true,
   "checks": [
     "embedded graph and computed detour rendered",
@@ -11,6 +11,7 @@
     "expired event returned to the baseline route",
     "reset and playback controls advanced",
     "four source directions and their real/simulated evidence boundaries are visible",
+    "public notice, management, image, and traffic evidence links are available",
     "common event fields, route gates, and conditional execution are visible",
     "source scheduler displays computed selection and manual fallback",
     "route-decision source scheduler opens from the main replay page",

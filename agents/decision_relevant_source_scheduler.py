@@ -1,8 +1,8 @@
-"""Scenario-based source selection by route-decision ambiguity reduction.
+"""Finite-scenario, minimax-regret source selection for route planning.
 
-This deterministic research prototype assumes each candidate's declared
-scenario answers are exact. It uses no source reliability probabilities and
-must not be treated as a production estimate of information value.
+This research prototype assumes each candidate's declared scenario answers are
+exact. It uses no source reliability probabilities and is not a production
+estimate of information value or a full K-adaptability solver.
 """
 
 from __future__ import annotations
@@ -11,6 +11,9 @@ import math
 from collections import defaultdict
 from collections.abc import Mapping
 from typing import Any
+
+
+_REGRET_TOLERANCE_M = 1e-9
 
 
 def _finite_nonnegative(value: Any, field: str) -> float:
@@ -23,19 +26,6 @@ def _finite_nonnegative(value: Any, field: str) -> float:
     if not math.isfinite(parsed) or parsed < 0:
         raise ValueError(f"{field} must be finite and non-negative")
     return parsed
-
-
-def _ambiguity(scenarios: list[dict]) -> tuple[tuple[int, int, float], dict]:
-    routes = {(item["reachable"], item["route_id"]) for item in scenarios}
-    reachable = {item["reachable"] for item in scenarios}
-    costs = [item["route_cost_m"] for item in scenarios if item["reachable"]]
-    spread = max(costs) - min(costs) if costs else 0.0
-    key = (int(len(reachable) > 1), len(routes), spread)
-    return key, {
-        "reachability_ambiguous": bool(key[0]),
-        "distinct_route_count": key[1],
-        "route_cost_range_m": round(spread, 3),
-    }
 
 
 def _scenario_rows(scenarios) -> list[dict]:
@@ -56,19 +46,59 @@ def _scenario_rows(scenarios) -> list[dict]:
         facts = item.get("facts")
         if not isinstance(facts, Mapping):
             raise ValueError("scenario facts must be a mapping")
-        if not isinstance(item.get("reachable"), bool):
-            raise ValueError("scenario reachable must be a bool")
-        route_id = item.get("route_id")
-        if route_id is not None and (not isinstance(route_id, str) or not route_id):
-            raise ValueError("route_id must be a non-empty string or None")
+        route_costs = item.get("route_costs_m")
+        if not isinstance(route_costs, Mapping) or not route_costs:
+            raise ValueError("route_costs_m must be a non-empty mapping")
+        clean_costs = {}
+        for route_id, raw_cost in route_costs.items():
+            if not isinstance(route_id, str) or not route_id.strip():
+                raise ValueError("route IDs must be non-empty strings")
+            clean_costs[route_id.strip()] = (
+                None if raw_cost is None else _finite_nonnegative(raw_cost, "route cost")
+            )
+        if all(cost is None for cost in clean_costs.values()):
+            raise ValueError("each scenario must have a feasible route")
         rows.append({
             "scenario_id": scenario_id,
             "facts": dict(facts),
-            "route_id": route_id,
-            "reachable": item["reachable"],
-            "route_cost_m": _finite_nonnegative(item.get("route_cost_m"), "route_cost_m"),
+            "route_costs_m": clean_costs,
         })
     return rows
+
+
+def _best_scenario_cost(scenario: dict) -> float:
+    return min(cost for cost in scenario["route_costs_m"].values() if cost is not None)
+
+
+def _worst_case_regret(scenarios: list[dict]) -> tuple[float, str]:
+    """Return the minimax regret of one route that must cover this group."""
+    common_routes = set(scenarios[0]["route_costs_m"])
+    for scenario in scenarios[1:]:
+        common_routes.intersection_update(scenario["route_costs_m"])
+    common_routes = {
+        route_id for route_id in common_routes
+        if all(scenario["route_costs_m"][route_id] is not None for scenario in scenarios)
+    }
+    if not common_routes:
+        raise ValueError("every scenario group must share at least one feasible route")
+    regret_by_route = {
+        route_id: max(
+            scenario["route_costs_m"][route_id] - _best_scenario_cost(scenario)
+            for scenario in scenarios
+        )
+        for route_id in common_routes
+    }
+    route_id, regret = min(regret_by_route.items(), key=lambda item: (item[1], item[0]))
+    return regret, route_id
+
+
+def _regret_summary(scenarios: list[dict]) -> dict:
+    regret, route_id = _worst_case_regret(scenarios)
+    return {
+        "worst_case_route_regret_m": round(regret, 3),
+        "best_robust_route_id": route_id,
+        "scenario_count": len(scenarios),
+    }
 
 
 def _candidate_outcome(candidate: Mapping, scenario: dict, fields: tuple[str, ...]):
@@ -95,12 +125,12 @@ def choose_decision_relevant_source(
     *, scenarios, candidates, mode: str, remaining_time_s: float,
     attempted_lineage_ids=(),
 ) -> dict:
-    """Choose a timely source that best separates materially different routes.
+    """Choose a timely source that most reduces worst-case route regret.
 
-    Scenarios are finite alternatives already evaluated by the route planner.
-    Each candidate supplies exact answers for the candidate fields in every
-    scenario. The source partitions scenarios by those answers. The ranking
-    minimizes the worst remaining route ambiguity, then latency, then ID.
+    Candidate answers partition a finite scenario set. For each answer group,
+    compute the smallest worst-case route regret attainable by one route that
+    remains feasible throughout that group. A candidate is considered useful
+    only when its worst answer group strictly improves upon the no-query case.
     """
     rows = _scenario_rows(scenarios)
     if not isinstance(mode, str) or not mode.strip():
@@ -113,7 +143,8 @@ def choose_decision_relevant_source(
     if any(not isinstance(value, str) for value in attempted_lineage_ids):
         raise ValueError("attempted_lineage_ids must contain strings")
     attempted = set(attempted_lineage_ids)
-    base_key, base_view = _ambiguity(rows)
+    baseline = _regret_summary(rows)
+    baseline_regret = baseline["worst_case_route_regret_m"]
     eligible = []
     excluded = []
 
@@ -128,8 +159,9 @@ def choose_decision_relevant_source(
             excluded.append({"source_id": source_id, "reason": "source_unavailable"})
             continue
         modes = candidate.get("modes")
-        if modes is not None and (not isinstance(modes, (list, tuple, set, frozenset))
-                                  or mode not in modes):
+        if modes is not None and (
+            not isinstance(modes, (list, tuple, set, frozenset)) or mode not in modes
+        ):
             excluded.append({"source_id": source_id, "reason": "mode_not_supported"})
             continue
         lineage = candidate.get("lineage_id")
@@ -154,26 +186,31 @@ def choose_decision_relevant_source(
         groups = defaultdict(list)
         for scenario in rows:
             groups[_candidate_outcome(candidate, scenario, fields)].append(scenario)
-        group_keys = [_ambiguity(group)[0] for group in groups.values()]
-        worst_key = max(group_keys)
-        if worst_key >= base_key:
-            excluded.append({"source_id": source_id, "reason": "no_route_decision_reduction"})
+        group_summaries = [_regret_summary(group) for group in groups.values()]
+        worst_group = max(
+            group_summaries,
+            key=lambda summary: summary["worst_case_route_regret_m"],
+        )
+        residual_regret = worst_group["worst_case_route_regret_m"]
+        if residual_regret >= baseline_regret - _REGRET_TOLERANCE_M:
+            excluded.append({"source_id": source_id, "reason": "no_route_regret_reduction"})
             continue
-        _, worst_view = _ambiguity(max(groups.values(), key=lambda group: _ambiguity(group)[0]))
-        eligible.append((worst_key, latency, source_id, fields, worst_view, len(groups)))
+        eligible.append((
+            residual_regret, latency, source_id, fields, worst_group, len(groups),
+        ))
 
     if not eligible:
         return {
             "status": "retain_contingency",
-            "reason": "no_eligible_source_reduces_route_ambiguity_before_deadline",
-            "baseline_ambiguity": base_view,
+            "reason": "no_eligible_source_reduces_worst_case_route_regret_before_deadline",
+            "baseline": baseline,
             "probability_model_used": False,
             "perfect_answer_assumption": True,
             "excluded_candidates": sorted(excluded, key=lambda item: item["source_id"]),
         }
 
-    worst_key, latency, source_id, fields, worst_view, outcome_count = min(eligible)
-    for _key, _latency, other_id, _fields, _view, _count in eligible:
+    residual_regret, latency, source_id, fields, worst_group, outcome_count = min(eligible)
+    for _regret, _latency, other_id, _fields, _group, _count in eligible:
         if other_id != source_id:
             excluded.append({"source_id": other_id, "reason": "ranked_below_selected_source"})
     return {
@@ -182,9 +219,9 @@ def choose_decision_relevant_source(
         "fields": list(fields),
         "max_latency_s": latency,
         "outcome_group_count": outcome_count,
-        "baseline_ambiguity": base_view,
-        "worst_case_remaining_ambiguity": worst_view,
-        "ranking_rule": "minimize_worst_case_route_ambiguity_then_latency_then_source_id",
+        "baseline": baseline,
+        "worst_case_after_query": worst_group,
+        "ranking_rule": "minimize_worst_case_route_regret_then_latency_then_source_id",
         "probability_model_used": False,
         "perfect_answer_assumption": True,
         "excluded_candidates": sorted(excluded, key=lambda item: item["source_id"]),

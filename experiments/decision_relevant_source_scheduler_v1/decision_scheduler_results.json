@@ -1,7 +1,15 @@
 {
-  "version": "decision-relevant-source-scheduler-v1",
+  "version": "decision-relevant-source-scheduler-v2",
   "evidence_boundary": {
-    "route_distances": "read from existing production route replay summary on local campus graph",
+    "route_distances": "read from replay_data.json produced by production route code and cross-checked with verification_summary.json",
+    "route_edge_counts": {
+      "baseline": 45,
+      "fallback": 55
+    },
+    "route_edge_sha256": {
+      "baseline": "64d2bfa5a45b41bbc799cdf9a06bf01480fa2ef9b00415b866799d224e8f5039",
+      "fallback": "e3575fcff86634c044c738b6ac2810aafeeb1b947655e531799ffd1e6d0ad762"
+    },
     "source_answer_profiles": "constructed synthetic inputs for method demonstration",
     "scheduler_runtime": "actual Python functions executed for both baseline and prototype",
     "field_performance_claim": false,
@@ -15,9 +23,10 @@
         "state": "closed",
         "validity": "active"
       },
-      "route_id": "detour",
-      "reachable": true,
-      "route_cost_m": 2320.6
+      "route_costs_m": {
+        "direct": null,
+        "detour": 2320.6
+      }
     },
     {
       "scenario_id": "open_active",
@@ -26,9 +35,10 @@
         "state": "open",
         "validity": "active"
       },
-      "route_id": "direct",
-      "reachable": true,
-      "route_cost_m": 1999.3
+      "route_costs_m": {
+        "direct": 1999.3,
+        "detour": 2320.6
+      }
     },
     {
       "scenario_id": "closed_expired",
@@ -37,9 +47,10 @@
         "state": "closed",
         "validity": "expired"
       },
-      "route_id": "direct",
-      "reachable": true,
-      "route_cost_m": 1999.3
+      "route_costs_m": {
+        "direct": 1999.3,
+        "detour": 2320.6
+      }
     }
   ],
   "source_profiles": [
@@ -129,22 +140,22 @@
   "decision_relevant_scheduler": {
     "8": {
       "status": "retain_contingency",
-      "reason": "no_eligible_source_reduces_route_ambiguity_before_deadline",
-      "baseline_ambiguity": {
-        "reachability_ambiguous": false,
-        "distinct_route_count": 2,
-        "route_cost_range_m": 321.3
+      "reason": "no_eligible_source_reduces_worst_case_route_regret_before_deadline",
+      "baseline": {
+        "worst_case_route_regret_m": 321.3,
+        "best_robust_route_id": "detour",
+        "scenario_count": 3
       },
       "probability_model_used": false,
       "perfect_answer_assumption": true,
       "excluded_candidates": [
         {
           "source_id": "公开通知检索",
-          "reason": "no_route_decision_reduction"
+          "reason": "no_route_regret_reduction"
         },
         {
           "source_id": "图片线索识别",
-          "reason": "no_route_decision_reduction"
+          "reason": "no_route_regret_reduction"
         },
         {
           "source_id": "现场核实",
@@ -165,27 +176,27 @@
       ],
       "max_latency_s": 12.0,
       "outcome_group_count": 3,
-      "baseline_ambiguity": {
-        "reachability_ambiguous": false,
-        "distinct_route_count": 2,
-        "route_cost_range_m": 321.3
+      "baseline": {
+        "worst_case_route_regret_m": 321.3,
+        "best_robust_route_id": "detour",
+        "scenario_count": 3
       },
-      "worst_case_remaining_ambiguity": {
-        "reachability_ambiguous": false,
-        "distinct_route_count": 1,
-        "route_cost_range_m": 0.0
+      "worst_case_after_query": {
+        "worst_case_route_regret_m": 0.0,
+        "best_robust_route_id": "detour",
+        "scenario_count": 1
       },
-      "ranking_rule": "minimize_worst_case_route_ambiguity_then_latency_then_source_id",
+      "ranking_rule": "minimize_worst_case_route_regret_then_latency_then_source_id",
       "probability_model_used": false,
       "perfect_answer_assumption": true,
       "excluded_candidates": [
         {
           "source_id": "公开通知检索",
-          "reason": "no_route_decision_reduction"
+          "reason": "no_route_regret_reduction"
         },
         {
           "source_id": "图片线索识别",
-          "reason": "no_route_decision_reduction"
+          "reason": "no_route_regret_reduction"
         },
         {
           "source_id": "驾车交通接口",
@@ -197,15 +208,18 @@
   "checks": {
     "baseline_count_scheduler_prefers_notice": true,
     "short_deadline_keeps_contingency": true,
+    "short_deadline_preserves_321m_worst_case_regret": true,
     "longer_deadline_selects_field_review": true,
+    "field_review_removes_modeled_regret": true,
     "detour_uses_production_route_distance": true,
+    "route_outputs_match_verification_summary": true,
     "algorithm_uses_no_probabilities": true
   },
   "interpretation": [
     "当前字段补齐规则倾向选公开通知，因为它能补三个字段。",
-    "按路线差异评估时，公开通知只区分有效和过期，仍分不清有效期间道路是开还是关。",
-    "现场核实同时回答道路状态和有效时间，能把三个可能路线分别区分。",
-    "剩余八秒不够现场核实时，算法保留条件路线和备选，不把待核信息当作封路。",
-    "上述来源结果是为验证选择逻辑构造的答案，不是对真实通知、现场人员或接口速度的测量。"
+    "公开通知只区分有效和过期，不能区分有效期间道路开放还是封闭，最坏路线后悔值仍为321.3米。",
+    "现场核实回答道路状态和有效时间，能分别选择适合每种情景的安全路线，示例中的最坏路线后悔值降到0。",
+    "剩余八秒不够现场核实时，算法保留条件路线与备选，不把待核信息当作封路。",
+    "来源回答和5秒/12秒时延是构造输入，不是实际来源的准确性或响应速度测量。"
   ]
 }
