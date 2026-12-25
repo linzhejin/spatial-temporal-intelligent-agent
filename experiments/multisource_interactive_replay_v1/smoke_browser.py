@@ -43,17 +43,40 @@ def main() -> None:
             raise AssertionError("The adopted closure corridor is not visible")
 
         overview = page.locator("#source-overview")
-        if overview.evaluate("element => element.open"):
-            raise AssertionError("The source overview should stay collapsed at first")
-        overview.locator("summary").click()
+        if not overview.evaluate("element => element.open"):
+            raise AssertionError("The source and method overview should be visible on first open")
         for phrase in (
-            "公开网页与武汉大学通知", "管理登记、现场上报与影像",
-            "高德机动车交通", "识别相同链接并复核转载关系",
-            "高德交通没有参与这条步行路线计算", "路线事实缺口调度",
-            "先比新增字段数，再比时限", "两份材料也不自动视为独立来源",
+            "校园通知与公开网页", "管理登记与现场报告",
+            "现场影像识别", "外部交通与天气",
+            "本页的登记内容为模拟输入", "历史校园照片",
+            "有效时间", "相同链接按一份来源处理",
+            "已确认并采纳的封闭", "增加驾车成本",
+            "独立路线影响尚未隔离",
         ):
             if phrase not in overview.inner_text():
                 raise AssertionError(f"Source overview is missing: {phrase}")
+        if page.locator(".source-card").count() != 4:
+            raise AssertionError("The overview must show four concrete source directions")
+        if page.locator(".source-grid").evaluate(
+                "element => getComputedStyle(element).gridTemplateColumns.split(' ').length") != 4:
+            raise AssertionError("The four source directions did not render as four desktop columns")
+        for href in (
+            "../multisource_unified_case_v1/校园多源约束演示.html",
+            "../amap_readonly_probe_v3/observed_summary.json",
+        ):
+            linked_material = (HERE / href).resolve()
+            if not linked_material.is_file():
+                raise AssertionError(f"A referenced source demonstration is missing: {href}")
+        page.get_by_role("link", name="打开真实照片与模型输出样例").click()
+        if "场景约束" not in page.title():
+            raise AssertionError("The image-source link did not open its local model example")
+        page.go_back(wait_until="load")
+        page.get_by_role("link", name="查看接口实测摘要").click()
+        if page.locator("body").inner_text().find("roads_count") < 0:
+            raise AssertionError("The traffic-source link did not open its sanitized probe summary")
+        page.go_back(wait_until="load")
+        if page.locator(".method-box").count() != 2:
+            raise AssertionError("The common event model and route rules are not both visible")
         scheduler_text = page.locator("#source-scheduler-stages").inner_text()
         if "下一步查询：武汉大学公开通知" not in scheduler_text:
             raise AssertionError("The source scheduler did not render its computed first choice")
@@ -143,7 +166,8 @@ def main() -> None:
             "conflicting source directions stopped before changing the route",
             "expired event returned to the baseline route",
             "reset and playback controls advanced",
-            "source overview distinguishes autonomous, submitted and traffic inputs",
+            "four source directions and their real/simulated evidence boundaries are visible",
+            "common event fields and route-effect rules are visible",
             "source scheduler displays computed selection and manual fallback",
             "source overview stacks cleanly on mobile",
         ],

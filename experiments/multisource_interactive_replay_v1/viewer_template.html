@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>多源线索进入路线决策的过程</title>
+  <title>多源时空约束的接入与路线调度</title>
   <style>
     :root {
       --ink: #e7edf4;
@@ -63,13 +63,22 @@
     .source-overview summary span { color: var(--quiet); font: 10px/1.3 var(--mono); font-weight: 400; }
     .source-overview summary:focus-visible { outline: 2px solid #f5c66e; outline-offset: 2px; }
     .source-overview-body { padding: 0 13px 12px; }
-    .source-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
+    .source-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; }
     .source-card { min-width: 0; padding: 10px 11px; border-top: 2px solid #426276; background: #122638; }
     .source-card:nth-child(2) { border-top-color: var(--amber); }
     .source-card:nth-child(3) { border-top-color: var(--green); }
+    .source-card:nth-child(4) { border-top-color: #8b83bd; }
     .source-card h2 { margin: 0 0 5px; color: #edf2f6; font: 600 14px/1.4 var(--body); }
     .source-card .source-kind { color: #91a8b9; font: 11px/1.4 var(--mono); margin-bottom: 6px; }
     .source-card p { margin: 0; color: #afbfcb; font-size: 13px; line-height: 1.6; }
+    .source-card a { color: #f1c47a; text-decoration-color: #806f4f; text-underline-offset: 2px; }
+    .source-card a:hover { color: #ffe0a8; }
+    .method-model { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 9px; margin-top: 10px; }
+    .method-box { min-width: 0; padding: 10px 11px; border: 1px solid #2b4254; background: #0a1723; }
+    .method-box h3 { margin: 0 0 6px; color: #dce7ee; font-size: 12px; }
+    .method-box p { margin: 0; color: #a9bbc7; font-size: 12px; line-height: 1.6; }
+    .method-box strong { color: #f1c47a; font-weight: 600; }
+    .event-fields { color: #d4e0e8; font-family: var(--mono); font-size: 11px; }
     .source-flow { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; padding: 11px 2px 2px; }
     .source-flow span { color: #d7e2ea; font-size: 12px; line-height: 1.5; }
     .source-flow i { color: #6e8799; font: 11px/1 var(--mono); font-style: normal; }
@@ -170,6 +179,7 @@
     @media (max-width: 1040px) {
       .page { padding: 20px 18px; }
       .workspace { grid-template-columns: minmax(0,1fr) 350px; }
+      .source-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       #campus-map { height: 58vh; min-height: 420px; }
     }
     @media (max-width: 790px) {
@@ -177,6 +187,7 @@
       .workspace { grid-template-columns: 1fr; }
       .source-grid { grid-template-columns: 1fr; }
       .source-flow { align-items: flex-start; }
+      .method-model { grid-template-columns: 1fr; }
       .scheduler-stages { grid-template-columns: 1fr; }
       #campus-map { height: min(60vh, 560px); min-height: 340px; }
       .control-card { min-height: 620px; }
@@ -192,44 +203,60 @@
     <header class="masthead">
       <div>
         <div class="eyebrow">LuoJia · route evidence replay</div>
-        <h1>多源线索进入路线决策的过程</h1>
-        <div class="subhead">同一段校园道路，系统如何分辨转发、核对来源，再决定是否绕行</div>
+        <h1>多源时空约束的接入与路线调度</h1>
+        <div class="subhead">四类信息进入同一条核对流程，再按路段、方向、出行方式和有效时间决定路线</div>
       </div>
-      <div class="evidence-mark">模拟输入 · 算法实算</div>
+      <div class="evidence-mark">接口实测 · 模拟事件 · 算法实算</div>
     </header>
 
-    <details class="source-overview" id="source-overview">
-      <summary>数据来源与进入路线计算的方式 <span>展开查看来源和处理步骤</span></summary>
+    <details class="source-overview" id="source-overview" open>
+      <summary>四类来源如何进入路线计算 <span>来源材料先核对，再决定能否形成路线约束</span></summary>
       <div class="source-overview-body">
         <div class="source-grid">
           <article class="source-card">
-            <h2>公开网页与武汉大学通知</h2>
-            <div class="source-kind">路线关键词触发 · 自动查询</div>
-            <p>路线信息不全时，系统先检查线索里已有的结构字段。公开网页提供原文材料，武汉大学通知还可解析原文明示的有效时段；路段、事件影响、方向和方式仍须补充或复核。</p>
+            <h2>校园通知与公开网页</h2>
+            <div class="source-kind">网页检索 · 文本和日期提取</div>
+            <p>按路线关键词查找原文、发布单位和时间。武大通知可解析公告明确写出的有效时段。一次只读查询曾返回已过期通知，系统将其留作线索，不当作当前封路。</p>
           </article>
           <article class="source-card">
-            <h2>管理登记、现场上报与影像</h2>
-            <div class="source-kind">用户或管理员提交 · 需要复核</div>
-            <p>文字、通知或照片进入线索流程。模型可整理通知字段或产生影像候选；具体路段、方向、出行方式和有效期由人员核对后再发布道路事件。</p>
+            <h2>管理登记与现场报告</h2>
+            <div class="source-kind">管理端登记 · 用户提交</div>
+            <p>接口接收地点、道路情况、方向、出行方式和时间等字段。信息进入待核记录，管理员核实道路和影响后才能发布事件。本页的登记内容为模拟输入。</p>
           </article>
           <article class="source-card">
-            <h2>高德机动车交通</h2>
-            <div class="source-kind">路线规划时读取 · 有效期受限</div>
-            <p>新鲜且匹配到校园有向道路的缓行信息作为驾车路线成本。未匹配时保留未知，不把机动车缓行解释成封路或步行拥堵。</p>
+            <h2>现场影像识别</h2>
+            <div class="source-kind">照片输入 · OCR/视觉模型提取候选</div>
+            <p>模型可从历史校园照片提出围挡、材料等候选；人再核对具体道路、方向和时间。<a href="../multisource_unified_case_v1/校园多源约束演示.html">打开真实照片与模型输出样例</a>。检测候选不等于已确认施工。</p>
+          </article>
+          <article class="source-card">
+            <h2>外部交通与天气</h2>
+            <div class="source-kind">高德道路状态 · 天气接口快照</div>
+            <p>一次交通探测返回 33 条供应商道路，其中 19 条匹配校园驾车路网并形成 6 条缓行成本。天气也进入路线快照，独立路线影响尚未隔离。<a href="../amap_readonly_probe_v3/observed_summary.json">查看接口实测摘要</a>。</p>
           </article>
         </div>
         <div class="source-flow" aria-label="线索处理顺序">
-          <span>识别路线缺口</span><i>→</i><span>调度可用来源</span><i>→</i><span>识别相同链接并复核转载关系</span><i>→</i><span>对齐道路、方向、方式和时段</span><i>→</i><span>复核冲突与道路状态</span><i>→</i><span>重算路线并检查版本</span>
+          <span>识别路线还缺什么</span><i>→</i><span>选择能补缺项的来源</span><i>→</i><span>合并同源材料并发现冲突</span><i>→</i><span>核对路段、方向、方式和时间</span><i>→</i><span>按已核事件调整路线</span><i>→</i><span>行程中按新状态复算</span>
+        </div>
+        <div class="method-model" aria-label="统一事件结构和路线处理规则">
+          <section class="method-box">
+            <h3>统一记录一条道路线索</h3>
+            <p class="event-fields">来源与原文 · 道路和方向 · 出行方式 · 有效时间 · 事件内容 · 核对状态</p>
+            <p>字段齐全只说明材料写到了这些内容。相同链接按一份来源处理；方向或时间矛盾时转人工核对。</p>
+          </section>
+          <section class="method-box">
+            <h3>只让适用且已核的状态进入路线</h3>
+            <p><strong>已确认并采纳的封闭</strong>设为禁行；<strong>新鲜且匹配的驾车缓行</strong>增加驾车成本；待核、冲突、过期或未匹配信息不自动封路。</p>
+          </section>
         </div>
         <section class="scheduler-panel" aria-label="路线事实缺口调度演示">
           <div class="scheduler-heading">
-            <strong>路线事实缺口调度</strong>
-            <span>先比新增字段数，再比时限，最后按来源编号</span>
+            <strong>智能体如何安排下一次查证</strong>
+            <span>优先补更多缺项，再看最长响应时间</span>
           </div>
           <div class="scheduler-stages" id="source-scheduler-stages"></div>
           <p class="scheduler-note" id="source-scheduler-note"></p>
         </section>
-        <p class="source-boundary">本页回放使用模拟通知、现场上报和人工审核，路线由项目校园路网与路线算法实算。高德交通没有参与这条步行路线计算。</p>
+        <p class="source-boundary">本页路线回放中的通知、现场报告、人工核对和道路事件是模拟输入，路线使用项目校园路网和当前算法实算。历史图片推理和高德/天气接口探测分别见链接材料，不是这条步行路线的输入。</p>
       </div>
     </details>
 

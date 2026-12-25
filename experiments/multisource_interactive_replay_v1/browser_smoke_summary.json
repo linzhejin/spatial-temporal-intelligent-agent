@@ -1,7 +1,7 @@
 {
   "status": "passed",
-  "verified_at_utc": "2026-12-25T11:06:43+00:00",
-  "html_sha256": "8c1853dfab313680116149b387ae5788899fd7cb7bc66a63fc33e6fba7d00a2b",
+  "verified_at_utc": "2026-12-25T12:24:39+00:00",
+  "html_sha256": "327491ad91056cc29c6f9d7baed03c2a5a443006e9685fc92a7ce527cf9950f9",
   "opened_from_file_url": true,
   "checks": [
     "embedded graph and computed detour rendered",
@@ -10,7 +10,8 @@
     "conflicting source directions stopped before changing the route",
     "expired event returned to the baseline route",
     "reset and playback controls advanced",
-    "source overview distinguishes autonomous, submitted and traffic inputs",
+    "four source directions and their real/simulated evidence boundaries are visible",
+    "common event fields and route-effect rules are visible",
     "source scheduler displays computed selection and manual fallback",
     "source overview stacks cleanly on mobile"
   ],
