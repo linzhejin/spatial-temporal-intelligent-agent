@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "experiment_id": "terrain-candidate-srtm-v1",
+  "evidence_class": "local SRTM terrain candidates; derived and unverified",
+  "method": "scripts.network.derive_terrain_attributes.derive",
+  "method_version": "terrain_profile_v1",
+  "source": {
+    "product": "NASA/USGS SRTMGL1 Version 3.0, 1 arc-second Global",
+    "distribution": "public distribution; downloaded from the ESA SNAP auxiliary mirror",
+    "mission_period": "February 2000; exact tile acquisition date not established",
+    "file_name": "N30E114.hgt",
+    "local_path_included": false,
+    "sha256": "3e8df4f804e694a0c9e9a98da018c55f4169422a74d4ca838b182ae7d2a19150",
+    "crs": "EPSG:4326",
+    "height": 3601,
+    "width": 3601,
+    "resolution_m": 30.833,
+    "nodata": -32768.0
+  },
+  "inputs": {
+    "graph_path": "data/whu_road_network.graphml",
+    "graph_sha256": "94a5fa3cc4c1c98d97e034eb05c05b68e7d4ae1144a7471791550056dc432a41",
+    "network_version": "c86f37cee99dd9c1ed49d5c1dfce10b57d6c5a43d073c1813a86c74f06bff2ce",
+    "master_path": "data/edge_attribute_master.json",
+    "master_sha256": "983314a9c0c12103c9c5e52c57ff8752c60cedb841730450628eda0ad0db9ec1"
+  },
+  "processing_stats": {
+    "medium": 1446,
+    "low": 13176,
+    "unknown": 0,
+    "nodata": 0,
+    "high_risk": 1040,
+    "facilities": {
+      "bridge": 120,
+      "steps": 216,
+      "tunnel": 44
+    }
+  },
+  "analysis": {
+    "edge_count": 14622,
+    "numeric_grade_count": 14622,
+    "confidence_counts": {
+      "low": 13176,
+      "medium": 1446
+    },
+    "verification_status_counts": {
+      "derived_unverified": 14622
+    },
+    "length_scale_counts": {
+      "under_one_resolution": 8058,
+      "one_to_three_resolutions": 5118,
+      "at_least_three_resolutions": 1446,
+      "unknown_length": 0
+    },
+    "grade_abs_pct_quantiles": {
+      "min": 0.0,
+      "p50": 2.595,
+      "p90": 15.313,
+      "p95": 24.675,
+      "max": 706.09
+    },
+    "grade_p90_pct_quantiles": {
+      "min": 0.0,
+      "p50": 5.56,
+      "p90": 20.781,
+      "p95": 29.234,
+      "max": 706.09
+    },
+    "local_slope_threshold_counts": {
+      "p90_at_least_25_pct": 1040,
+      "p90_at_least_60_pct": 184,
+      "p90_at_least_100_pct": 76
+    },
+    "high_local_slope_low_confidence_count": 922
+  },
+  "application": {
+    "product_master_written": false,
+    "road_annotations_written": false,
+    "production_route_graph_changed": false,
+    "terrain_status": "derived_unverified",
+    "scenery_status": "source_only"
+  },
+  "limitations": [
+    "The approximately 30.8 m posting is too coarse to resolve many short campus edges or steps.",
+    "Large local grade estimates can be raster-cell aliasing and require review; they are not accepted as measured road grades.",
+    "No independent field grade labels were available to estimate error or calibrate the confidence classes.",
+    "The route network contains mixed-source geometry whose redistribution status is not established; this is a local audit only.",
+    "No derived value in this report clears production road-annotation or field-verification gates."
+  ]
+}
