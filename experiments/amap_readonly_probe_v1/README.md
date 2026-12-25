@@ -9,7 +9,7 @@ The observation in `observed_summary.json` records only sanitized fields. It con
 Run a later, separate probe only when explicitly authorized:
 
 ```powershell
-python experiments/amap_readonly_probe_v1/run_probe.py --execute-live
+python -m experiments.amap_readonly_probe_v1.run_probe --execute-live
 ```
 
-The later result is not the historical observation in `observed_summary.json` and must be retained as a separate output.
+The module form keeps the project root on Python's import path. The direct script form does not, so it can fail to import `config` before making a request. The later result is not the historical observation in `observed_summary.json` and must be retained as a separate output. A sanitized live run is recorded in `../amap_readonly_probe_v3/`.
