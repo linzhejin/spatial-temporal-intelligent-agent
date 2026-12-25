@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import networkx as nx
+import psycopg
 from flask import Blueprint, request, jsonify, session, current_app, send_file
 from werkzeug.utils import secure_filename
 
@@ -121,7 +122,9 @@ from api.vision_media_ingest import (
 )
 from agents.parser import parse_query, detect_travel_mode
 from agents.planner import PlannerError
+from agents.chat_context import normalize_chat_context as _normalize_chat_context
 from agents import route_reuse as route_reuse_module
+from agents import conditional_tokens
 from agents.routing_policy import select_route_strategy
 from agents.route_reuse import has_valid_reuse_certificate
 from agents.route_state import (
@@ -130,7 +133,6 @@ from agents.route_state import (
     build_route_state,
     current_data_version,
     current_road_condition_version,
-    route_state_to_context,
     validate_route_state,
 )
 from agents.replan_request import build_replan_tool_request as _replan_tool_request
@@ -153,6 +155,7 @@ from spatial.result_verifier import verify_display_geometry, verify_route_result
 from spatial.amap_poi import navigation_wgs
 from spatial.road_conditions import (
     list_conditions, add_condition, remove_condition, update_condition, review_condition,
+    condition_publication_lock,
     route_condition_notices,
     rebind_vision_condition_edge,
     purge_revoked_conditions, snap_to_edge, nearest_edges, CONDITION_LABELS, CONDITION_EFFECTS,
@@ -779,13 +782,9 @@ def _ensure_network():
 
 
 def _weather_snapshot():
-    """获取实时天气 + 影响标志（带 30 分钟缓存，失败返回 None 不影响主流程）。"""
+    """冻结高德和可选天气模型的来源快照与路线影响。"""
     try:
-        live = weather_mod.fetch_weather_live()
-        if not live:
-            return None
-        impact = weather_mod.classify_weather(live)
-        return {"live": live, "impact": impact}
+        return weather_mod.fetch_weather_snapshot()
     except Exception as e:
         logger.warning("天气快照获取失败: %s", e)
         return None
@@ -805,6 +804,9 @@ def _weather_public(snap):
         "low_visibility": impact["low_visibility"],
         "label": impact["label"],
         "advice": impact["advice"],
+        "providers": snap.get("providers", {}),
+        "route_impact": snap.get("route_impact", {}),
+        "attribution": snap.get("attribution", []),
     }
 
 
@@ -842,6 +844,9 @@ def weather():
         "low_visibility": snap["impact"]["low_visibility"],
         "label": snap["impact"]["label"],
         "advice": snap["impact"]["advice"],
+        "providers": snap.get("providers", {}),
+        "route_impact": snap.get("route_impact", {}),
+        "attribution": snap.get("attribution", []),
     })
 
 
@@ -1193,6 +1198,9 @@ def replan_route():
     """Recompute a route-state change without invoking the LLM."""
     body = request.get_json(silent=True) or {}
     planning_now = time.time()
+    conditional_branch = body.get("conditional_branch")
+    branch_identity = None
+    branch_token_payload = None
     try:
         prior = validate_route_state(body.get("route_state"))
         current_data_version = _current_data_version()
@@ -1200,7 +1208,46 @@ def replan_route():
             raise RouteStateVersionConflict(
                 "路线数据已更新，请按当前地点重新规划"
             )
+        if conditional_branch is not None:
+            if (not isinstance(conditional_branch, dict)
+                    or set(conditional_branch) != {"outcome", "base_route_id", "token"}):
+                return _err("invalid_conditional_branch", "条件路线分支凭据无效。", 400)
+            branch_identity = route_reuse_module.authenticated_proof_identity()
+            branch_token_payload = conditional_tokens.verify_branch_token(
+                conditional_branch.get("token"),
+                prior,
+                conditional_branch.get("outcome"),
+                conditional_branch.get("base_route_id"),
+                proof_identity=branch_identity,
+            )
+            if branch_token_payload is None:
+                return _err(
+                    "conditional_branch_invalid",
+                    "条件路线凭据无效、过期或不属于当前会话；继续沿保底路线。",
+                    409,
+                )
+            change = body.get("change")
+            if (prior.get("route_kind") != "direct"
+                    or not isinstance(change, dict)
+                    or set(change) != {"navigation_progress"}):
+                return _err(
+                    "invalid_conditional_branch_change",
+                    "条件分支只允许从当前定位重算同一条直达行程。",
+                    400,
+                )
         requested = apply_change(prior, body.get("change"))
+        if conditional_branch is not None and any(
+            requested.get(field) != prior.get(field)
+            for field in (
+                "route_kind", "original_query", "end", "via", "itinerary", "tour",
+                "legs", "travel_mode", "hard_constraints", "strategy", "data_version",
+            )
+        ):
+            return _err(
+                "invalid_conditional_branch_change",
+                "条件分支不能更改目的地、方式、策略或已签发的硬约束。",
+                400,
+            )
         if requested["route_kind"] == "itinerary":
             itinerary = requested["itinerary"]
             if itinerary.get("deadline_epoch") is None:
@@ -1220,11 +1267,28 @@ def replan_route():
         requested["strategy"] = decision.as_dict()
         route_conditions = list_conditions(strict=True)
         requested["road_condition_version"] = _current_road_condition_version(route_conditions)
+        if conditional_branch is not None:
+            if prior.get("road_condition_version") != requested["road_condition_version"]:
+                raise RouteStateVersionConflict(
+                    "道路事件版本已更新，条件分支已失效；请使用最新证据重新规划。"
+                )
     except RouteStateVersionConflict as exc:
         return _err("route_state_version_conflict", str(exc), 409)
     except RoadConditionsUnavailableError:
         logger.exception("路况快照不可用，拒绝重新规划")
         return _err("road_conditions_unavailable", "当前路况无法确认，暂时不能可靠重新规划路线", 503)
+    except road_clues.ClueStoreUnavailable:
+        logger.exception("待核线索存储不可用，拒绝执行旧条件分支")
+        return _err(
+            "conditional_branch_evidence_unavailable",
+            "待核线索当前无法读取，保留现有路线；请恢复查询后重新规划。",
+            503,
+        )
+    except RuntimeError:
+        if conditional_branch is not None:
+            logger.exception("条件路线一次性凭据无法持久化")
+            return _err("conditional_branch_storage_unavailable", "无法安全登记本次条件路线选择，继续沿保底路线。", 503)
+        raise
     except ValueError as exc:
         return _err("invalid_route_state", str(exc), 400)
 
@@ -1235,7 +1299,7 @@ def replan_route():
         "query": requested["original_query"], "replan": True,
         "_route_plan_now_epoch": planning_now,
         "_route_conditions_snapshot": route_conditions,
-        "_route_proof_identity": route_reuse_module.authenticated_proof_identity(),
+        "_route_proof_identity": branch_identity or route_reuse_module.authenticated_proof_identity(),
     }
     if (
         body.get("change") == {"refresh_road_conditions": True}
@@ -1288,31 +1352,93 @@ def replan_route():
             or latest_event_version != requested["road_condition_version"]):
         return _err("route_state_version_conflict", "规划期间路网或路况发生变化，请重新更新路线。", 409)
     payload["timings_ms"] = normalize_timings(payload.get("timings_ms"), agent=0.0)
+    if conditional_branch is not None:
+        try:
+            # Validate at the acceptance point, after route calculation has
+            # succeeded. Failed route calculations therefore do not burn the
+            # one-use token. Lock order matches clue adoption and event deletion:
+            # clue store first, then road-condition store. Cooperating writers
+            # cannot change either bound evidence or event versions between the
+            # final check and one-use token consumption.
+            with road_clues.clue_store_lock(), condition_publication_lock():
+                now_epoch = time.time()
+                for binding in branch_token_payload["evidence_bindings"]:
+                    clue = road_clues.get_clue(binding["clue_id"])
+                    current_binding = (
+                        road_clues.execution_binding(clue) if clue is not None else None
+                    )
+                    if (current_binding != binding
+                            or (binding["valid_from_epoch"] is not None
+                                and now_epoch < binding["valid_from_epoch"])
+                            or (binding["valid_to_epoch"] is not None
+                                and now_epoch >= binding["valid_to_epoch"])):
+                        return _err(
+                            "conditional_branch_evidence_stale",
+                            "待核线索已更新、撤销或超出有效时段；保留当前路线，请重新查证并规划。",
+                            409,
+                        )
+                final_conditions = list_conditions(strict=True)
+                final_event_version = _current_road_condition_version(final_conditions)
+                if final_event_version != requested["road_condition_version"]:
+                    return _err(
+                        "route_state_version_conflict",
+                        "规划期间道路事件已更新，条件分支未切换；请按当前状态重新规划。",
+                        409,
+                    )
+                final_data_version = _current_data_version()
+                if final_data_version != requested["data_version"]:
+                    return _err(
+                        "route_state_version_conflict",
+                        "规划期间路网已更新，条件分支未切换；请按当前路网重新规划。",
+                        409,
+                    )
+                if now_epoch >= branch_token_payload["expires_at_epoch"]:
+                    return _err(
+                        "conditional_branch_expired",
+                        "条件查证时间已过，保留当前路线；请重新查证并规划。",
+                        409,
+                    )
+                from storage.conditional_branch_repository import consume_policy_once
+                consumed = consume_policy_once(
+                    (branch_identity or {}).get("database_url"),
+                    policy_id=branch_token_payload["policy_id"],
+                    owner_id=(branch_identity or {}).get("owner_id"),
+                    expires_at_epoch=branch_token_payload["expires_at_epoch"],
+                )
+                if not consumed:
+                    if time.time() >= branch_token_payload["expires_at_epoch"]:
+                        return _err(
+                            "conditional_branch_expired",
+                            "条件查证时间已过，保留当前路线；请重新查证并规划。",
+                            409,
+                        )
+                    return _err(
+                        "conditional_branch_replayed",
+                        "这次条件查证已经处理过；请按当前路线状态重新规划。",
+                        409,
+                    )
+        except road_clues.ClueStoreUnavailable:
+            logger.exception("待核线索存储不可用，拒绝执行旧条件分支")
+            return _err(
+                "conditional_branch_evidence_unavailable",
+                "待核线索当前无法读取，保留现有路线；请恢复查询后重新规划。",
+                503,
+            )
+        except RoadConditionsUnavailableError:
+            logger.exception("路线重算后道路事件快照不可用，拒绝切换")
+            return _err(
+                "road_conditions_unavailable",
+                "道路事件暂时无法确认，未切换条件分支；请保留当前路线并重新核验。",
+                503,
+            )
+        except (RuntimeError, psycopg.Error):
+            logger.exception("条件路线一次性凭据无法持久化")
+            return _err(
+                "conditional_branch_storage_unavailable",
+                "无法安全登记本次条件路线选择；保留当前路线并重新规划。",
+                503,
+            )
     return _ok(payload)
-
-
-def _normalize_chat_context(context):
-    """Use route_state as the source of truth for completed-route continuations."""
-    if not isinstance(context, dict):
-        return context
-    raw_state = context.get("previous_route_state")
-    if not raw_state:
-        return context
-    try:
-        projected = route_state_to_context(raw_state)
-    except (TypeError, ValueError):
-        logger.warning("忽略无效 previous_route_state")
-        clean = dict(context)
-        clean.pop("previous_route_state", None)
-        return clean
-
-    merged = dict(context)
-    merged["previous_route_state"] = projected["previous_route_state"]
-    # A pending ambiguity is newer than the last completed route. Otherwise the
-    # canonical state supplies every legacy parser field from one snapshot.
-    if not isinstance(merged.get("previous_intent"), dict):
-        merged.update(projected)
-    return merged
 
 
 def _legacy_chat_route_fallback(body, query, intent_data, fallback_agent_ms):
@@ -2319,6 +2445,7 @@ def _clue_public(row: dict, *, detail: bool = False) -> dict:
     visible = {
         key: row.get(key) for key in (
             "clue_id", "kind", "trust_level", "status", "summary", "source_label",
+            "source_lineage_id", "source_lineage_basis", "source_independence_status",
             "source_tags", "search_query", "reported_at", "valid_from", "valid_to",
             "draft", "edge_candidates", "condition_ids", "confidence", "need_human",
             "duplicate_of", "vision_job_id", "vision_candidate_index", "location",
@@ -2347,6 +2474,8 @@ def _clue_public(row: dict, *, detail: bool = False) -> dict:
             "media_ref": row.get("media_ref"),
             "review_note": row.get("review_note", ""),
             "audit": row.get("audit") or [],
+            "source_relationship_reviews": road_clues.source_relationship_reviews_for(
+                row.get("clue_id", "")),
             "input_crs": row.get("input_crs"),
             "vision_flags": row.get("vision_flags"),
             "adoption_in_progress": bool(row.get("adoption")),
@@ -2431,9 +2560,38 @@ def _edge_candidates_from_name(G, hint: str, limit: int = 5) -> list:
 
 def _notice_edge_candidates(G, draft: dict) -> list:
     hint = str(draft.get("road_hint") or "").strip()
-    candidates = _edge_candidates_from_name(G, hint) if hint else []
-    if candidates:
-        return candidates[:5]
+    candidates = []
+    if hint:
+        from spatial.road_conditions import _road_name_of
+
+        normalized_hint = re.sub(r"\s+", "", hint).casefold()
+        road_names = {}
+        for _u, _v, _key, data in G.edges(keys=True, data=True):
+            road_name = str(_road_name_of(data) or "").strip()
+            normalized_name = re.sub(r"\s+", "", road_name).casefold()
+            if len(normalized_name) < 2 or normalized_name not in normalized_hint:
+                continue
+            position = normalized_hint.find(normalized_name)
+            road_names.setdefault(normalized_name, (position, road_name))
+
+        hints = [name for _position, name in sorted(road_names.values())]
+        if hints:
+            seen = set()
+            for road_hint in hints:
+                for candidate in _edge_candidates_from_name(G, road_hint):
+                    identity = (
+                        candidate.get("u"), candidate.get("v"), candidate.get("key", 0),
+                    )
+                    if identity not in seen:
+                        seen.add(identity)
+                        candidates.append(candidate)
+                    if len(candidates) >= 12:
+                        return candidates
+        else:
+            candidates = _edge_candidates_from_name(G, hint)
+        if candidates:
+            return candidates[:12]
+
     place = str(draft.get("place") or "").strip()
     if not place:
         return []
@@ -2502,7 +2660,8 @@ def create_manager_clue():
     if not isinstance(body, dict):
         return _err("invalid_json", "请求体必须为合法 JSON", 400)
     kind = body.get("kind")
-    if kind not in {"official_notice", "management_registry", "web", "ugc_report"}:
+    if kind not in {"official_notice", "management_registry", "web", "ugc_report",
+                    "whu_public_notice"}:
         return _err("invalid_kind", "线索来源无效；影像候选请使用 from-vision 入口", 400)
     from api.road_clue_submission import ManagerClueSubmissionDependencies, submit_manager_clue
 
@@ -2600,11 +2759,40 @@ def manager_clue_detail(clue_id):
         return auth_error
     try:
         clue = road_clues.get_clue(clue_id)
+        visible = _clue_public(clue, detail=True) if clue is not None else None
     except ClueStoreUnavailable as error:
         return _clue_failure(error)
     if clue is None:
         return _err("clue_not_found", "线索不存在", 404)
-    return _ok({"clue": _clue_public(clue, detail=True)})
+    return _ok({"clue": visible})
+
+
+@api_bp.route("/manager/clues/<clue_id>/source-relationships", methods=["POST"])
+def review_manager_clue_source_relationship(clue_id):
+    auth_error = _require_admin()
+    if auth_error:
+        return auth_error
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return _err("invalid_json", "请求体必须为合法 JSON", 400)
+    try:
+        road_clues.review_source_relationship(
+            clue_id,
+            body.get("other_clue_id"),
+            status=body.get("status"),
+            note=body.get("note"),
+            actor=_admin_identity() or "unknown",
+        )
+        left = road_clues.get_clue(clue_id)
+        right = road_clues.get_clue(str(body.get("other_clue_id") or ""))
+        relationship = road_clues.source_relationships([left, right])[0]
+    except KeyError:
+        return _err("clue_not_found", "线索不存在", 404)
+    except ClueStoreUnavailable as error:
+        return _clue_failure(error)
+    except (TypeError, ValueError) as error:
+        return _err("invalid_source_relationship", str(error), 400)
+    return _ok({"relationship": relationship})
 
 
 @api_bp.route("/manager/clues/<clue_id>", methods=["PATCH"])

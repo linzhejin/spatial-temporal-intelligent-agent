@@ -8,6 +8,7 @@ const routeState = require('../../static/js/route-state.js');
 // exposing lexical functions here avoids shipping test hooks in the application.
 function harness(storage = new Map(), nativeSession = null) {
     const bubbles = [], rendered = [], candidateRenders = [], clarifyRenders = [], comparisonRenders = [], requests = [], userBubbles = [];
+    const documentListeners = new Map(), windowListeners = new Map();
     let clears = 0, stopped = 0, locationCalls = 0, reloads = 0;
     const localStorage = {
         getItem: k => storage.get(k) ?? null,
@@ -43,13 +44,19 @@ function harness(storage = new Map(), nativeSession = null) {
         console, AbortController, setTimeout, clearTimeout, setInterval, clearInterval,
         localStorage, navigator: { userAgent: 'desktop', platform: 'Win32' },
         window: { localStorage, sessionStorage, WHURouteState: routeState, location: { reload: () => { reloads++; } },
+            addEventListener(name, fn) { const list = windowListeners.get(name) || []; list.push(fn); windowListeners.set(name, list); },
+            removeEventListener(name, fn) { windowListeners.set(name, (windowListeners.get(name) || []).filter(item => item !== fn)); },
             WhuWalkerSession: nativeSession ? { getId: () => nativeSession } : undefined },
-        document: { readyState: 'loading', body: { classList: { add: noop, remove: noop, toggle: noop } }, addEventListener: noop, querySelectorAll: () => [],
+        document: { readyState: 'loading', visibilityState: 'visible', body: { classList: { add: noop, remove: noop, toggle: noop } },
+            addEventListener(name, fn) { const list = documentListeners.get(name) || []; list.push(fn); documentListeners.set(name, list); },
+            removeEventListener(name, fn) { documentListeners.set(name, (documentListeners.get(name) || []).filter(item => item !== fn)); },
+            querySelectorAll: () => [],
             createElement: tag => ({ tagName: tag.toUpperCase(), parentNode: null, dataset: {}, children: [], textContent: '', disabled: false,
                 setAttribute: noop,
                 addEventListener(name, fn) { this['on' + name] = fn; },
                 appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
-                querySelectorAll: () => [] }), getElementById: id => {
+            querySelectorAll: () => [] }), getElementById: id => {
+            if (id === 'nav-road-condition-update-notice' && !elements.has(id)) return null;
             if (!elements.has(id)) elements.set(id, element()); return elements.get(id);
         } },
         boundaries: {
@@ -129,6 +136,8 @@ function harness(storage = new Map(), nativeSession = null) {
             bindMapPointRemoval: bindMapPointRemoval,
             setMapPoint: setMapPoint,
             refreshPage: refreshPage,
+            startRoadConditionVersionMonitor: roadConditionFlow.startRoadConditionVersionMonitor,
+            stopRoadConditionVersionMonitor: roadConditionFlow.stopRoadConditionVersionMonitor,
             setTravelMode: setTravelMode,
             checkRoadConditionVersion: roadConditionFlow.checkRouteConditionVersion,
             loadRoadConditions: loadAndRenderRoadConditions,
@@ -152,6 +161,8 @@ function harness(storage = new Map(), nativeSession = null) {
     })();`, context);
     context.app.state.productMode = 'planning';
     return { ...context.app, context, bubbles, rendered, candidateRenders, clarifyRenders, comparisonRenders, requests, userBubbles, storage, elements,
+        dispatchDocument: name => (documentListeners.get(name) || []).slice().forEach(fn => fn()),
+        dispatchWindow: name => (windowListeners.get(name) || []).slice().forEach(fn => fn()),
         clearCount: () => clears, stopCount: () => stopped, locationCount: () => locationCalls,
         reloadCount: () => reloads };
 }
@@ -694,7 +705,7 @@ test('route overview explains the query cutoff and unknown-result fallback', () 
 
     assert.match(summary, /共同路段前进，同时核实/);
     assert.match(summary, /导航开始后约 2 分钟内/);
-    assert.match(summary, /确认开放后采用“确认开放路线”路线/);
+    assert.match(summary, /收到现场“可通行”报告后采用“确认开放路线”路线/);
     assert.match(summary, /未知或超时备选/);
     assert.match(summary, /保底路线按当前估时可在/);
 });
@@ -710,15 +721,53 @@ test('route overview discloses when an infeasible verified-open branch stays on 
             fallback_label: '安全绕行',
             evidence_basis: {
                 status: 'unverified_hypothesis', road_name: 'East Road',
+                source_lineage_ids: ['source-a', 'source-b'],
+                source_relationships: [{ status: 'unknown' }],
             },
             branches: [{ label: '直行路线', observation_outcome: 'verified_open', action: 'follow_fallback' }],
         },
     });
 
-    assert.match(summary, /确认开放后仍沿“安全绕行”保底路线/);
+    assert.match(summary, /收到现场“可通行”报告后仍沿“安全绕行”保底路线/);
     assert.match(summary, /该情景模型估时不满足到达时限/);
     assert.match(summary, /East Road.*待核实线索预先计算/);
-    assert.match(summary, /不代表道路已经封闭/);
+    assert.match(summary, /来源审核不会自动确认封闭/);
+    assert.match(summary, /来源关系尚未核实/);
+    assert.match(summary, /道路状态仍待核实/);
+});
+
+test('conditional route copy reflects audited source relations without confirming road state', () => {
+    const summarize = (source_relationships, source_lineage_ids) => {
+        const h = harness();
+        return h.buildRouteSummary({
+            start: { name: '桂园' }, end: { name: '教三' }, mode: 'walk',
+            recommended_length_m: 800, duration_min: 10,
+            conditional_execution_policy: {
+                status: 'ready', query: '前方道路是否开放？',
+                shared_prefix_edge_count: 1, observation_cutoff_after_start_s: 60,
+                fallback_label: '安全绕行',
+                evidence_basis: {
+                    status: 'unverified_hypothesis', road_name: 'East Road',
+                    source_lineage_ids,
+                    source_relationships,
+                },
+            },
+        });
+    };
+
+    const unknown = summarize([{ status: 'unknown' }], ['source-a', 'source-b']);
+    assert.match(unknown, /来源关系尚未核实/);
+    assert.match(unknown, /道路状态仍待核实/);
+    assert.doesNotMatch(unknown, /来源关系已核实为独立/);
+
+    const sameSource = summarize([{ status: 'known_same_source' }], ['source-a']);
+    assert.match(sameSource, /同一来源|同源/);
+    assert.match(sameSource, /道路状态仍待核实/);
+
+    const independent = summarize([{ status: 'independent_verified' }], ['source-a', 'source-b']);
+    assert.match(independent, /来源关系已由人工核实为独立/);
+    assert.match(independent, /道路状态仍待核实/);
+    assert.doesNotMatch(independent, /来源独立性尚未核实/);
 });
 
 test('conditional route confirmation switches the visible and saved route to its precomputed branch', () => {
@@ -734,6 +783,10 @@ test('conditional route confirmation switches the visible and saved route to its
         status: 'ready', query: '前方道路是否开放？', fallback_label: '安全绕行',
         evidence_basis: {
             status: 'unverified_hypothesis', road_name: 'East Road',
+            time_window_assessment: {
+                status: 'estimated_no_overlap', eta_is_estimate: true,
+                field_truth_verified: false,
+            },
         },
         shared_prefix_edge_count: 1, shared_prefix_distance_m: 90,
         observation_cutoff_after_start_s: 80,
@@ -760,7 +813,14 @@ test('conditional route confirmation switches the visible and saved route to its
     assert.equal(h.elements.get('conditional-route-card').hidden, false);
     assert.match(h.elements.get('conditional-route-copy').textContent, /共同路段前进/);
     assert.match(h.elements.get('conditional-route-copy').textContent, /待核实线索生成/);
-    assert.match(h.elements.get('conditional-route-copy').textContent, /不代表道路已经封闭/);
+    assert.match(h.elements.get('conditional-route-copy').textContent, /来源审核不会自动确认封闭/);
+    assert.match(h.elements.get('conditional-route-copy').textContent, /时间窗不重叠/);
+    assert.match(h.elements.get('conditional-route-copy').textContent, /不代表道路已确认开放/);
+
+    policy.evidence_basis.time_window_assessment.status = 'estimated_overlap';
+    h.updateConditionalRouteControls(fallback);
+    assert.match(h.elements.get('conditional-route-copy').textContent, /时间窗有重叠/);
+    assert.match(h.elements.get('conditional-route-copy').textContent, /ETA 未校准/);
 
     h.conditionalRouteClick({
         target: { closest: () => ({ getAttribute: () => 'verified_open' }) },
@@ -769,10 +829,25 @@ test('conditional route confirmation switches the visible and saved route to its
 
     assert.equal(h.state.latestRoute.route_state.route_id, 'open-route');
     assert.equal(h.state.latestRoute.conditional_execution_policy.selected_outcome, 'verified_open');
+    assert.equal(
+        h.state.latestRoute.conditional_execution_policy.observation_record.source,
+        'manual_user_report',
+    );
+    assert.equal(
+        h.state.latestRoute.conditional_execution_policy.observation_record.truth_status,
+        'user_report_not_independently_verified',
+    );
     assert.equal(h.state.routeStore.current().route_id, 'open-route');
     assert.equal(h.rendered.at(-1).route_state.route_id, 'open-route');
     h.updateConditionalRouteControls(h.state.latestRoute);
-    assert.doesNotMatch(h.elements.get('conditional-route-copy').textContent, /待核实线索生成/);
+    assert.match(h.elements.get('conditional-route-copy').textContent, /目前只有一条线索/);
+    assert.match(h.elements.get('conditional-route-copy').textContent, /道路状态仍待核实/);
+    policy.evidence_basis.source_lineage_ids = ['source-a', 'source-b'];
+    policy.evidence_basis.source_relationships = [{ status: 'independent_verified' }];
+    h.updateConditionalRouteControls(h.state.latestRoute);
+    assert.match(h.elements.get('conditional-route-copy').textContent, /来源关系已由人工核实为独立/);
+    assert.match(h.elements.get('conditional-route-copy').textContent, /道路状态仍待核实/);
+    assert.doesNotMatch(h.elements.get('conditional-route-copy').textContent, /尚未核实/);
     assert.deepEqual(outcomeButtons.map(button => button.disabled), [false, false, false]);
 });
 
@@ -2421,7 +2496,7 @@ test('road report refuses to publish before the route effect and mode are select
     assert.match(get('road-report-hint').textContent, /明确选择仅提示、缓行或封路/);
 });
 
-test('route preview suppresses unrelated road changes and only checks once per version', async () => {
+test('unrelated road changes update a server-rechecked route snapshot once without claiming route impact', async () => {
     const h = harness();
     const original = {
         ...existingRoute(), route_id: 'before-road-change',
@@ -2465,9 +2540,16 @@ test('route preview suppresses unrelated road changes and only checks once per v
     await h.checkRoadConditionVersion();
     await h.checkRoadConditionVersion();
 
-    assert.equal(notice.hidden, true);
+    assert.equal(notice.hidden, false);
+    assert.match(notice.textContent, /服务端重核后仍推荐沿用当前路线/);
+    assert.doesNotMatch(notice.textContent, /珞珈山北路/);
+    const update = notice.children.find(child => child.dataset.action === 'accept-road-condition-preview');
+    assert.ok(update);
+    assert.equal(update.textContent, '更新路线核验状态');
     assert.equal(calls.filter(call => call.url === '/api/route/replan').length, 1);
     assert.equal(h.state.routeStore.current().route_id, original.route_id);
+    await update.onclick();
+    assert.equal(h.state.routeStore.current().route_id, 'preview');
 });
 
 test('fresh drive-traffic changes produce a route preview that needs user acceptance', async () => {
@@ -2570,6 +2652,171 @@ test('multimodal route polling includes traffic when a remaining leg uses drivin
     await h.checkRoadConditionVersion();
 
     assert.deepEqual(calls, ['/api/road-conditions?version_only=1&include_live_traffic=1']);
+});
+
+test('an unrelated event-version update refreshes server state without restoring old branch credentials', async () => {
+    const h = harness();
+    const original = { ...existingRoute(), route_id: 'unrelated-event-source',
+        road_condition_version: 'roads-old', data_version: 'graph-current' };
+    h.state.routeStore.replace(original);
+    h.state.latestRoute = {
+        route_state: original,
+        recommended: [[114.35, 30.53], [114.36, 30.54]],
+        recommended_edge_ids: [[1, 2, 0]],
+        route_events: [],
+        conditional_execution_policy: { status: 'ready', branch_tokens: { verified_open: 'old-token' } },
+    };
+    const refreshed = {
+        route_state: { ...original, route_id: 'server-rechecked-route', road_condition_version: 'roads-new' },
+        recommended: [[114.35, 30.53], [114.36, 30.54]],
+        recommended_edge_ids: [[1, 2, 0]],
+        route_events: [],
+    };
+    const calls = [];
+    h.setRawApi(async (url, body) => {
+        calls.push({ url, body });
+        if (url === '/api/road-conditions?version_only=1&include_route_data_version=1') {
+            return { active_event_version: 'roads-new', data_version: 'graph-current' };
+        }
+        if (url === '/api/route/replan') return refreshed;
+        throw new Error('unexpected request ' + url);
+    });
+
+    await h.checkRoadConditionVersion();
+    await h.checkRoadConditionVersion();
+
+    const notice = h.context.document.getElementById('road-condition-update-notice');
+    assert.match(notice.textContent, /服务端重核后仍推荐沿用当前路线/);
+    const update = notice.children.find(child => child.dataset.action === 'accept-road-condition-preview');
+    assert.ok(update);
+    assert.equal(update.textContent, '更新路线核验状态');
+    assert.equal(h.state.routeStore.current().route_id, 'unrelated-event-source');
+    assert.equal(calls.filter(call => call.url === '/api/route/replan').length, 1);
+
+    await update.onclick();
+    assert.equal(h.state.routeStore.current().route_id, 'server-rechecked-route');
+    assert.equal(h.state.latestRoute.conditional_execution_policy, undefined);
+    assert.equal(h.state.conditionalRouteStale, null);
+});
+
+test('route-data version changes disable old-snapshot reuse and request a new route from current position', async () => {
+    const h = harness();
+    const original = { ...existingRoute(), route_id: 'old-graph-route',
+        road_condition_version: 'roads-same', data_version: 'graph-old' };
+    h.state.routeStore.replace(original);
+    h.state.latestRoute = { route_state: original, recommended: [[1, 2], [2, 3]],
+        recommended_edge_ids: [[1, 2, 0]], route_events: [] };
+    const calls = [];
+    h.setRawApi(async url => {
+        calls.push(url);
+        if (url === '/api/road-conditions?version_only=1&include_route_data_version=1') {
+            return { active_event_version: 'roads-same', data_version: 'graph-new' };
+        }
+        throw new Error('an old graph route must not be sent to replan');
+    });
+
+    await h.checkRoadConditionVersion();
+
+    const notice = h.context.document.getElementById('road-condition-update-notice');
+    assert.match(notice.textContent, /路网数据已更新/);
+    assert.match(notice.textContent, /当前路线状态待确认/);
+    assert.equal(notice.children.length, 0);
+    assert.deepEqual(calls, ['/api/road-conditions?version_only=1&include_route_data_version=1']);
+    assert.equal(h.state.routeStore.current().route_id, 'old-graph-route');
+});
+
+test('drive traffic soft-cost updates can refresh an unchanged route snapshot', async () => {
+    const h = harness();
+    const original = { ...existingRoute(), route_id: 'drive-same-path', travel_mode: 'drive',
+        road_condition_version: 'roads-same', data_version: 'graph-current' };
+    h.state.routeStore.replace(original);
+    h.state.latestRoute = { route_state: original,
+        live_traffic: { status: 'ok', condition_version: 'traffic-before' },
+        recommended: [[114.35, 30.53], [114.36, 30.54]],
+        recommended_edge_ids: [[1, 2, 0]], route_events: [] };
+    let reads = 0;
+    const refreshed = {
+        route_state: { ...original, route_id: 'drive-rechecked-route' },
+        live_traffic: { status: 'ok', condition_version: 'traffic-after' },
+        recommended: [[114.35, 30.53], [114.36, 30.54]],
+        recommended_edge_ids: [[1, 2, 0]], route_events: [],
+    };
+    h.setRawApi(async (url) => {
+        if (url === '/api/road-conditions?version_only=1&include_route_data_version=1&include_live_traffic=1') {
+            reads += 1;
+            return { active_event_version: 'roads-same', data_version: 'graph-current',
+                live_traffic_status: 'ok', live_traffic_version: 'traffic-after' };
+        }
+        if (url === '/api/route/replan') return refreshed;
+        throw new Error('unexpected request ' + url);
+    });
+
+    await h.checkRoadConditionVersion();
+    const notice = h.context.document.getElementById('road-condition-update-notice');
+    assert.match(notice.textContent, /服务端重核后仍推荐沿用当前路线/);
+    const accept = notice.children.find(child => child.dataset.action === 'accept-road-condition-preview');
+    await accept.onclick();
+    assert.equal(reads, 2);
+    assert.equal(h.state.routeStore.current().route_id, 'drive-rechecked-route');
+    assert.equal(h.state.latestRoute.live_traffic.condition_version, 'traffic-after');
+});
+
+test('stale drive traffic data blocks cached conditional choices without treating it as a closure', async () => {
+    const h = harness();
+    const original = { ...existingRoute(), route_id: 'drive-stale-soft-cost', travel_mode: 'drive',
+        road_condition_version: 'roads-same', data_version: 'graph-current' };
+    h.state.routeStore.replace(original);
+    h.state.latestRoute = {
+        route_state: original,
+        live_traffic: { status: 'ok', condition_version: 'traffic-before' },
+        recommended: [[114.35, 30.53], [114.36, 30.54]], route_events: [],
+        conditional_execution_policy: { status: 'ready', fallback_label: '保底路线',
+            route_options: { '保底路线': {} }, branches: [] },
+    };
+    const calls = [];
+    h.setRawApi(async url => {
+        calls.push(url);
+        if (url === '/api/road-conditions?version_only=1&include_route_data_version=1&include_live_traffic=1') {
+            return { active_event_version: 'roads-same', data_version: 'graph-current',
+                live_traffic_status: 'stale' };
+        }
+        throw new Error('unexpected request ' + url);
+    });
+
+    await h.checkRoadConditionVersion();
+
+    const notice = h.context.document.getElementById('road-condition-update-notice');
+    assert.match(notice.textContent, /交通状态未知/);
+    assert.match(notice.textContent, /不代表道路畅通或封闭/);
+    assert.equal(h.state.roadConditionMonitorHadError, true);
+    assert.equal(h.elements.get('conditional-route-card').hidden, true);
+    assert.equal(h.state.roadConditionPendingPreview, null);
+    assert.deepEqual(calls, [
+        '/api/road-conditions?version_only=1&include_route_data_version=1&include_live_traffic=1',
+    ]);
+});
+
+test('walking route checks do not request or inherit motor-traffic status', async () => {
+    const h = harness();
+    const original = { ...existingRoute(), route_id: 'walking-no-traffic', travel_mode: 'walk',
+        road_condition_version: 'roads-same', data_version: 'graph-current' };
+    h.state.routeStore.replace(original);
+    h.state.latestRoute = { route_state: original, recommended: [[1, 2], [2, 3]], route_events: [] };
+    const calls = [];
+    h.setRawApi(async url => {
+        calls.push(url);
+        if (url === '/api/road-conditions?version_only=1&include_route_data_version=1') {
+            return { active_event_version: 'roads-same', data_version: 'graph-current',
+                live_traffic_status: 'stale' };
+        }
+        throw new Error('unexpected request ' + url);
+    });
+
+    await h.checkRoadConditionVersion();
+
+    assert.deepEqual(calls, ['/api/road-conditions?version_only=1&include_route_data_version=1']);
+    assert.equal(h.state.conditionalRouteStale, null);
+    assert.equal(h.context.document.getElementById('road-condition-update-notice').hidden, true);
 });
 
 test('a drive preview is discarded if the provider state changes during route search', async () => {
@@ -2860,7 +3107,8 @@ test('a failed road-change replan keeps the current route and offers a retry', a
 
     const notice = h.context.document.getElementById('road-condition-update-notice');
     assert.equal(h.state.routeStore.current().route_id, 'still-usable');
-    assert.match(notice.textContent, /原路线仍保留/);
+    assert.match(notice.textContent, /当前路线状态待确认/);
+    assert.match(notice.textContent, /请勿继续进入可能受影响的路段/);
     assert.equal(notice.children[0].dataset.action, 'retry-road-condition-preview');
 });
 
@@ -2926,6 +3174,160 @@ test('a road-condition version check error keeps the current route and offers a 
     assert.equal(notice.hidden, false);
     assert.match(notice.textContent, /暂时无法查询最新路况/);
     assert.equal(notice.children[0].dataset.action, 'retry-road-condition-preview');
+});
+
+test('road version monitoring pauses while hidden and ignores a late response until visible again', async () => {
+    const h = harness();
+    const original = { ...existingRoute(), route_id: 'monitor-route', road_condition_version: 'roads-old' };
+    h.state.routeStore.replace(original);
+    h.state.latestRoute = {
+        route_state: original,
+        recommended: [[1, 2], [2, 3]],
+        recommended_edge_ids: [[1, 2, 0]],
+        route_events: [],
+    };
+    let resolveFirst;
+    let signalFirstRead;
+    let signalSecondRead;
+    const firstRead = new Promise(resolve => { signalFirstRead = resolve; });
+    const secondRead = new Promise(resolve => { signalSecondRead = resolve; });
+    const calls = [];
+    h.setRawApi(async url => {
+        calls.push(url);
+        if (url !== '/api/road-conditions?version_only=1') throw new Error('unexpected request ' + url);
+        if (calls.length === 1) {
+            signalFirstRead();
+            return new Promise(resolve => { resolveFirst = resolve; });
+        }
+        signalSecondRead();
+        return { active_event_version: 'roads-old' };
+    });
+
+    try {
+        h.startRoadConditionVersionMonitor();
+        await firstRead;
+        assert.equal(calls.length, 1);
+        h.context.document.visibilityState = 'hidden';
+        h.dispatchDocument('visibilitychange');
+        resolveFirst({ active_event_version: 'roads-new' });
+        await new Promise(resolve => setImmediate(resolve));
+
+        assert.equal(calls.filter(url => url === '/api/route/replan').length, 0);
+        assert.equal(h.state.routeStore.current().route_id, 'monitor-route');
+
+        h.context.document.visibilityState = 'visible';
+        h.dispatchWindow('pageshow');
+        await secondRead;
+        assert.equal(calls.length, 2);
+        assert.equal(h.state.routeStore.current().route_id, 'monitor-route');
+    } finally {
+        if (typeof h.stopRoadConditionVersionMonitor === 'function') h.stopRoadConditionVersionMonitor();
+        else if (h.state.roadConditionMonitorTimer) clearInterval(h.state.roadConditionMonitorTimer);
+    }
+});
+
+test('late route previews are discarded, retried after resume, and never overlap route requests', async () => {
+    const h = harness();
+    const original = { ...existingRoute(), route_id: 'late-preview-route', road_condition_version: 'roads-old' };
+    h.state.routeStore.replace(original);
+    h.state.latestRoute = { route_state: original, recommended: [[1, 2], [2, 3]],
+        recommended_edge_ids: [[1, 2, 0]], route_events: [] };
+    let resolveFirstPreview;
+    let signalFirstRoute;
+    let signalSecondRoute;
+    let signalFirstVersion;
+    let signalSecondVersion;
+    const firstRouteStarted = new Promise(resolve => { signalFirstRoute = resolve; });
+    const secondRouteStarted = new Promise(resolve => { signalSecondRoute = resolve; });
+    const firstVersionRead = new Promise(resolve => { signalFirstVersion = resolve; });
+    const secondVersionRead = new Promise(resolve => { signalSecondVersion = resolve; });
+    let versionReads = 0, routeReads = 0, inFlight = 0, maxInFlight = 0;
+    const preview = number => ({
+        route_state: { ...original, route_id: 'late-preview-' + number, road_condition_version: 'roads-new' },
+        recommended: [[1, number + 3], [number + 3, 3]],
+        recommended_edge_ids: [[1, number + 3, 0], [number + 3, 3, 0]],
+        route_events: [{ id: 'changed-' + number, road_name: '待核路段', action: 'notice' }],
+    });
+    h.setRawApi(async url => {
+        if (url === '/api/road-conditions?version_only=1') {
+            versionReads += 1;
+            (versionReads === 1 ? signalFirstVersion : signalSecondVersion)();
+            return { active_event_version: 'roads-new' };
+        }
+        if (url === '/api/route/replan') {
+            routeReads += 1;
+            (routeReads === 1 ? signalFirstRoute : signalSecondRoute)();
+            inFlight += 1;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            if (routeReads === 1) {
+                return new Promise(resolve => { resolveFirstPreview = value => { inFlight -= 1; resolve(value); }; });
+            }
+            inFlight -= 1;
+            return preview(routeReads);
+        }
+        throw new Error('unexpected request ' + url);
+    });
+
+    try {
+        h.startRoadConditionVersionMonitor();
+        await firstVersionRead;
+        await firstRouteStarted;
+        assert.equal(routeReads, 1);
+        h.context.document.visibilityState = 'hidden';
+        h.dispatchDocument('visibilitychange');
+        h.dispatchWindow('pagehide');
+        resolveFirstPreview(preview(1));
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(h.state.routeStore.current().route_id, 'late-preview-route');
+        assert.equal(h.state.roadConditionPendingPreview, null);
+
+        h.context.document.visibilityState = 'visible';
+        h.dispatchWindow('pageshow');
+        await secondVersionRead;
+        await secondRouteStarted;
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(routeReads, 2, JSON.stringify({ routeReads, versionReads,
+            inFlight: h.state.roadConditionMonitorInFlight,
+            stale: h.state.conditionalRouteStale,
+            previewKey: h.state.roadConditionMonitorLastPreviewKey,
+            timerSet: h.state.roadConditionMonitorTimer != null }));
+        assert.equal(versionReads, 2);
+        assert.equal(maxInFlight, 1);
+        assert.equal(h.state.routeStore.current().route_id, 'late-preview-route');
+        assert.equal(h.state.roadConditionPendingPreview.result.route_state.route_id, 'late-preview-2');
+    } finally {
+        if (typeof h.stopRoadConditionVersionMonitor === 'function') h.stopRoadConditionVersionMonitor();
+        else if (h.state.roadConditionMonitorTimer) clearInterval(h.state.roadConditionMonitorTimer);
+    }
+});
+
+test('unreliable navigation position keeps route state unverified and deduplicates voice warning', async () => {
+    const h = harness();
+    const original = { ...existingRoute(), route_id: 'no-fix-route', road_condition_version: 'roads-old' };
+    h.state.routeStore.replace(original);
+    h.state.latestRoute = { route_state: original, recommended: [[1, 2], [2, 3]],
+        recommended_edge_ids: [[1, 2, 0]], route_events: [] };
+    h.context.window.WhuWalkerNavigation = { isActive: () => true, getReplanProgress: () => null };
+    const spoken = [];
+    h.context.window.WhuWalkerVoiceOutput = { speak: (message, options) => spoken.push({ message, options }) };
+    let replans = 0;
+    h.setRawApi(async url => {
+        if (url === '/api/road-conditions?version_only=1') return { active_event_version: 'roads-new' };
+        if (url === '/api/route/replan') replans += 1;
+        throw new Error('unreliable GPS must block route replan');
+    });
+
+    await h.checkRoadConditionVersion();
+    await h.checkRoadConditionVersion();
+
+    const notice = h.context.document.getElementById('road-condition-update-notice');
+    assert.match(notice.textContent, /定位不新鲜/);
+    assert.match(notice.textContent, /当前路线状态待确认/);
+    assert.match(notice.textContent, /请勿继续进入可能受影响的路段/);
+    assert.equal(replans, 0);
+    assert.equal(spoken.length, 1);
+    assert.equal(spoken[0].options.priority, 'high');
+    assert.equal(h.state.routeStore.current().route_id, 'no-fix-route');
 });
 
 test('route with next-stage place choices keeps the same task open', async () => {

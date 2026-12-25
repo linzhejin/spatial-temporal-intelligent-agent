@@ -1,0 +1,14 @@
+{
+  "version": "campus-network-route-replay-v2",
+  "evidence_class": "real local campus network graph; all road events are simulated",
+  "mode": "walk",
+  "strategy": "shortest",
+  "departure_epoch": 1800000000,
+  "target_edge_fraction": 0.5,
+  "cases": [
+    {"case_id": "west_to_central", "start_node": 286074435, "end_node": 13510725038},
+    {"case_id": "central_to_north", "start_node": 13510725038, "end_node": 13732671522},
+    {"case_id": "west_to_north", "start_node": 286074435, "end_node": 13732671522},
+    {"case_id": "science_area_short", "start_node": 979935925, "end_node": 979935996}
+  ]
+}

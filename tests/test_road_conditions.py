@@ -2028,6 +2028,28 @@ class TestRoadConditionAPI:
         assert after["active_event_version"] != before["active_event_version"]
         assert "conditions" not in after
 
+    def test_public_road_condition_version_changes_when_event_is_removed(self, client, G):
+        before = client.get("/api/road-conditions?version_only=1").get_json()["data"]
+        lng, lat = _mid_12_gcj(G)
+        created = client.post("/api/road-conditions", json={
+            "type": "event", "action": "closure", "affected_modes": ["walk"],
+            "name": "撤销后版本恢复验收", "lng": lng, "lat": lat,
+        }, headers={"X-Admin-Token": "test-token-xyz"})
+        assert created.status_code == 201, created.get_json()
+        condition_id = created.get_json()["data"]["condition"]["id"]
+        published = client.get("/api/road-conditions?version_only=1").get_json()["data"]
+        assert published["active_event_version"] != before["active_event_version"]
+
+        removed = client.delete(
+            f"/api/road-conditions/{condition_id}",
+            headers={"X-Admin-Token": "test-token-xyz"},
+        )
+
+        assert removed.status_code == 200
+        restored = client.get("/api/road-conditions?version_only=1").get_json()["data"]
+        assert restored["active_event_version"] != published["active_event_version"]
+        assert client.get("/api/road-conditions").get_json()["data"]["count"] == 0
+
     def test_version_endpoint_can_report_fresh_drive_traffic_state(self, client, G, monkeypatch):
         from types import SimpleNamespace
 

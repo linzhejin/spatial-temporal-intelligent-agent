@@ -1,0 +1,182 @@
+{
+  "version": "conditional-policy-replay-v1",
+  "evidence_class": "synthetic only; not a field or supplier evaluation",
+  "cases_denominator": 15,
+  "comparison_scope": {
+    "shared_event_stream": "same hand-authored synthetic user-report event per case",
+    "shared_response_cutoff": "production absolute response deadline relative to departure, or common-prefix fallback cutoff",
+    "query_cost_and_latency": "unmodeled",
+    "efficiency_comparison": "not fair; no policy superiority claim is supported",
+    "adopted_event_baseline": "separate evidence availability; behavior reference only"
+  },
+  "input_fingerprints": {
+    "scenario_file": {
+      "path": "experiments/conditional_policy_replay_v1/scenarios.json",
+      "sha256": "1554107c8a2118b18d029c3bdae28aaeac9061420d9d1761183581c66aab853d"
+    },
+    "replay_script": {
+      "path": "experiments/conditional_policy_replay_v1/run_replay.py",
+      "sha256": "70b74f21e7971ae5e5341f272f73df880625ef52e06ee7b1834d74b3f6d74ac3"
+    },
+    "production_scheduler": {
+      "path": "agents/conditional_execution.py",
+      "sha256": "9d42c116a80208b3474809459b0fe7ab727d723712118fed60abeefa08f79487"
+    }
+  },
+  "policies": {
+    "ablation_budget_zero": {
+      "denominator_cases": 15,
+      "rows_including_blocked_failures": 15,
+      "manual_query_attempts": 0,
+      "server_replan_attempts": 0,
+      "unsafe_open_routes": 0,
+      "fallback_when_truth_open": 9,
+      "unreachable_cases": 1,
+      "schedule_status_counts": {
+        "budget_exhausted": 11,
+        "fallback_route_unreachable": 1,
+        "not_needed": 2,
+        "source_or_scope_conflict": 1
+      }
+    },
+    "ablation_thresholds_zero": {
+      "denominator_cases": 15,
+      "rows_including_blocked_failures": 15,
+      "manual_query_attempts": 12,
+      "server_replan_attempts": 6,
+      "unsafe_open_routes": 1,
+      "fallback_when_truth_open": 4,
+      "unreachable_cases": 1,
+      "schedule_status_counts": {
+        "fallback_route_unreachable": 1,
+        "manual_optional": 2,
+        "not_needed": 1,
+        "predeparture_only": 1,
+        "scheduled": 9,
+        "source_or_scope_conflict": 1
+      }
+    },
+    "adopted_events_only": {
+      "denominator_cases": 15,
+      "rows_including_blocked_failures": 15,
+      "manual_query_attempts": 0,
+      "server_replan_attempts": 0,
+      "unsafe_open_routes": 0,
+      "fallback_when_truth_open": 9,
+      "unreachable_cases": 1,
+      "schedule_status_counts": {
+        "fallback_route_unreachable": 1,
+        "not_applicable": 13,
+        "source_or_scope_conflict": 1
+      }
+    },
+    "event_driven_baseline": {
+      "denominator_cases": 15,
+      "rows_including_blocked_failures": 15,
+      "manual_query_attempts": 0,
+      "server_replan_attempts": 7,
+      "unsafe_open_routes": 1,
+      "fallback_when_truth_open": 3,
+      "unreachable_cases": 1,
+      "schedule_status_counts": {
+        "fallback_route_unreachable": 1,
+        "same_information_event": 13,
+        "source_or_scope_conflict": 1
+      }
+    },
+    "fixed_manual_query": {
+      "denominator_cases": 15,
+      "rows_including_blocked_failures": 15,
+      "manual_query_attempts": 13,
+      "server_replan_attempts": 7,
+      "unsafe_open_routes": 1,
+      "fallback_when_truth_open": 3,
+      "unreachable_cases": 1,
+      "schedule_status_counts": {
+        "always_ask_once": 13,
+        "fallback_route_unreachable": 1,
+        "source_or_scope_conflict": 1
+      }
+    },
+    "production_scheduler": {
+      "denominator_cases": 15,
+      "rows_including_blocked_failures": 15,
+      "manual_query_attempts": 11,
+      "server_replan_attempts": 5,
+      "unsafe_open_routes": 1,
+      "fallback_when_truth_open": 5,
+      "unreachable_cases": 1,
+      "schedule_status_counts": {
+        "fallback_route_unreachable": 1,
+        "manual_optional": 2,
+        "not_needed": 2,
+        "predeparture_only": 1,
+        "scheduled": 8,
+        "source_or_scope_conflict": 1
+      }
+    }
+  },
+  "scope_limit": "The replay calls the production deterministic scheduler but uses hand-authored route profiles and event clocks. It does not estimate probabilities, source independence, provider latency, user behavior, or field truth. The event-driven baseline and manual-query policies share one synthetic observation stream, but query cost and latency are unmodeled; their results are not a fair efficiency comparison and support no superiority claim.",
+  "distance_threshold_sensitivity": {
+    "0": {
+      "distance_threshold_m": 0,
+      "cases_with_query_attempt": 12,
+      "schedule_status_counts": {
+        "fallback_route_unreachable": 1,
+        "manual_optional": 2,
+        "not_needed": 1,
+        "predeparture_only": 1,
+        "scheduled": 9,
+        "source_or_scope_conflict": 1
+      }
+    },
+    "60": {
+      "distance_threshold_m": 60,
+      "cases_with_query_attempt": 11,
+      "schedule_status_counts": {
+        "fallback_route_unreachable": 1,
+        "manual_optional": 2,
+        "not_needed": 2,
+        "predeparture_only": 1,
+        "scheduled": 8,
+        "source_or_scope_conflict": 1
+      }
+    },
+    "100": {
+      "distance_threshold_m": 100,
+      "cases_with_query_attempt": 11,
+      "schedule_status_counts": {
+        "fallback_route_unreachable": 1,
+        "manual_optional": 2,
+        "not_needed": 2,
+        "predeparture_only": 1,
+        "scheduled": 8,
+        "source_or_scope_conflict": 1
+      }
+    },
+    "150": {
+      "distance_threshold_m": 150,
+      "cases_with_query_attempt": 11,
+      "schedule_status_counts": {
+        "fallback_route_unreachable": 1,
+        "manual_optional": 2,
+        "not_needed": 2,
+        "predeparture_only": 1,
+        "scheduled": 8,
+        "source_or_scope_conflict": 1
+      }
+    },
+    "250": {
+      "distance_threshold_m": 250,
+      "cases_with_query_attempt": 11,
+      "schedule_status_counts": {
+        "fallback_route_unreachable": 1,
+        "manual_optional": 2,
+        "not_needed": 2,
+        "predeparture_only": 1,
+        "scheduled": 8,
+        "source_or_scope_conflict": 1
+      }
+    }
+  }
+}

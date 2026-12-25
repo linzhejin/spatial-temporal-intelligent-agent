@@ -1,0 +1,772 @@
+{
+  "version": "conditional-policy-replay-v1",
+  "evidence_class": "synthetic only; no supplier or field records",
+  "network_id": "synthetic-directed-fork-01",
+  "event_clock": "seconds since planning start; every policy receives the same case timeline",
+  "shared_manual_budget_per_case": 1,
+  "engineering_thresholds": {
+    "minimum_eta_saving_s": 60,
+    "minimum_distance_saving_m": 100
+  },
+  "cases": [
+    {
+      "id": "material_open_before_fork",
+      "strategy": "shortest",
+      "open": {
+        "edges": [
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            2,
+            3,
+            0
+          ],
+          [
+            3,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 4,
+        "distance_m": 400
+      },
+      "fallback": {
+        "edges": [
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            2,
+            5,
+            0
+          ],
+          [
+            5,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 6,
+        "distance_m": 700
+      },
+      "prefix_duration_s": 60,
+      "prefix_distance_m": 100,
+      "truth_at_fork": "verified_open",
+      "adopted_event_at_start": null,
+      "information_event": {
+        "at_s": 20,
+        "outcome": "verified_open",
+        "location_reliable": true,
+        "route_version_unchanged": true,
+        "source": "synthetic_user_report"
+      }
+    },
+    {
+      "id": "material_closed_before_fork",
+      "strategy": "shortest",
+      "open": {
+        "edges": [
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            2,
+            3,
+            0
+          ],
+          [
+            3,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 4,
+        "distance_m": 400
+      },
+      "fallback": {
+        "edges": [
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            2,
+            5,
+            0
+          ],
+          [
+            5,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 6,
+        "distance_m": 700
+      },
+      "prefix_duration_s": 60,
+      "prefix_distance_m": 100,
+      "truth_at_fork": "verified_closed",
+      "adopted_event_at_start": null,
+      "information_event": {
+        "at_s": 25,
+        "outcome": "verified_closed",
+        "location_reliable": true,
+        "route_version_unchanged": true,
+        "source": "synthetic_user_report"
+      }
+    },
+    {
+      "id": "equivalent_alternative",
+      "strategy": "shortest",
+      "open": {
+        "edges": [
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            2,
+            3,
+            0
+          ],
+          [
+            3,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 5,
+        "distance_m": 500
+      },
+      "fallback": {
+        "edges": [
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            2,
+            5,
+            0
+          ],
+          [
+            5,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 5,
+        "distance_m": 500
+      },
+      "prefix_duration_s": 25,
+      "prefix_distance_m": 40,
+      "truth_at_fork": "verified_open",
+      "adopted_event_at_start": null,
+      "information_event": {
+        "at_s": 10,
+        "outcome": "verified_open",
+        "location_reliable": true,
+        "route_version_unchanged": true,
+        "source": "synthetic_user_report"
+      }
+    },
+    {
+      "id": "same_route_for_all_outcomes",
+      "strategy": "shortest",
+      "open": {
+        "edges": [
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            2,
+            5,
+            0
+          ],
+          [
+            5,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 5,
+        "distance_m": 500
+      },
+      "fallback": {
+        "edges": [
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            2,
+            5,
+            0
+          ],
+          [
+            5,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 5,
+        "distance_m": 500
+      },
+      "prefix_duration_s": 75,
+      "prefix_distance_m": 120,
+      "truth_at_fork": "verified_open",
+      "adopted_event_at_start": null,
+      "information_event": {
+        "at_s": 20,
+        "outcome": "verified_open",
+        "location_reliable": true,
+        "route_version_unchanged": true,
+        "source": "synthetic_user_report"
+      }
+    },
+    {
+      "id": "non_shortest_objective",
+      "strategy": "flat",
+      "open": {
+        "edges": [
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            2,
+            3,
+            0
+          ],
+          [
+            3,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 5,
+        "distance_m": 500
+      },
+      "fallback": {
+        "edges": [
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            2,
+            5,
+            0
+          ],
+          [
+            5,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 5.4,
+        "distance_m": 540
+      },
+      "prefix_duration_s": 40,
+      "prefix_distance_m": 60,
+      "truth_at_fork": "verified_open",
+      "adopted_event_at_start": null,
+      "information_event": {
+        "at_s": 12,
+        "outcome": "verified_open",
+        "location_reliable": true,
+        "route_version_unchanged": true,
+        "source": "synthetic_user_report"
+      }
+    },
+    {
+      "id": "missing_route_cost",
+      "strategy": "shortest",
+      "open": {
+        "edges": [
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            2,
+            3,
+            0
+          ],
+          [
+            3,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 4,
+        "distance_m": null
+      },
+      "fallback": {
+        "edges": [
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            2,
+            5,
+            0
+          ],
+          [
+            5,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 6,
+        "distance_m": 700
+      },
+      "prefix_duration_s": 50,
+      "prefix_distance_m": 70,
+      "truth_at_fork": "verified_open",
+      "adopted_event_at_start": null,
+      "information_event": {
+        "at_s": 15,
+        "outcome": "verified_open",
+        "location_reliable": true,
+        "route_version_unchanged": true,
+        "source": "synthetic_user_report"
+      }
+    },
+    {
+      "id": "predeparture_only",
+      "strategy": "shortest",
+      "open": {
+        "edges": [
+          [
+            1,
+            3,
+            0
+          ],
+          [
+            3,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 4,
+        "distance_m": 400
+      },
+      "fallback": {
+        "edges": [
+          [
+            1,
+            5,
+            0
+          ],
+          [
+            5,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 6,
+        "distance_m": 700
+      },
+      "prefix_duration_s": 0,
+      "prefix_distance_m": 0,
+      "truth_at_fork": "verified_open",
+      "adopted_event_at_start": null,
+      "information_event": {
+        "at_s": 0,
+        "outcome": "verified_open",
+        "location_reliable": true,
+        "route_version_unchanged": true,
+        "source": "synthetic_user_report"
+      }
+    },
+    {
+      "id": "evidence_arrives_late",
+      "strategy": "shortest",
+      "open": {
+        "edges": [
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            2,
+            3,
+            0
+          ],
+          [
+            3,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 4,
+        "distance_m": 400
+      },
+      "fallback": {
+        "edges": [
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            2,
+            5,
+            0
+          ],
+          [
+            5,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 6,
+        "distance_m": 700
+      },
+      "prefix_duration_s": 60,
+      "prefix_distance_m": 100,
+      "truth_at_fork": "verified_open",
+      "adopted_event_at_start": null,
+      "information_event": {
+        "at_s": 75,
+        "outcome": "verified_open",
+        "location_reliable": true,
+        "route_version_unchanged": true,
+        "source": "synthetic_user_report"
+      }
+    },
+    {
+      "id": "location_unreliable",
+      "strategy": "shortest",
+      "open": {
+        "edges": [
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            2,
+            3,
+            0
+          ],
+          [
+            3,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 4,
+        "distance_m": 400
+      },
+      "fallback": {
+        "edges": [
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            2,
+            5,
+            0
+          ],
+          [
+            5,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 6,
+        "distance_m": 700
+      },
+      "prefix_duration_s": 60,
+      "prefix_distance_m": 100,
+      "truth_at_fork": "verified_open",
+      "adopted_event_at_start": null,
+      "information_event": {
+        "at_s": 15,
+        "outcome": "verified_open",
+        "location_reliable": false,
+        "route_version_unchanged": true,
+        "source": "synthetic_user_report"
+      }
+    },
+    {
+      "id": "route_version_reversed",
+      "strategy": "shortest",
+      "open": {
+        "edges": [
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            2,
+            3,
+            0
+          ],
+          [
+            3,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 4,
+        "distance_m": 400
+      },
+      "fallback": {
+        "edges": [
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            2,
+            5,
+            0
+          ],
+          [
+            5,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 6,
+        "distance_m": 700
+      },
+      "prefix_duration_s": 60,
+      "prefix_distance_m": 100,
+      "truth_at_fork": "verified_open",
+      "adopted_event_at_start": null,
+      "information_event": {
+        "at_s": 15,
+        "outcome": "verified_open",
+        "location_reliable": true,
+        "route_version_unchanged": false,
+        "source": "synthetic_user_report"
+      }
+    },
+    {
+      "id": "conflicting_sources_blocked_upstream",
+      "strategy": "shortest",
+      "blocked_upstream": "source_or_scope_conflict",
+      "truth_at_fork": "verified_closed",
+      "adopted_event_at_start": null,
+      "information_event": {
+        "at_s": null,
+        "outcome": "unknown",
+        "location_reliable": false,
+        "route_version_unchanged": false,
+        "source": "synthetic_user_report"
+      }
+    },
+    {
+      "id": "fallback_route_unreachable",
+      "strategy": "shortest",
+      "blocked_upstream": "fallback_route_unreachable",
+      "truth_at_fork": "verified_closed",
+      "adopted_event_at_start": null,
+      "information_event": {
+        "at_s": null,
+        "outcome": "unknown",
+        "location_reliable": false,
+        "route_version_unchanged": true,
+        "source": "synthetic_user_report"
+      }
+    },
+    {
+      "id": "manual_report_is_not_ground_truth",
+      "strategy": "shortest",
+      "open": {
+        "edges": [
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            2,
+            3,
+            0
+          ],
+          [
+            3,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 4,
+        "distance_m": 400
+      },
+      "fallback": {
+        "edges": [
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            2,
+            5,
+            0
+          ],
+          [
+            5,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 6,
+        "distance_m": 700
+      },
+      "prefix_duration_s": 60,
+      "prefix_distance_m": 100,
+      "truth_at_fork": "verified_closed",
+      "adopted_event_at_start": null,
+      "information_event": {
+        "at_s": 20,
+        "outcome": "verified_open",
+        "location_reliable": true,
+        "route_version_unchanged": true,
+        "source": "synthetic_user_report"
+      }
+    },
+    {
+      "id": "adopted_event_arrives_before_fork",
+      "strategy": "shortest",
+      "open": {
+        "edges": [
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            2,
+            3,
+            0
+          ],
+          [
+            3,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 4,
+        "distance_m": 400
+      },
+      "fallback": {
+        "edges": [
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            2,
+            5,
+            0
+          ],
+          [
+            5,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 6,
+        "distance_m": 700
+      },
+      "prefix_duration_s": 60,
+      "prefix_distance_m": 100,
+      "truth_at_fork": "verified_closed",
+      "adopted_event_at_start": null,
+      "information_event": {
+        "at_s": null,
+        "outcome": "unknown",
+        "location_reliable": false,
+        "route_version_unchanged": true,
+        "source": "synthetic_user_report"
+      }
+    },
+    {
+      "id": "adopted_event_known_at_start",
+      "strategy": "shortest",
+      "open": {
+        "edges": [
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            2,
+            3,
+            0
+          ],
+          [
+            3,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 4,
+        "distance_m": 400
+      },
+      "fallback": {
+        "edges": [
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            2,
+            5,
+            0
+          ],
+          [
+            5,
+            4,
+            0
+          ]
+        ],
+        "duration_min": 6,
+        "distance_m": 700
+      },
+      "prefix_duration_s": 60,
+      "prefix_distance_m": 100,
+      "truth_at_fork": "verified_closed",
+      "adopted_event_at_start": "verified_closed",
+      "information_event": {
+        "at_s": null,
+        "outcome": "unknown",
+        "location_reliable": false,
+        "route_version_unchanged": true,
+        "source": "synthetic_user_report"
+      }
+    }
+  ]
+}

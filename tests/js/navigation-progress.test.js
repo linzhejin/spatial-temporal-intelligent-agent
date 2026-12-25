@@ -29,7 +29,10 @@ function navigation(options = {}) {
   nav.start({ map, routeData, request: options.request || { end: routeData.end || null },
   onCard(card) { cards.push(card); }, onProgress(path) { paths.push(path); },
   onToast(message) { toasts.push(message); },
-  onConditionalChoice(route, outcome, routeLabel) { conditionalChoices.push({ route, outcome, routeLabel }); },
+  onConditionalChoice(route, outcome, routeLabel, observation) {
+    conditionalChoices.push({ route, outcome, routeLabel, observation });
+    if (route && route.route_state && route.recommended) nav.update(route);
+  },
   onConditionalExpired(selection) { conditionalExpirations.push(selection); },
   onConditionalStateChange(state) { conditionalStates.push(state); } });
   return {
@@ -49,11 +52,21 @@ function conditionalRouteData({ sharedPrefixEdgeCount = 1, cutoff = 300, distanc
     mode: 'walk',
     recommended: [...common, { lat: 30, lng: endLng }],
     steps: [],
-    route_state: { route_id: id, end: { name: '终点' } },
+    route_state: {
+      schema_version: 1, route_id: id, route_kind: 'direct',
+      original_query: '前往终点', start: { name: '起点', type: 'poi' },
+      end: { name: '终点', type: 'poi' }, via: null, itinerary: null,
+      tour: null, legs: [], travel_mode: 'walk',
+      hard_constraints: { excluded_edge_ids: id === 'open-route' ? [] : [[2, 3, 0]] },
+      strategy: { name: 'shortest', source: 'button' },
+      data_version: 'data-v1', road_condition_version: 'roads-v1',
+    },
   });
   const fallback = option('safe-route', 114.002);
   fallback.conditional_execution_policy = {
     status: 'ready', fallback_label: '未知备选',
+    branch_token_base_route_id: 'safe-route',
+    branch_tokens: { verified_open: 'signed-open', verified_closed: 'signed-closed' },
     shared_prefix_edge_count: sharedPrefixEdgeCount,
     shared_prefix_distance_m: distance,
     observation_cutoff_after_start_s: cutoff,
@@ -91,19 +104,103 @@ test('route progress starts at the projected position and advances along the rem
   n.nav.stop();
 });
 
-test('verified result selects its precomputed branch while the common prefix and cutoff remain active', () => {
+test('verified result is replanned by the server from current location before navigation switches', async () => {
   const routeData = conditionalRouteData();
-  const n = navigation({ routeData });
+  const replanned = {
+    mode: 'walk', route_state: {
+      ...routeData.conditional_execution_policy.route_options['开放路线'].route_state,
+      route_id: 'server-open-route', start: { name: '我的位置', type: 'coord' },
+    },
+    recommended: [{ lat: 30, lng: 114.00108 }, { lat: 30, lng: 114.0015 }, { lat: 30, lng: 114.002 }],
+    steps: [],
+  };
+  const n = navigation({ routeData, fetch: async () => ({
+    ok: true, json: async () => ({ data: replanned }),
+  }) });
   n.fix(114.00045);
 
   const selection = n.nav.selectConditionalOutcome('verified_open');
 
   assert.deepEqual(JSON.parse(JSON.stringify(selection)), {
-    ok: true, outcome: 'verified_open', routeLabel: '开放路线',
+    ok: true, pending: true, outcome: 'verified_open', routeLabel: '开放路线',
   });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(n.requests.length, 1);
+  assert.equal(n.requests[0].url, '/api/route/replan');
+  assert.equal(n.requests[0].body.route_state.route_id, 'open-route');
+  assert.deepEqual(n.requests[0].body.conditional_branch, {
+    outcome: 'verified_open', base_route_id: 'safe-route', token: 'signed-open',
+  });
+  assert.equal(n.requests[0].body.change.navigation_progress.start.name, '我的位置');
   assert.equal(n.conditionalChoices.length, 1);
-  assert.equal(n.conditionalChoices[0].route.route_state.route_id, 'open-route');
+  assert.equal(n.conditionalChoices[0].route.route_state.route_id, 'server-open-route');
+  assert.equal(n.conditionalChoices[0].observation.source, 'manual_user_report');
   assert.equal(n.nav.getConditionalState().locked, true);
+  n.fix(114.0014);
+  assert.ok(Math.abs(n.paths.at(-1)[0].lng - 114.0014) < 1e-8);
+  n.nav.stop();
+});
+
+test('failed conditional branch replan keeps the fallback route and records unknown', async () => {
+  const n = navigation({ routeData: conditionalRouteData() });
+  n.fix(114.00045);
+
+  const selection = n.nav.selectConditionalOutcome('verified_open');
+  assert.equal(selection.pending, true);
+  await new Promise(resolve => setTimeout(resolve, 0));
+
+  assert.equal(n.requests.length, 1);
+  assert.equal(n.conditionalChoices.length, 0);
+  assert.equal(n.conditionalExpirations.length, 1);
+  assert.equal(n.conditionalExpirations[0].reason, 'verification_replan_failed');
+  assert.equal(n.conditionalExpirations[0].attemptedOutcome, 'verified_open');
+  assert.equal(n.nav.getConditionalState().outcome, 'unknown');
+  n.nav.stop();
+});
+
+test('concurrent branch taps issue one request and a late response cannot leave the fallback', async () => {
+  let finishRequest;
+  const n = navigation({ routeData: conditionalRouteData(), fetch: () => new Promise(resolve => {
+    finishRequest = resolve;
+  }) });
+  n.fix(114.00045);
+
+  const first = n.nav.selectConditionalOutcome('verified_open');
+  const second = n.nav.selectConditionalOutcome('verified_closed');
+  assert.equal(first.pending, true);
+  assert.equal(second.reason, 'already_resolved');
+  assert.equal(n.requests.length, 1);
+
+  n.fix(114.001);
+  assert.equal(n.conditionalExpirations.length, 1);
+  finishRequest({ ok: true, json: async () => ({ data: {
+    mode: 'walk', route_state: { route_id: 'late-open', start: { name: '我的位置' } },
+    recommended: [{ lng: 114.001, lat: 30 }, { lng: 114.002, lat: 30 }], steps: [],
+  } }) });
+  await new Promise(resolve => setTimeout(resolve, 0));
+
+  assert.equal(n.conditionalChoices.length, 0);
+  assert.equal(n.nav.getConditionalState().outcome, 'unknown');
+  n.nav.stop();
+});
+
+test('an asynchronous branch result is rejected when GPS has gone stale', async () => {
+  let finishRequest;
+  const n = navigation({ routeData: conditionalRouteData(), fetch: () => new Promise(resolve => {
+    finishRequest = resolve;
+  }) });
+  n.fix(114.00045);
+  assert.equal(n.nav.selectConditionalOutcome('verified_open').pending, true);
+  n.elapse(30000);
+  finishRequest({ ok: true, json: async () => ({ data: {
+    mode: 'walk', route_state: { route_id: 'stale-open', start: { name: '我的位置' } },
+    recommended: [{ lng: 114.00045, lat: 30 }, { lng: 114.002, lat: 30 }], steps: [],
+  } }) });
+  await new Promise(resolve => setTimeout(resolve, 0));
+
+  assert.equal(n.conditionalChoices.length, 0);
+  assert.equal(n.conditionalExpirations.length, 1);
+  assert.equal(n.nav.getConditionalState().outcome, 'unknown');
   n.nav.stop();
 });
 
@@ -140,6 +237,55 @@ test('a policy with no shared prefix expires at navigation start and requires a 
   assert.equal(n.conditionalExpirations.length, 1);
   assert.equal(n.nav.getConditionalState().requiresPredepartureCheck, true);
   assert.equal(n.nav.selectConditionalOutcome('verified_open').reason, 'already_resolved');
+  n.nav.stop();
+});
+
+test('in-navigation clue-window estimate shifts after a delay', () => {
+  const routeData = conditionalRouteData();
+  routeData.conditional_execution_policy.evidence_basis = {
+    status: 'unverified_hypothesis', road_name: '候选路段',
+    time_window_assessment: {
+      window_start: new Date(260000).toISOString(),
+      window_end: new Date(330000).toISOString(),
+      candidate_edge_windows: [{
+        edge: [2, 3, 0], distance_from_route_start_m: 96, distance_m: 100,
+      }],
+    },
+  };
+  const n = navigation({ routeData });
+
+  n.fix(114.0002);
+  const beforeDelay = n.nav.getConditionalState().timeWindowAssessment;
+  assert.equal(beforeDelay.status, 'estimated_no_overlap');
+
+  n.elapse(30000);
+  n.fix(114.0002);
+  const afterDelay = n.nav.getConditionalState().timeWindowAssessment;
+  assert.equal(afterDelay.status, 'estimated_overlap');
+  assert.ok(Date.parse(afterDelay.candidate_edge_windows[0].estimated_exit)
+    > Date.parse(beforeDelay.candidate_edge_windows[0].estimated_exit));
+  n.nav.stop();
+});
+
+test('in-navigation clue-window estimate waits for reliable GPS', () => {
+  const routeData = conditionalRouteData();
+  routeData.conditional_execution_policy.evidence_basis = {
+    status: 'unverified_hypothesis',
+    time_window_assessment: {
+      window_start: new Date(260000).toISOString(),
+      window_end: new Date(330000).toISOString(),
+      candidate_edge_windows: [{
+        edge: [2, 3, 0], distance_from_route_start_m: 96, distance_m: 100,
+      }],
+    },
+  };
+  const n = navigation({ routeData });
+
+  n.fix(114.0002, 30, { accuracy: 70 });
+  const assessment = n.nav.getConditionalState().timeWindowAssessment;
+  assert.equal(assessment.status, 'position_unavailable');
+  assert.equal(assessment.field_truth_verified, false);
+  assert.equal(assessment.candidate_edge_windows.length, 0);
   n.nav.stop();
 });
 

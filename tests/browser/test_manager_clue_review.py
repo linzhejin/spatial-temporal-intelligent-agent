@@ -179,6 +179,8 @@ def test_manager_clue_review_publishes_event_and_route_detours(tmp_path, monkeyp
                 3, timeout=30000
             )
             expect(page.locator("#clue-detail .clue-media-preview")).to_have_count(1)
+            clue_id = page.locator("#clue-detail-id").get_attribute("data-clue-id")
+            assert clue_id
             expect(page.locator("#clue-adopt")).to_be_disabled()
             expect(page.locator("#clue-detail .clue-detail-head .event-status")).to_have_text(
                 "复核中", timeout=30000
@@ -199,8 +201,6 @@ def test_manager_clue_review_publishes_event_and_route_detours(tmp_path, monkeyp
             expect(page.locator("#clue-adopt")).to_be_enabled(timeout=30000)
 
             expect(page.locator("#clue-list .clue-row").first).to_contain_text("发布")
-            clue_id = page.locator("#clue-detail-id").get_attribute("data-clue-id")
-            assert clue_id
             page.locator("#clue-search").fill(clue_id)
             expect(page.locator("#clue-list .clue-row")).to_have_count(1, timeout=30000)
             page.locator("#clue-search").fill("")
@@ -264,6 +264,33 @@ def test_manager_clue_review_publishes_event_and_route_detours(tmp_path, monkeyp
             assert after.status_code == 200, after.get_json()
             after_edges = {tuple(edge) for edge in after.get_json()["data"]["shortest_edge_ids"]}
             assert not (closed & after_edges), "route must avoid the adopted closure"
+
+            page.locator('.workflow-nav a[href="#clue-workspace"]').click()
+            independent = road_clues.create_clue({
+                "kind": "official_notice", "summary": "另一单位发布的施工信息",
+                "source_url": "https://example.org/independent-campus-notice",
+                "raw_text": "另一单位发布的原始施工通知。",
+                "valid_from": 4102444800, "valid_to": 4102444900,
+                "draft": {"event_type": "construction"}, "edge_candidates": [],
+            })
+            page.locator("#refresh-clues").click()
+            expect(page.locator("#clue-list .clue-row")).to_have_count(2, timeout=30000)
+            page.locator("#clue-list .clue-row").filter(
+                has_text="自强大道施工封闭"
+            ).click()
+            page.locator("#clue-source-relationship-target").select_option(
+                value=independent["clue_id"]
+            )
+            page.locator("#clue-source-relationship-status").select_option(
+                value="independent_verified"
+            )
+            page.locator("#clue-source-relationship-note").fill(
+                "分别核对两家单位发布的原始通知，发布渠道和原始文本均不同。"
+            )
+            page.locator("#clue-source-relationship-save").click()
+            expect(page.locator("#clue-source-relationships")).to_contain_text(
+                "已核实为独立来源", timeout=30000
+            )
 
             assert browser_errors == []
             browser.close()

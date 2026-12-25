@@ -14,6 +14,7 @@ from spatial.road_clues import (
     ClueExtractionError, ClueNotPublishable, ClueSourceUnavailable,
     ClueStoreUnavailable,
 )
+from spatial.whu_public_notices import fetch_notice_candidates
 
 logger = logging.getLogger(__name__)
 
@@ -152,6 +153,65 @@ def submit_manager_clue(body: dict, identity: str, *, dependencies: ManagerClueS
             return dependencies.success_response({"clues": [dependencies.clue_public(row, detail=True) for row in created],
                         "count": len(created),
                         "message": "" if created else "没有找到网页结果。"}, status=201)
+        if kind == "whu_public_notice":
+            candidates = fetch_notice_candidates()
+
+            def _unregistered(rows):
+                with road_clues.clue_store_lock():
+                    known_urls = {
+                        road_clues._canonical_source_url(row.get("source_url"))
+                        for row in road_clues.list_clues(kind="official_notice")
+                        if row.get("source_url")
+                    }
+                    return [
+                        row for row in rows
+                        if road_clues._canonical_source_url(row.get("source_url"))
+                        not in known_urls
+                    ]
+
+            candidates = _unregistered(candidates)
+            if not candidates:
+                return dependencies.success_response({
+                    "clues": [], "count": 0,
+                    "message": "没有发现新的道路相关通知；已登记过的链接不会重复加入。",
+                })
+            graph, network_error = dependencies.ensure_network()
+            if network_error:
+                return network_error
+            for candidate in candidates:
+                candidate["edge_candidates"] = dependencies.notice_edge_candidates(
+                    graph, {"road_hint": candidate.get("raw_text") or ""},
+                )
+
+            with road_clues.clue_store_lock():
+                known_urls = {
+                    road_clues._canonical_source_url(row.get("source_url"))
+                    for row in road_clues.list_clues(kind="official_notice")
+                    if row.get("source_url")
+                }
+                candidates = [
+                    candidate for candidate in candidates
+                    if road_clues._canonical_source_url(candidate.get("source_url"))
+                    not in known_urls
+                ]
+                if not candidates:
+                    return dependencies.success_response({
+                        "clues": [], "count": 0,
+                        "message": "没有发现新的道路相关通知；已登记过的链接不会重复加入。",
+                    })
+                created = dependencies.create_clues(candidates, identity)
+            all_expired = bool(created) and all(
+                row.get("status") == "expired" for row in created
+            )
+            return dependencies.success_response({
+                "clues": [dependencies.clue_public(row, detail=True) for row in created],
+                "count": len(created),
+                "message": (
+                    "读取到的公开通知有效期已结束，已留档为过期线索，不参与当前路线判断。"
+                    if all_expired else
+                    "公开通知只作为待复核线索，需人工确认道路和有效时间。"
+                ),
+            }, status=201)
         coord = body.get("coord")
         crs = str(body.get("crs") or (coord or {}).get("crs") or "").strip().upper().replace("-", "")
         if crs and crs not in {"GCJ02", "WGS84"}:

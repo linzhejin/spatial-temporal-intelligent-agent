@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "observation_kind": "single authorized read-only local provider probe",
+  "observation_date_local": "2026-12-24",
+  "preserved_reproducer_sha256": "EA1A4C256103C919E2007666A82E81F8E16965460CB3A26A583ACEFFB879DC39",
+  "original_invocation_script_preserved": false,
+  "preservation_note": "The one-off invocation was transient. run_probe.py is a later source-aligned reproducer, not a byte-identical copy of that invocation.",
+  "provider_calls": {
+    "amap_weather": 1,
+    "amap_traffic": 1,
+    "deepseek_or_web_search": 0
+  },
+  "temporary_controls": {
+    "traffic_enabled_only_in_process": true,
+    "traffic_cache_used_temporary_path": true,
+    "temporary_traffic_cache_removed_after_probe": true,
+    "persistent_configuration_written": false,
+    "business_database_called": false,
+    "credentials_or_request_urls_saved": false
+  },
+  "weather": {
+    "response_present": true,
+    "provider_scope": "Wuhan city-level weather (Amap city code 420100)",
+    "temperature_c": 6.0,
+    "provider_report_time_local": "2026-12-24 17:02:02",
+    "loaded_by_production_route_snapshot": true,
+    "weather_only_route_effect_isolated": false,
+    "limitation": "The transient sanitized output did not preserve the weather description or a weather-only counterfactual; an input being loaded does not prove it changed route cost."
+  },
+  "traffic": {
+    "source": "Amap live motor-traffic snapshot",
+    "freshness": "fresh",
+    "fetched_at_utc": "2026-12-24T09:30:24Z",
+    "age_seconds_at_observation": 0,
+    "provider_roads_returned": 36,
+    "provider_status_counts": {
+      "congested": 3,
+      "unknown": 2,
+      "clear_or_expedite": 20,
+      "slow": 11
+    },
+    "campus_graph_matches": {
+      "matched_road_count": 21,
+      "matched_directed_edge_count": 221,
+      "soft_slowdown_conditions_available": 7
+    },
+    "coverage_and_semantics": "The provider returned roads inside the configured WHU campus rectangle. Matching is for drive-mode edges. Missing provider roads do not mean clear; traffic conditions are soft drive costs, not closure or pedestrian passability truth."
+  },
+  "route_comparison": {
+    "start": "桂园食堂",
+    "end": "樱顶",
+    "mode": "drive",
+    "strategy": "shortest",
+    "production_route_planner_called": true,
+    "traffic_soft_conditions_reached_drive_route_snapshot": true,
+    "recommended_directed_edge_sequence_same_with_and_without_traffic_soft_costs": true,
+    "traffic_segments_on_recommended_route": 0,
+    "interpretation": "The fresh traffic snapshot entered the production route calculation, but did not change this selected route. This is one time-and-OD observation, not a performance or safety result."
+  },
+  "reproducibility": {
+    "graph_version_or_hash_preserved": false,
+    "weather_local_fetch_timestamp_preserved": false,
+    "route_input_snapshot_preserved": false,
+    "reason": "The one-off process emitted only sanitized counts; no raw route geometry, provider response, or user/private material was retained."
+  }
+}

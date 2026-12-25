@@ -1,0 +1,181 @@
+{
+  "version": "multisource-decision-audit-v2",
+  "generated_at_epoch": 1798137417.958,
+  "evidence_boundary": "all notice/report/review/closure inputs are simulated; the local campus graph and current project source-review, conditional-planning, event-adoption, temporal and route functions are executed; no field truth or live feed is used",
+  "route_context": {
+    "mode": "步行",
+    "strategy": "shortest",
+    "start_name": "武汉大学枫园食堂",
+    "end_name": "武汉大学茶港门",
+    "departure_epoch": 1798137413.672,
+    "departure_label": "02:36"
+  },
+  "graph": {
+    "path": "data/whu_road_network.graphml",
+    "sha256": "94a5fa3cc4c1c98d97e034eb05c05b68e7d4ae1144a7471791550056dc432a41",
+    "node_count": 5087,
+    "directed_edge_count": 14622
+  },
+  "target_road": "东湖南路",
+  "target_edges": [
+    [
+      286074435,
+      1358787402,
+      0
+    ]
+  ],
+  "decision_semantics": {
+    "source_relation_status": "production source-relationship status; independent_verified is a simulated human review",
+    "road_state": "closure only enters the route snapshot after a separate simulated review/adoption operation",
+    "selected_route": "route is computed by production routing; which scenario route is displayed is a replay preset, not an autonomous runtime action",
+    "counts": "record/lineage/reviewed-clue counts are replay-step metadata emitted after production operations, not an independent event-log query"
+  },
+  "cases": [
+    {
+      "case": "single_pending",
+      "source_relation_status": "not_applicable",
+      "record_count_display_metadata": 1,
+      "lineage_count_display_metadata": 1,
+      "independent_reviewed_clues_display_metadata": 0,
+      "effective_closure_count_from_executed_replay": 0,
+      "route_state_display_preset": "pending",
+      "route_key_display_preset": "fallback",
+      "route_distance_m_production_output": 2320.6,
+      "delta_from_open_baseline_m": 321.3,
+      "uses_target_edge_production_output": false,
+      "scenario_step_label_display_metadata": "保留两种走法",
+      "evidence_origin": "simulated input; source/route operations executed by current project functions",
+      "note": "one simulated clue; no road closure adopted"
+    },
+    {
+      "case": "forwarded_same_source",
+      "source_relation_status": "known_same_source",
+      "record_count_display_metadata": 2,
+      "lineage_count_display_metadata": 1,
+      "independent_reviewed_clues_display_metadata": 0,
+      "effective_closure_count_from_executed_replay": 0,
+      "route_state_display_preset": "pending",
+      "route_key_display_preset": "fallback",
+      "route_distance_m_production_output": 2320.6,
+      "delta_from_open_baseline_m": 321.3,
+      "uses_target_edge_production_output": false,
+      "scenario_step_label_display_metadata": "同一消息被转发",
+      "evidence_origin": "simulated input; source/route operations executed by current project functions",
+      "note": "two records from one normalized source lineage"
+    },
+    {
+      "case": "distinct_ids_relation_unknown",
+      "source_relation_status": "unknown",
+      "record_count_display_metadata": 2,
+      "lineage_count_display_metadata": 2,
+      "independent_reviewed_clues_display_metadata": 0,
+      "effective_closure_count_from_executed_replay": 0,
+      "route_state_display_preset": "pending",
+      "route_key_display_preset": "fallback",
+      "route_distance_m_production_output": 2320.6,
+      "delta_from_open_baseline_m": 321.3,
+      "uses_target_edge_production_output": false,
+      "scenario_step_label_display_metadata": "两条模拟线索到达",
+      "evidence_origin": "simulated input; source/route operations executed by current project functions",
+      "note": "different identifiers do not establish independent collection"
+    },
+    {
+      "case": "independence_review_only",
+      "source_relation_status": "independent_verified",
+      "record_count_display_metadata": 2,
+      "lineage_count_display_metadata": 2,
+      "independent_reviewed_clues_display_metadata": 2,
+      "effective_closure_count_from_executed_replay": 0,
+      "route_state_display_preset": "pending",
+      "route_key_display_preset": "fallback",
+      "route_distance_m_production_output": 2320.6,
+      "delta_from_open_baseline_m": 321.3,
+      "uses_target_edge_production_output": false,
+      "scenario_step_label_display_metadata": "管理员核对来源",
+      "evidence_origin": "simulated input; source/route operations executed by current project functions",
+      "note": "simulated source review only; road state remains unverified"
+    },
+    {
+      "case": "closure_manually_adopted",
+      "source_relation_status": "independent_verified",
+      "record_count_display_metadata": 2,
+      "lineage_count_display_metadata": 2,
+      "independent_reviewed_clues_display_metadata": 2,
+      "effective_closure_count_from_executed_replay": 1,
+      "route_state_display_preset": "closed",
+      "route_key_display_preset": "closed",
+      "route_distance_m_production_output": 2320.6,
+      "delta_from_open_baseline_m": 321.3,
+      "uses_target_edge_production_output": false,
+      "scenario_step_label_display_metadata": "管理员确认并采纳封闭",
+      "evidence_origin": "simulated input; source/route operations executed by current project functions",
+      "note": "separate simulated road-state review and event adoption"
+    },
+    {
+      "case": "event_expired",
+      "source_relation_status": "not_applicable",
+      "record_count_display_metadata": 1,
+      "lineage_count_display_metadata": 1,
+      "independent_reviewed_clues_display_metadata": 0,
+      "effective_closure_count_from_executed_replay": 0,
+      "route_state_display_preset": "expired",
+      "route_key_display_preset": "expired",
+      "route_distance_m_production_output": 1999.3,
+      "delta_from_open_baseline_m": 0.0,
+      "uses_target_edge_production_output": true,
+      "scenario_step_label_display_metadata": "通知时段结束",
+      "evidence_origin": "simulated input; source/route operations executed by current project functions",
+      "note": "expired simulated notice/event is no longer an effective constraint"
+    }
+  ],
+  "assertions": {
+    "forwarding_keeps_one_lineage": true,
+    "distinct_ids_remain_unknown_until_review": true,
+    "source_review_is_separate_from_road_state": true,
+    "fallback_and_adopted_closure_choose_same_path_in_this_case": true,
+    "adopted_closure_route_avoids_target_edge": true,
+    "expired_event_restores_open_baseline": true
+  },
+  "production_replay_checks": [
+    {
+      "name": "转发不增加来源数",
+      "passed": true,
+      "detail": "两条记录，1 个来源谱系"
+    },
+    {
+      "name": "确认封闭后避开目标道路",
+      "passed": true,
+      "detail": "目标候选走廊共 1 条有向边，路线未使用"
+    },
+    {
+      "name": "已过期线索不进入条件规划",
+      "passed": true,
+      "detail": "生产编译器拒绝 expired 状态"
+    },
+    {
+      "name": "过期事件不改变路线",
+      "passed": true,
+      "detail": "时间窗求解收敛=True，有效事件数=0"
+    },
+    {
+      "name": "独立来源仍需道路状态复核",
+      "passed": true,
+      "detail": "来源复核前后保底路线相同；仅采纳模拟封闭事件后走闭合情景"
+    }
+  ],
+  "input_fingerprints": {
+    "replay_computation": "350053e6c172e356e5e0c13ab8ab32b857e21a82f937a391fd4071a41ff91ccb",
+    "graph": "94a5fa3cc4c1c98d97e034eb05c05b68e7d4ae1144a7471791550056dc432a41",
+    "source_review": "0a6dd95217326372f6c9a1c6e30a921f4e7f9b020cb807afaa1c81f9e3988a30",
+    "route": "c95aa25ceda3bde600935cd70f12bcd660e84e2476e9324728dfa681f53a9a3f",
+    "conditional_planning": "81980b6377e17ae1f5b650b82714ab8b0dbd4653e39f9d0ef612b560d3058391",
+    "road_events": "1c5674882a6bbe5d6c48f71c49d8e2b3e2435497954615a2274dc9cf6b55cbcd",
+    "temporal_routing": "d5fe7105315f31a36ee3ffe2ede7febd260673a2b18474ce1c1b7aae3287ee55"
+  },
+  "limitations": [
+    "scenario labels and the displayed route key are replay presets, not evidence that the live agent automatically selected that action",
+    "the manually reviewed source relationship and closure truth are simulated",
+    "the record/lineage counts are replay metadata, though the production operations that produce these states are executed and asserted",
+    "equal fallback and closure paths in this fixed case show no route-quality gain from source review or fusion"
+  ]
+}

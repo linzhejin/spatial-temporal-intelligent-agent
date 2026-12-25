@@ -1,0 +1,102 @@
+"""Exercise the local, file:// replay in headless Chromium."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+HERE = Path(__file__).resolve().parent
+HTML_PATH = HERE / "多源时空场景回放.html"
+SMOKE_SUMMARY_PATH = HERE / "browser_smoke_summary.json"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--screenshot", type=Path)
+    args = parser.parse_args()
+    if not HTML_PATH.is_file():
+        raise SystemExit("Replay is missing; run build_replay.py first.")
+
+    page_errors: list[str] = []
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page(viewport={"width": 1440, "height": 1000}, device_scale_factor=1)
+        page.on("pageerror", lambda error: page_errors.append(str(error)))
+        page.goto(HTML_PATH.as_uri(), wait_until="load")
+        if not page.url.startswith("file://"):
+            raise AssertionError("The replay did not open directly from a local file")
+        page.locator("#network-path").wait_for()
+        if len(page.locator("#network-path").get_attribute("d") or "") < 1000:
+            raise AssertionError("The embedded campus graph did not render")
+        if page.locator("#case-title").inner_text() != "独立来源经人工确认封闭":
+            raise AssertionError("The main simulated review case is not selected on open")
+        if page.locator("#route-distance").inner_text() != "2,320.6":
+            raise AssertionError("The adopted-closure route distance differs from generated data")
+        if "321.3 m" not in page.locator("#route-delta").inner_text():
+            raise AssertionError("The route detour delta is not shown")
+        if page.locator("#target-path").evaluate("el => el.style.display") != "block":
+            raise AssertionError("The adopted closure corridor is not visible")
+        if args.screenshot:
+            args.screenshot.parent.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=str(args.screenshot), full_page=True)
+
+        page.get_by_role("button", name="上一步").click()
+        if page.locator("#status-chip").inner_text() != "来源已核 · 道路仍待核":
+            raise AssertionError("Source review incorrectly changed the road state")
+        if page.locator("#independent-count").inner_text() != "2":
+            raise AssertionError("Independent source count is not visible after review")
+
+        page.locator('[data-scenario="forwarded"]').click()
+        if page.locator("#case-title").inner_text() != "同一通知被转发":
+            raise AssertionError("The forwarded-message scenario did not switch")
+        if page.locator("#lineage-count").inner_text() != "1":
+            raise AssertionError("A forwarded message was counted as another source lineage")
+        if page.locator("#independent-count").inner_text() != "0":
+            raise AssertionError("A forwarded message was counted as independent evidence")
+
+        page.locator('[data-scenario="expired"]').click()
+        if page.locator("#route-distance").inner_text() != "1,999.3":
+            raise AssertionError("An expired event changed the baseline route")
+        if page.locator("#target-path").evaluate("el => el.style.display") != "none":
+            raise AssertionError("The expired event is still drawn as an active constraint")
+        page.get_by_role("button", name="重置本情形").click()
+        if page.locator("#step-number").inner_text() != "阶段 1 / 3":
+            raise AssertionError("Reset did not return to the first step")
+
+        page.locator('[data-scenario="single"]').click()
+        page.get_by_role("button", name="从头播放").click()
+        page.wait_for_timeout(1500)
+        if page.locator("#step-number").inner_text() == "阶段 1 / 3":
+            raise AssertionError("Step playback did not advance")
+        page.get_by_role("button", name="暂停播放").click()
+        if page_errors:
+            raise AssertionError("Browser page errors: " + "; ".join(page_errors))
+        browser.close()
+
+    result = {
+        "status": "passed",
+        "verified_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "html_sha256": hashlib.sha256(HTML_PATH.read_bytes()).hexdigest(),
+        "opened_from_file_url": True,
+        "checks": [
+            "embedded graph and computed detour rendered",
+            "source review did not independently close a road",
+            "forwarded message stayed one lineage",
+            "expired event returned to the baseline route",
+            "reset and playback controls advanced",
+        ],
+        "page_errors": page_errors,
+    }
+    temporary_path = SMOKE_SUMMARY_PATH.with_suffix(".json.tmp")
+    temporary_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    temporary_path.replace(SMOKE_SUMMARY_PATH)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

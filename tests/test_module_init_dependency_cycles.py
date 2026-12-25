@@ -116,6 +116,25 @@ def test_core_packages_have_no_module_initialization_import_cycles():
     assert cycle is None, "module-level import cycle found: " + " -> ".join(cycle or [])
 
 
+def test_agent_modules_do_not_import_api_routes_even_inside_functions():
+    offenders = []
+    for path in (ROOT / "agents").rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                imported = node.module or ""
+                if imported == "api.routes" or imported.startswith("api.routes."):
+                    offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+            elif isinstance(node, ast.Import):
+                offenders.extend(
+                    f"{path.relative_to(ROOT)}:{node.lineno}"
+                    for alias in node.names
+                    if alias.name == "api.routes" or alias.name.startswith("api.routes.")
+                )
+
+    assert not offenders, "agent modules import the API route layer: " + ", ".join(offenders)
+
+
 def test_road_clue_submission_service_does_not_import_the_api_routes_module():
     modules = _core_modules()
     dependencies = _dependencies(

@@ -397,8 +397,8 @@ def build_agent_workflow(
                 context["place_request"] = previous_place
         if data.get("selected_poi_id"):
             context["selected_poi_id"] = data["selected_poi_id"]
-        from api.routes import _normalize_chat_context
-        context = _normalize_chat_context(context)
+        from agents.chat_context import normalize_chat_context
+        context = normalize_chat_context(context)
         context["task_revision"] = data.get("task_revision")
         route_state = task.get("route_spec") or {}
         from agents.task_planner import build_task_plan
@@ -618,7 +618,7 @@ def build_agent_workflow(
 
     def compose_result(state: AgentRunState, runtime: Runtime[AgentRunContext]):
         _emit(state, runtime, "node_started", "compose_result", "正在整理路线与说明", database_url)
-        from api.routes import _agent_response_to_legacy
+        from agents.response_adapter import _agent_response_to_legacy
 
         data = state["input"]
         route_spec = ((data.get("task") or {}).get("route_spec")

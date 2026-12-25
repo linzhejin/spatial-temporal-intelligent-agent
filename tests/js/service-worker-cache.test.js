@@ -77,7 +77,7 @@ test('deployed app bundle uses a fresh and consistent service-worker cache key',
   assert.equal(managerScript[2], '20261221-manager-modules-v4');
   assert.equal(managerTelemetry[2], '20261221-dji-telemetry-v1');
   assert.equal(managerDjiPreview[2], '20261221-manager-dji-preview-v1');
-  assert.equal(managerClues[2], '20261221-manager-clues-v1');
+  assert.equal(managerClues[2], '20261224-source-relationship-review-v1');
   assert.equal(managerVisionUpload[2], '20261221-manager-vision-upload-v1');
   assert.equal(managerStylesheet[2], '20261220-notice-local-ocr-v1');
   assert.equal(htmlAsset[1], workerAsset[1]);
@@ -89,18 +89,19 @@ test('deployed app bundle uses a fresh and consistent service-worker cache key',
   assert.notEqual(htmlAsset[2], '20261104-repeat-dining-v9');
   assert.notEqual(htmlAsset[2], '20261106-model-session-v1');
   assert.notEqual(htmlStylesheet[2], '20261104-legend-v4');
-  assert.equal(htmlAsset[2], '20261221-app-modules-v1');
+  assert.equal(htmlAsset[2], '20261224-source-relation-copy-v1');
   assert.equal(htmlStylesheet[2], '20261220-live-traffic-monitor-v1');
   assert.equal(htmlVoice[1], workerVoice[1]);
   assert.equal(htmlVoice[2], '20261205-priority-voice-v1');
   assert.equal(htmlNavigation[1], workerNavigation[1]);
-  assert.equal(htmlNavigation[2], '20261220-live-traffic-monitor-v1');
+  assert.equal(htmlNavigation[2], '20261224-conditional-window-recheck-v1');
+  assert.equal(cacheVersion[1], '168');
   assert.equal(htmlVoiceHold[1], workerVoiceHold[1]);
   assert.equal(htmlVoiceHold[2], '20261221-quality-module-v1');
   assert.equal(htmlInstallPrompt[1], workerInstallPrompt[1]);
   assert.equal(htmlInstallPrompt[2], '20261221-quality-module-v1');
   assert.equal(htmlRoadConditionFlow[1], workerRoadConditionFlow[1]);
-  assert.equal(htmlRoadConditionFlow[2], '20261221-road-condition-v1');
+  assert.equal(htmlRoadConditionFlow[2], '20261224-road-version-monitor-v1');
   assert.equal(htmlCandidateCards[1], workerCandidateCards[1]);
   assert.equal(htmlCandidateCards[2], '20261221-candidate-cards-v1');
   assert.equal(htmlShortcutHighlight[1], workerShortcutHighlight[1]);
@@ -109,7 +110,7 @@ test('deployed app bundle uses a fresh and consistent service-worker cache key',
   assert.equal(htmlLegacyCandidatePicker[2], '20261221-legacy-candidate-picker-v1');
   assert.equal(htmlWelcome[1], workerWelcome[1]);
   assert.equal(htmlWelcome[2], '20261221-welcome-cold-start-v1');
-  assert.equal(cacheVersion[1], '163');
+  assert.equal(cacheVersion[1], '168');
   assert.ok(Number(cacheVersion[1]) > 149);
 });
 

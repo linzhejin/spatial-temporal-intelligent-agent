@@ -38,7 +38,6 @@ def build_pending_clue_scenarios(
     route_graph,
     mode: str,
     now_epoch: float | None = None,
-    deadline_epoch: float | None = None,
 ) -> dict:
     """Build three route branches from a non-conflicting, uniquely bound clue set.
 
@@ -100,20 +99,13 @@ def build_pending_clue_scenarios(
     if direction not in road_clues.DIRECTIONS:
         raise SceneExecutionInputError("线索道路方向无效，请先复核。")
 
-    if now_epoch is not None:
-        try:
-            window_start, window_end = road_clues._merge_window(clues)
-        except ValueError as error:
-            raise SceneExecutionInputError(str(error)) from None
-        if window_start is not None and window_start > now_epoch:
-            raise SceneExecutionInputError("线索有效时间尚未开始，不能作为当前行程的待查道路。")
-        if window_end is not None and window_end <= now_epoch:
-            raise SceneExecutionInputError("线索有效时间已结束，不能作为当前行程的待查道路。")
-        if (window_end is not None and deadline_epoch is not None
-                and window_end <= deadline_epoch):
-            raise SceneExecutionInputError(
-                "线索有效期未覆盖到达截止时间，当前条件路线无法保证时间范围一致。"
-            )
+    try:
+        window_start, window_end = road_clues._merge_window(clues)
+    except ValueError as error:
+        raise SceneExecutionInputError(str(error)) from None
+    if (now_epoch is not None and window_end is not None
+            and window_end <= now_epoch):
+        raise SceneExecutionInputError("线索有效时间已结束，不能作为当前行程的待查道路。")
 
     candidate_maps = []
     for clue in clues:
@@ -171,10 +163,29 @@ def build_pending_clue_scenarios(
     excluded = [list(edge_id) for edge_id in sorted(closed_edges)]
 
     source_ids = [str(clue.get("clue_id")) for clue in clues]
+    source_clue_bindings = [road_clues.execution_binding(clue) for clue in clues]
+    if any(binding is None for binding in source_clue_bindings):
+        raise SceneExecutionInputError("待核线索记录不完整，无法签发可复核的分支策略。")
+    source_lineage_ids = sorted({
+        str(clue["source_lineage_id"]) for clue in clues
+        if isinstance(clue.get("source_lineage_id"), str) and clue["source_lineage_id"]
+    })
     source_labels = sorted({
         str(clue.get("source_label") or clue.get("kind") or "未知来源")
         for clue in clues
     })
+    evidence_sources = [{
+        "clue_id": str(clue.get("clue_id")),
+        "source_lineage_id": clue.get("source_lineage_id"),
+        "source_lineage_basis": clue.get("source_lineage_basis") or "legacy_unknown",
+        "source_independence_status": clue.get("source_independence_status") or "unknown",
+        "kind": str(clue.get("kind") or "unknown"),
+        "source_label": str(clue.get("source_label") or clue.get("kind") or "未知来源"),
+        "reported_at": clue.get("reported_at"),
+        "valid_from": clue.get("valid_from"),
+        "valid_to": clue.get("valid_to"),
+    } for clue in clues]
+    source_relationships = road_clues.source_relationships(clues)
     road_name = str(candidate.get("road_name") or "该候选道路").strip()
     return {
         "decision_question": f"到达{road_name}前，现场是否已确认可以通行？",
@@ -196,9 +207,129 @@ def build_pending_clue_scenarios(
             },
         ],
         "source_clue_ids": source_ids,
+        "source_clue_bindings": source_clue_bindings,
+        "source_lineage_ids": source_lineage_ids,
+        "source_relationships": source_relationships,
+        "independence_verified_count": len({
+            clue_id
+            for relationship in source_relationships
+            if relationship.get("status") == "independent_verified"
+            for clue_id in relationship.get("clue_ids", [])
+        }),
         "source_labels": source_labels,
+        "evidence_sources": evidence_sources,
+        "evidence_scope": {
+            "directed_edge_ids": excluded,
+            "travel_mode": mode,
+            "direction": direction,
+            "valid_from": road_clues.normalize_time(window_start),
+            "valid_to": road_clues.normalize_time(window_end),
+        },
         "road_name": road_name,
         "candidate_edge_ids": excluded,
         "evidence_status": "unverified_hypothesis",
         "route_effect": "这些线索仅用于生成条件备选，不作为已核实路况；未确认时使用保底路线。",
+        "_timing_input": {
+            "window_start_epoch": window_start,
+            "window_end_epoch": window_end,
+            "condition": deepcopy(condition),
+            "candidate_edge": deepcopy(edge),
+        },
+    }
+
+
+def assess_pending_clue_route_window(
+    compiled: dict,
+    route: dict,
+    *,
+    route_graph,
+    mode: str,
+    departure_epoch: float,
+    road_conditions: list[dict] | None = None,
+    weather_info: dict | None = None,
+) -> dict:
+    """Compare a pending clue's stated window with production-model edge ETAs.
+
+    The result is explanatory only. A point ETA cannot verify an uncertain clue,
+    establish that a road is open, or remove a fallback route.
+    """
+    from spatial import road_clues, temporal_routing
+
+    timing = compiled.get("_timing_input") if isinstance(compiled, dict) else None
+    scope = compiled.get("evidence_scope") if isinstance(compiled, dict) else None
+    if not isinstance(timing, dict) or not isinstance(scope, dict):
+        raise SceneExecutionInputError("缺少待核线索的时间窗或道路范围，无法核对预计经过时间。")
+    if scope.get("travel_mode") != mode:
+        raise SceneExecutionInputError("线索出行方式与路线不一致，无法核对预计经过时间。")
+    edge_path = route.get("recommended_edge_ids") if isinstance(route, dict) else None
+    if not isinstance(edge_path, list) or not edge_path:
+        raise SceneExecutionInputError("候选路线没有可核对的有向道路边，保留待核状态。")
+
+    edge_windows = temporal_routing.route_edge_traversal_windows(
+        route_graph,
+        edge_path,
+        mode=mode,
+        departure_epoch=departure_epoch,
+        road_conditions=road_conditions,
+        weather_info=weather_info,
+    )
+    candidate_edge_ids = {
+        tuple(int(value) for value in edge_id)
+        for edge_id in compiled.get("candidate_edge_ids", [])
+    }
+    candidate_windows = [
+        item for item in edge_windows if tuple(item["edge"]) in candidate_edge_ids
+    ]
+    for item in candidate_windows:
+        item["estimated_entry"] = road_clues.normalize_time(item["entry_epoch"])
+        item["estimated_exit"] = road_clues.normalize_time(item["exit_epoch"])
+    start = timing.get("window_start_epoch")
+    end = timing.get("window_end_epoch")
+    if start is None and end is None:
+        return {
+            "status": "unbounded_window",
+            "window_start": scope.get("valid_from"),
+            "window_end": scope.get("valid_to"),
+            "candidate_edge_windows": candidate_windows,
+            "eta_is_estimate": True,
+            "eta_uncertainty": "当前路段时间模型没有校准的误差界；停留、等待、拥堵和偏航会改变预计经过时刻。",
+            "field_truth_verified": False,
+            "recheck_required_after_delay_or_deviation": True,
+            "decision_effect": "assessment_only_preserve_all_branches_and_fallback",
+        }
+
+    condition = deepcopy(timing.get("condition") or {})
+    condition["id"] = "pending-clue-time-window-assessment"
+    condition["start_time"] = float(start or 0)
+    condition["end_time"] = float(end or 0)
+    condition["edge"] = deepcopy(timing.get("candidate_edge") or condition.get("edge"))
+    overlapping = temporal_routing.conditions_for_route_paths(
+        route_graph,
+        [condition],
+        mode=mode,
+        departure_epoch=departure_epoch,
+        edge_paths=[edge_path],
+        road_conditions=road_conditions,
+        weather_info=weather_info,
+    )
+    overlapping_edges = {
+        tuple(int(value) for value in edge_id)
+        for item in overlapping
+        for edge_id in ((item.get("edge") or {}).get("exact_edges") or [])
+    }
+    for item in candidate_windows:
+        item["overlaps_clue_window"] = tuple(item["edge"]) in overlapping_edges
+
+    return {
+        "status": "estimated_overlap" if overlapping_edges else "estimated_no_overlap",
+        "window_start": scope.get("valid_from"),
+        "window_end": scope.get("valid_to"),
+        "candidate_edge_windows": candidate_windows,
+        "candidate_edges_on_route": [list(item["edge"]) for item in candidate_windows],
+        "overlapping_candidate_edges": [list(edge_id) for edge_id in sorted(overlapping_edges)],
+        "eta_is_estimate": True,
+        "eta_uncertainty": "当前路段时间模型没有校准的误差界；停留、等待、拥堵和偏航会改变预计经过时刻。",
+        "field_truth_verified": False,
+        "recheck_required_after_delay_or_deviation": True,
+        "decision_effect": "assessment_only_preserve_all_branches_and_fallback",
     }

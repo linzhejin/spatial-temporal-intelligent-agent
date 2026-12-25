@@ -434,6 +434,13 @@
     function applyRoute(navState, routeData) {
         var geo = buildGeometry(routeData.recommended || []);
         if (!geo) return;
+        var nextRouteId = routeData.route_state && routeData.route_state.route_id;
+        if (nextRouteId && nextRouteId !== navState.routeId) {
+            navState.routeId = nextRouteId;
+            navState.conditionalWindowLastCheckAt = 0;
+            navState.conditionalWindowLastKey = '';
+            navState.conditionalWindowAssessment = null;
+        }
         navState.geo = geo;
         navState.maneuvers = buildManeuvers(routeData.steps || []);
         navState.mode = (routeData.mode || navState.mode);
@@ -459,11 +466,136 @@
         return {
             active: !!(policy && policy.status === 'ready'),
             locked: !!(navState && navState.conditionalLocked),
+            pending: !!(navState && navState.conditionalSelectionPending),
             outcome: navState ? navState.conditionalResolvedOutcome : null,
             routeLabel: navState ? navState.conditionalRouteLabel : null,
             cutoffRemainingS: Number.isFinite(cutoff) ? Math.max(0, cutoff - elapsed) : 0,
             requiresPredepartureCheck: !!(policy && Number(policy.shared_prefix_edge_count) === 0),
+            timeWindowAssessment: navState ? navState.conditionalWindowAssessment || null : null,
         };
+    }
+
+    function conditionalWindowRouteIds(policy) {
+        var options = policy && policy.route_options || {};
+        var fallback = options[policy && policy.fallback_label];
+        var openBranch = (policy && Array.isArray(policy.branches) ? policy.branches : []).find(
+            function (branch) { return branch && branch.observation_outcome === 'verified_open'; }
+        );
+        var open = openBranch && options[openBranch.route_label || openBranch.label];
+        var fallbackId = fallback && fallback.route_state && fallback.route_state.route_id;
+        var openId = open && open.route_state && open.route_state.route_id;
+        return {
+            fallback: typeof fallbackId === 'string' && fallbackId ? fallbackId : null,
+            open: typeof openId === 'string' && openId ? openId : null,
+        };
+    }
+
+    function reassessConditionalWindow(navState, force) {
+        var policy = navState && navState.conditionalPolicy;
+        var initial = policy && policy.evidence_basis
+            && policy.evidence_basis.time_window_assessment;
+        if (!policy || !initial || !Array.isArray(initial.candidate_edge_windows)) return false;
+        if (navState.conditionalSelectionPending) return false;
+        if (navState.conditionalLocked && navState.conditionalResolvedOutcome !== 'verified_open') {
+            return false;
+        }
+        var routeIds = conditionalWindowRouteIds(policy);
+        if ((!routeIds.fallback && !routeIds.open)
+                || (navState.routeId !== routeIds.fallback && navState.routeId !== routeIds.open)) return false;
+
+        var nowMs = Date.now();
+        if (!force && nowMs - Number(navState.conditionalWindowLastCheckAt || 0) < 30000) return false;
+        navState.conditionalWindowLastCheckAt = nowMs;
+        var current = navState.lastProjection;
+        var fresh = nowMs - Number(navState.lastFixAt || 0) <= STALE_MS;
+        var reliable = current && Number(navState.lastFixAccuracy) > 0
+            && Number(navState.lastFixAccuracy) <= 35
+            && current.cross <= Math.max(25, Number(navState.lastFixAccuracy) * 2);
+        var result = {
+            status: 'position_unavailable',
+            eta_is_estimate: true,
+            field_truth_verified: false,
+            recheck_required_after_delay_or_deviation: true,
+            candidate_edge_windows: [],
+        };
+        if (!fresh || !reliable || !Number.isFinite(Number(current && current.progress))) {
+            result.reason = 'position_not_fresh_or_reliable';
+        } else {
+            var startValue = initial.window_start == null ? null : Date.parse(initial.window_start) / 1000;
+            var endValue = initial.window_end == null ? null : Date.parse(initial.window_end) / 1000;
+            if ((startValue != null && !Number.isFinite(startValue))
+                    || (endValue != null && !Number.isFinite(endValue))) {
+                result.status = 'window_unavailable';
+                result.reason = 'invalid_clue_window';
+            } else if (startValue == null && endValue == null) {
+                result.status = 'unbounded_window';
+                result.window_start = initial.window_start || null;
+                result.window_end = initial.window_end || null;
+            } else {
+                var speed = Number(navState.speed);
+                var typical = MODE_SPEED_MS[navState.mode] || MODE_SPEED_MS.walk;
+                if (!Number.isFinite(speed) || speed < typical * 0.25 || speed > typical * 2) {
+                    speed = typical;
+                }
+                var progress = Number(current.progress);
+                var nowEpoch = nowMs / 1000;
+                var windows = [];
+                var passed = 0;
+                initial.candidate_edge_windows.forEach(function (planned) {
+                    var startDistance = Number(planned.distance_from_route_start_m);
+                    var edgeDistance = Number(planned.distance_m);
+                    if (!Number.isFinite(startDistance) || !Number.isFinite(edgeDistance)
+                            || startDistance < 0 || edgeDistance < 0) return;
+                    var edgeEnd = startDistance + edgeDistance;
+                    if (progress > edgeEnd + 8) {
+                        passed += 1;
+                        return;
+                    }
+                    var remainingEntry = Math.max(0, startDistance - progress);
+                    var remainingExit = Math.max(remainingEntry, edgeEnd - progress);
+                    var entryEpoch = nowEpoch + remainingEntry / speed;
+                    var exitEpoch = nowEpoch + remainingExit / speed;
+                    var overlaps = (startValue == null || exitEpoch >= startValue)
+                        && (endValue == null || entryEpoch < endValue);
+                    windows.push({
+                        edge: planned.edge,
+                        estimated_entry_epoch: entryEpoch,
+                        estimated_exit_epoch: exitEpoch,
+                        estimated_entry: new Date(entryEpoch * 1000).toISOString(),
+                        estimated_exit: new Date(exitEpoch * 1000).toISOString(),
+                        overlaps_clue_window: overlaps,
+                    });
+                });
+                result.window_start = initial.window_start || null;
+                result.window_end = initial.window_end || null;
+                result.candidate_edge_windows = windows;
+                if (windows.length) {
+                    result.status = windows.some(function (item) { return item.overlaps_clue_window; })
+                        ? 'estimated_overlap' : 'estimated_no_overlap';
+                } else {
+                    result.status = passed ? 'candidate_edge_passed' : 'no_remaining_candidate_edge';
+                }
+            }
+        }
+        var key = result.status + ':' + result.candidate_edge_windows.map(function (item) {
+            return String(item.edge) + ':' + Math.floor(item.estimated_entry_epoch / 30)
+                + ':' + Math.floor(item.estimated_exit_epoch / 30);
+        }).join('|');
+        if (key === navState.conditionalWindowLastKey) return false;
+        navState.conditionalWindowLastKey = key;
+        navState.conditionalWindowAssessment = result;
+        notifyConditionalState(navState);
+        return true;
+    }
+
+    function activeConditionalPolicy(routeData) {
+        var policy = routeData && routeData.conditional_execution_policy;
+        if (!policy || policy.status !== 'ready') return null;
+        var schedule = policy.verification_schedule;
+        if (!schedule || policy.selected_outcome
+                || ['scheduled', 'manual_optional', 'predeparture_only']
+                    .indexOf(schedule.status) >= 0) return policy;
+        return null;
     }
 
     function notifyConditionalState(navState) {
@@ -475,6 +607,9 @@
     function expireConditionalPolicy(navState, reason) {
         if (!navState || !navState.conditionalPolicy || navState.conditionalLocked) return false;
         var policy = navState.conditionalPolicy;
+        var attemptedOutcome = navState.conditionalPendingOutcome || null;
+        navState.conditionalSelectionPending = false;
+        navState.conditionalPendingOutcome = null;
         navState.conditionalLocked = true;
         navState.conditionalResolvedOutcome = 'unknown';
         navState.conditionalRouteLabel = policy.fallback_label;
@@ -482,6 +617,7 @@
             navState._cb.onConditionalExpired({
                 outcome: 'unknown', routeLabel: policy.fallback_label,
                 reason: reason || 'cutoff_reached',
+                attemptedOutcome: attemptedOutcome,
             });
         }
         if (window.WhuWalkerVoiceOutput && !window.WhuWalkerVoiceOutput.isMuted()) {
@@ -492,6 +628,96 @@
         if (navState._cb.onToast) navState._cb.onToast('查证时间已过，继续沿保底路线导航');
         notifyConditionalState(navState);
         return true;
+    }
+
+    function conditionalSelectionStillSafe(navState) {
+        if (!navState || !navState.conditionalPolicy || navState.conditionalLocked
+                || !navState.conditionalSelectionPending) return false;
+        var policy = navState.conditionalPolicy;
+        var cutoffS = Number(policy.observation_cutoff_after_start_s);
+        var elapsedS = (Date.now() - navState.conditionalStartedAt) / 1000;
+        var prefixDistance = Number(policy.shared_prefix_distance_m);
+        var progress = Number(navState.lastProjection && navState.lastProjection.progress);
+        var guardM = Math.max(8, Math.min(18, prefixDistance * 0.05));
+        var positionFresh = navState.lastFixWgs && Date.now() - navState.lastFixAt <= STALE_MS;
+        var projectedReliably = navState.lastProjection && navState.lastFixAccuracy > 0
+            && navState.lastFixAccuracy <= 35
+            && navState.lastProjection.cross <= Math.max(25, navState.lastFixAccuracy * 2);
+        return Number.isFinite(cutoffS) && cutoffS > elapsedS
+            && Number.isFinite(prefixDistance) && prefixDistance > 0
+            && Number.isFinite(progress) && progress < prefixDistance - guardM
+            && !!positionFresh && !!projectedReliably;
+    }
+
+    function requestConditionalBranch(navState, route, routeLabel, outcome, token) {
+        var routeState = route && route.route_state;
+        var fix = navState && navState.lastFixWgs;
+        var policy = navState && navState.conditionalPolicy;
+        if (!routeState || !fix || typeof fetch !== 'function' || !token
+                || !policy || !policy.branch_token_base_route_id) {
+            return Promise.reject(new Error('conditional route request is unavailable'));
+        }
+        return fetch('/api/route/replan', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                route_state: routeState,
+                conditional_branch: {
+                    outcome: outcome,
+                    base_route_id: policy.branch_token_base_route_id,
+                    token: token,
+                },
+                change: { navigation_progress: {
+                    start: {
+                        type: 'coord',
+                        coordinates: { lng: Number(fix.lng), lat: Number(fix.lat) },
+                        name: '我的位置',
+                    },
+                    completed_via_count: navState.completedViaCount || 0,
+                    current_leg_index: navState.legIdx || 0,
+                } },
+            }),
+        }).then(function (response) {
+            return response.json().then(function (body) {
+                var data = body && body.data;
+                if (!response.ok || !data || !data.route_state
+                        || !Array.isArray(data.recommended) || data.recommended.length < 2
+                        || !data.route_state.start || data.route_state.start.name !== '我的位置') {
+                    throw new Error((body && body.error && body.error.message)
+                        || '条件路线未通过服务端重规划核验');
+                }
+                if (nav !== navState || navState.arrived
+                        || !conditionalSelectionStillSafe(navState)) {
+                    throw new Error('查证结果到达时已越过安全切换窗口');
+                }
+                var observation = {
+                    source: 'manual_user_report',
+                    outcome: outcome,
+                    reported_at_client_epoch: Date.now() / 1000,
+                    initial_data_version: routeState.data_version || null,
+                    initial_road_condition_version: routeState.road_condition_version || null,
+                    replanned_data_version: data.route_state.data_version || null,
+                    replanned_road_condition_version: data.route_state.road_condition_version || null,
+                    truth_status: 'user_report_not_independently_verified',
+                };
+                navState.conditionalSelectionPending = false;
+                navState.conditionalPendingOutcome = null;
+                navState.conditionalLocked = true;
+                navState.conditionalResolvedOutcome = outcome;
+                navState.conditionalRouteLabel = routeLabel;
+                if (navState._cb.onConditionalChoice) {
+                    navState._cb.onConditionalChoice(data, outcome, routeLabel, observation);
+                } else {
+                    applyRoute(navState, data);
+                }
+                notifyConditionalState(navState);
+                var message = outcome === 'verified_open'
+                    ? '已收到你的现场可通行报告；服务端已重新核验路线并切换分支'
+                    : '已收到你的现场绕行报告；服务端已重新核验路线并切换分支';
+                if (navState._cb.onToast) navState._cb.onToast(message);
+                return data;
+            });
+        });
     }
 
     function conditionalCutoffReached(navState, progress) {
@@ -549,6 +775,7 @@
         if (conditionalCutoffReached(nav, proj.progress)) {
             expireConditionalPolicy(nav, 'shared_prefix_cutoff_reached');
         }
+        reassessConditionalWindow(nav, false);
         if (nav._cb.onProgress) {
             var a = nav.geo.pts[proj.seg], b = nav.geo.pts[proj.seg + 1];
             var remainingPath = [{
@@ -819,10 +1046,13 @@
                 lastProjection: null,
                 _stale: false,
                 _cb: opts,
-                conditionalPolicy: opts.routeData.conditional_execution_policy
-                    && opts.routeData.conditional_execution_policy.status === 'ready'
-                    ? opts.routeData.conditional_execution_policy : null,
+                conditionalPolicy: activeConditionalPolicy(opts.routeData),
+                routeId: opts.routeData.route_state && opts.routeData.route_state.route_id,
+                conditionalWindowAssessment: null,
+                conditionalWindowLastCheckAt: 0,
+                conditionalWindowLastKey: '',
                 conditionalStartedAt: Date.now(),
+                conditionalSelectionPending: false,
                 conditionalLocked: !!(opts.routeData.conditional_execution_policy
                     && opts.routeData.conditional_execution_policy.selected_outcome),
                 conditionalResolvedOutcome: (opts.routeData.conditional_execution_policy || {}).selected_outcome || null,
@@ -902,11 +1132,18 @@
 
         selectConditionalOutcome: function (outcome) {
             if (!nav || !nav.conditionalPolicy) return { ok: false, reason: 'inactive' };
-            if (nav.conditionalLocked) return { ok: false, reason: 'already_resolved' };
+            if (nav.conditionalLocked || nav.conditionalSelectionPending) {
+                return { ok: false, reason: 'already_resolved' };
+            }
             if (outcome !== 'verified_open' && outcome !== 'verified_closed' && outcome !== 'unknown') {
                 return { ok: false, reason: 'invalid_outcome' };
             }
             var policy = nav.conditionalPolicy;
+            var schedule = policy.verification_schedule;
+            if (schedule && ['not_needed', 'budget_exhausted'].indexOf(schedule.status) >= 0
+                    && outcome !== 'unknown') {
+                return { ok: false, reason: 'verification_not_scheduled' };
+            }
             var branches = Array.isArray(policy.branches) ? policy.branches : [];
             var branch = branches.find(function (item) {
                 return item && item.observation_outcome === outcome;
@@ -940,15 +1177,38 @@
                 return { ok: false, reason: 'route_unavailable' };
             }
 
+            if (outcome !== 'unknown') {
+                var token = policy.branch_tokens && policy.branch_tokens[outcome];
+                if (typeof token !== 'string' || !policy.branch_token_base_route_id) {
+                    return { ok: false, reason: 'branch_unverified' };
+                }
+                nav.conditionalSelectionPending = true;
+                nav.conditionalPendingOutcome = outcome;
+                notifyConditionalState(nav);
+                var pendingNav = nav;
+                requestConditionalBranch(pendingNav, selectedRoute, routeLabel, outcome, token).catch(function () {
+                    if (!nav || nav !== pendingNav || pendingNav.conditionalLocked
+                            || !pendingNav.conditionalSelectionPending) return;
+                    expireConditionalPolicy(pendingNav, 'verification_replan_failed');
+                });
+                return { ok: true, pending: true, outcome: outcome, routeLabel: routeLabel };
+            }
+
             nav.conditionalLocked = true;
             nav.conditionalResolvedOutcome = outcome;
             nav.conditionalRouteLabel = routeLabel;
             if (nav._cb.onConditionalChoice) {
-                nav._cb.onConditionalChoice(selectedRoute, outcome, routeLabel);
+                nav._cb.onConditionalChoice(selectedRoute, outcome, routeLabel, {
+                    source: outcome === 'unknown' ? 'user_selected_unknown' : 'manual_user_report',
+                    outcome: outcome,
+                    reported_at_client_epoch: Date.now() / 1000,
+                    truth_status: outcome === 'unknown'
+                        ? 'not_observed' : 'user_report_not_independently_verified',
+                });
             }
             notifyConditionalState(nav);
-            var message = outcome === 'verified_open' ? '已核实开放，正在切换到对应备选路线'
-                : outcome === 'verified_closed' ? '已核实封闭，正在采用安全路线'
+            var message = outcome === 'verified_open' ? '已记录你的现场可通行报告，正在切换到对应备选路线'
+                : outcome === 'verified_closed' ? '已记录你的现场绕行报告，正在采用对应路线'
                     : '道路情况仍未知，继续走保底路线';
             if (window.WhuWalkerVoiceOutput && !window.WhuWalkerVoiceOutput.isMuted()) {
                 window.WhuWalkerVoiceOutput.speak(message, { priority: 'urgent' });
@@ -963,9 +1223,7 @@
         update: function (routeData) {
             if (!nav || !routeData || !(routeData.recommended || []).length) return;
             if (routeData.route_state) nav.request = routeData.route_state;
-            nav.conditionalPolicy = routeData.conditional_execution_policy
-                && routeData.conditional_execution_policy.status === 'ready'
-                ? routeData.conditional_execution_policy : null;
+            nav.conditionalPolicy = activeConditionalPolicy(routeData);
             if (!nav.conditionalPolicy) {
                 nav.conditionalLocked = true;
                 nav.conditionalResolvedOutcome = null;

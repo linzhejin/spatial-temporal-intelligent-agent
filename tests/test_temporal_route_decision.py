@@ -46,6 +46,41 @@ def test_departure_time_requires_timezone_and_accepts_rfc3339_offset():
         temporal_routing.parse_departure_time("2026-12-05T08:00:00")
 
 
+def test_route_edge_eta_uses_applicable_soft_traffic_duration_cost():
+    graph = _graph()
+    departure = 1_000_000
+    base = temporal_routing.route_edge_traversal_windows(
+        graph, [[1, 2, 0]], mode="drive", departure_epoch=departure,
+    )[0]
+    traffic = _condition(
+        start=0, end=0, action="slowdown", modes=["drive"], factor=2,
+    )
+    traffic["source"] = {"kind": "amap_live_traffic"}
+    slowed = temporal_routing.route_edge_traversal_windows(
+        graph, [[1, 2, 0]], mode="drive", departure_epoch=departure,
+        road_conditions=[traffic],
+    )[0]
+
+    assert slowed["entry_epoch"] == base["entry_epoch"]
+    assert slowed["exit_epoch"] > base["exit_epoch"]
+    assert base["distance_m"] == 500
+    assert base["distance_from_route_start_m"] == 0
+
+
+def test_route_edge_eta_reports_cumulative_route_distance_for_live_recheck():
+    graph = _graph()
+    departure = 1_000_000
+
+    windows = temporal_routing.route_edge_traversal_windows(
+        graph, [[1, 3, 0], [3, 2, 0]], mode="walk", departure_epoch=departure,
+    )
+
+    assert windows[0]["distance_from_route_start_m"] == 0
+    assert windows[0]["distance_m"] == 700
+    assert windows[1]["distance_from_route_start_m"] == 700
+    assert windows[1]["distance_m"] == 700
+
+
 def test_future_closure_is_applied_when_edge_arrival_overlaps_its_window():
     graph = _graph()
     graph.add_edge(2, 1, key=0, length=500, highway="footway", name="East Road")

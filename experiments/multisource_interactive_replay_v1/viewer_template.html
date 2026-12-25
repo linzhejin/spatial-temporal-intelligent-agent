@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>多源线索进入路线决策的过程</title>
+  <style>
+    :root {
+      --ink: #e7edf4;
+      --muted: #9eafc0;
+      --quiet: #708497;
+      --canvas: #081522;
+      --panel: #102131;
+      --panel-raised: #162b3e;
+      --line: #273e51;
+      --map-ground: #e9ede8;
+      --map-line: #b9c6c5;
+      --map-line-soft: #d0d8d4;
+      --blue: #23718b;
+      --amber: #e59b35;
+      --red: #c54e48;
+      --green: #4fa88a;
+      --display: "Aptos Display", "Microsoft YaHei UI", "Segoe UI", sans-serif;
+      --body: "Microsoft YaHei UI", "Noto Sans CJK SC", "Segoe UI", sans-serif;
+      --mono: "Cascadia Mono", Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(ellipse at 16% 7%, rgba(42, 94, 117, .19), transparent 42%),
+        var(--canvas);
+      font-family: var(--body);
+      min-height: 100vh;
+    }
+    .page { max-width: 1540px; margin: 0 auto; padding: 26px 30px 24px; }
+    .masthead {
+      display: flex; align-items: flex-end; justify-content: space-between; gap: 24px;
+      padding: 5px 2px 23px; border-bottom: 1px solid var(--line);
+    }
+    .eyebrow {
+      display: flex; align-items: center; gap: 10px; color: #90a9bb;
+      font: 600 11px/1.2 var(--mono); letter-spacing: .16em; text-transform: uppercase;
+    }
+    .eyebrow::before { content: ""; width: 27px; height: 2px; background: var(--amber); }
+    h1 { margin: 11px 0 5px; font: 650 clamp(25px, 3vw, 38px)/1.18 var(--display); letter-spacing: -.035em; }
+    .subhead { color: var(--muted); font-size: 14px; line-height: 1.65; }
+    .evidence-mark {
+      flex: 0 0 auto; border: 1px solid #6d5736; color: #f1c47a; background: #2a241b;
+      padding: 9px 12px; font: 600 11px/1 var(--mono); letter-spacing: .04em;
+    }
+    .workspace { display: grid; grid-template-columns: minmax(0, 1fr) 390px; gap: 16px; margin-top: 18px; }
+    .map-card, .control-card { border: 1px solid var(--line); background: var(--panel); }
+    .map-card { min-width: 0; overflow: hidden; }
+    .map-head { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 14px 17px 12px; }
+    .map-title { font: 600 13px/1.2 var(--mono); letter-spacing: .05em; color: #d7e3ed; }
+    .map-scope { color: var(--quiet); font: 11px/1.2 var(--mono); }
+    .map-wrap { position: relative; background: var(--map-ground); border-top: 1px solid #2b3d49; border-bottom: 1px solid #2b3d49; }
+    #campus-map { width: 100%; height: min(67vh, 640px); min-height: 460px; display: block; background: var(--map-ground); }
+    .map-grid { fill: url(#map-grid); }
+    .network-path { fill: none; stroke: var(--map-line); stroke-width: .72; stroke-linecap: round; stroke-linejoin: round; opacity: .82; }
+    .route-base { fill: none; stroke: var(--blue); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; opacity: .9; stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; }
+    .route-active { fill: none; stroke: var(--amber); stroke-width: 5.5; stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 1px 1px rgba(19,31,37,.25)); vector-effect: non-scaling-stroke; }
+    .target-road { fill: none; stroke: var(--red); stroke-width: 7; stroke-linecap: round; stroke-linejoin: round; opacity: .8; stroke-dasharray: 3 4; vector-effect: non-scaling-stroke; }
+    .target-road.confirmed { stroke-dasharray: none; opacity: .9; }
+    .map-label { fill: #163344; font: 700 13px var(--body); paint-order: stroke; stroke: var(--map-ground); stroke-width: 4px; stroke-linejoin: round; }
+    .map-label.small { fill: #566b73; font: 600 10px var(--mono); stroke-width: 3px; }
+    .target-label { fill: #a23d39; font: 700 12px var(--body); paint-order: stroke; stroke: var(--map-ground); stroke-width: 4px; stroke-linejoin: round; }
+    .marker-outer { fill: var(--map-ground); stroke: #162c3e; stroke-width: 2.5; vector-effect: non-scaling-stroke; }
+    .marker-inner { fill: var(--blue); }
+    .marker-end { fill: var(--amber); }
+    .map-corner { position: absolute; left: 17px; bottom: 15px; color: #586b73; font: 10px/1.4 var(--mono); background: rgba(233,237,232,.84); padding: 5px 7px; }
+    .north-arrow { position: absolute; right: 17px; top: 16px; display: grid; place-items: center; gap: 2px; color: #47606a; font: 10px/1 var(--mono); }
+    .north-arrow b { font-size: 19px; line-height: .8; }
+    .map-legend { display: flex; flex-wrap: wrap; gap: 16px; padding: 12px 17px 13px; color: var(--muted); font-size: 11px; }
+    .legend-item { display: inline-flex; align-items: center; gap: 7px; }
+    .legend-line { width: 22px; height: 0; border-top: 3px solid var(--blue); }
+    .legend-line.base { border-top-style: dashed; }
+    .legend-line.active { border-color: var(--amber); border-top-width: 4px; }
+    .legend-line.event { border-color: var(--red); border-top-style: dashed; }
+    .control-card { display: flex; flex-direction: column; min-height: 0; padding: 16px; }
+    .section-kicker { color: var(--quiet); font: 11px/1.3 var(--mono); letter-spacing: .12em; text-transform: uppercase; }
+    .case-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin: 10px 0 15px; }
+    .case-tab {
+      appearance: none; border: 1px solid #30485a; background: #122638; color: #b9c7d2;
+      min-height: 42px; padding: 8px 9px; text-align: left; font: 500 12px/1.35 var(--body);
+      cursor: pointer; transition: border-color .18s, background .18s, color .18s;
+    }
+    .case-tab:hover { border-color: #8298a7; color: white; }
+    .case-tab[aria-pressed="true"] { border-color: var(--amber); background: #332a1e; color: #ffdb9b; }
+    .case-heading { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; padding: 11px 0 12px; border-top: 1px solid var(--line); }
+    .case-heading h2 { margin: 0; font: 600 19px/1.3 var(--display); letter-spacing: -.02em; }
+    .case-number { color: #6e8395; font: 11px/1.5 var(--mono); white-space: nowrap; }
+    .step-number { color: #90aabd; font: 11px/1.2 var(--mono); margin-bottom: 7px; }
+    .step-title { font: 600 15px/1.45 var(--body); margin-bottom: 6px; }
+    .step-copy { color: #b5c3cf; font-size: 12px; line-height: 1.65; min-height: 60px; }
+    .status-chip { display: inline-flex; align-items: center; gap: 7px; margin-top: 11px; border: 1px solid #3b5567; padding: 5px 8px; color: #b9ced8; font-size: 11px; }
+    .status-chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--blue); }
+    .status-chip.pending::before { background: var(--amber); }
+    .status-chip.closed::before { background: var(--red); }
+    .status-chip.expired::before { background: #738394; }
+    .source-box { margin: 14px 0 13px; padding: 11px 11px 9px; background: #0c1b29; border-left: 2px solid #526b7e; }
+    .source-box h3 { margin: 0 0 8px; color: #94a9b8; font: 10px/1.3 var(--mono); letter-spacing: .06em; }
+    .source-list { display: grid; gap: 7px; }
+    .source-item { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; align-items: start; font-size: 11px; }
+    .source-name { color: #d5dfe7; font-size: 12px; font-weight: 600; }
+    .source-detail { color: #8da1b0; font-size: 11px; line-height: 1.5; margin-top: 2px; }
+    .source-relation { color: #dfb76e; font: 11px/1.35 var(--mono); text-align: right; }
+    .counts { display: grid; grid-template-columns: repeat(3, 1fr); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+    .count { padding: 9px 6px 10px 0; }
+    .count + .count { border-left: 1px solid var(--line); padding-left: 10px; }
+    .count strong { display: block; color: #e6edf2; font: 600 18px/1.15 var(--mono); }
+    .count span { display: block; color: #8fa2b2; font-size: 10px; margin-top: 4px; }
+    .route-result { margin-top: 12px; padding: 11px 12px; background: var(--panel-raised); border-top: 1px solid #34546a; }
+    .route-result-top { display: flex; justify-content: space-between; gap: 12px; color: #a9bac8; font-size: 11px; }
+    .route-result strong { color: #ffd18a; font: 650 22px/1.15 var(--mono); letter-spacing: -.04em; }
+    .route-result .delta { color: #f0b868; font: 11px/1.4 var(--mono); }
+    .route-result .route-note { color: #9fb0bf; font-size: 11px; line-height: 1.45; margin-top: 6px; }
+    .controls { display: grid; grid-template-columns: 1fr 1fr 1.25fr; gap: 7px; margin-top: auto; padding-top: 15px; }
+    .controls button { min-height: 38px; color: #dce6ed; border: 1px solid #41596d; background: #172d40; font: 600 11px var(--body); cursor: pointer; }
+    .controls button:hover:not(:disabled) { border-color: #dba54f; background: #283447; }
+    .controls button:disabled { color: #65798b; cursor: default; opacity: .65; }
+    .controls .play { border-color: #986d2f; background: #3a2e1d; color: #ffd38b; }
+    button:focus-visible { outline: 2px solid #f5c66e; outline-offset: 2px; }
+    .runway { height: 2px; background: #24394c; margin: 10px 0 0; }
+    .runway-fill { width: 0; height: 100%; background: var(--amber); transition: width .28s ease; }
+    .footnotes { display: grid; grid-template-columns: 1.15fr 1fr; gap: 24px; margin: 15px 2px 0; color: #9aabb8; font-size: 12px; line-height: 1.6; }
+    .footnotes strong { color: #b1c2cf; font-weight: 600; }
+    .fingerprint { font: 10px/1.55 var(--mono); word-break: break-all; color: #8196a6; }
+    @media (max-width: 1040px) {
+      .page { padding: 20px 18px; }
+      .workspace { grid-template-columns: minmax(0,1fr) 350px; }
+      #campus-map { height: 58vh; min-height: 420px; }
+    }
+    @media (max-width: 790px) {
+      .masthead { align-items: flex-start; flex-direction: column; gap: 12px; }
+      .workspace { grid-template-columns: 1fr; }
+      #campus-map { height: min(60vh, 560px); min-height: 340px; }
+      .control-card { min-height: 620px; }
+      .footnotes { grid-template-columns: 1fr; gap: 8px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="masthead">
+      <div>
+        <div class="eyebrow">LuoJia · route evidence replay</div>
+        <h1>多源线索进入路线决策的过程</h1>
+        <div class="subhead">同一段校园道路，系统如何分辨转发、核对来源，再决定是否绕行</div>
+      </div>
+      <div class="evidence-mark">模拟输入 · 算法实算</div>
+    </header>
+
+    <section class="workspace" aria-label="多源线索路线回放">
+      <section class="map-card" aria-label="校园路网与路线">
+        <div class="map-head">
+          <div class="map-title">校园步行网络 / 路线回放</div>
+          <div class="map-scope" id="map-scope">本地路网快照</div>
+        </div>
+        <div class="map-wrap">
+          <svg id="campus-map" viewBox="0 0 1000 680" role="img" aria-labelledby="map-title map-description">
+            <title id="map-title">校园道路和模拟事件路径</title>
+            <desc id="map-description">灰色细线为本地路网，蓝色虚线为出发前路线，橙色实线为当前算法路线，红色线段为模拟事件目标道路。</desc>
+            <defs>
+              <pattern id="map-grid" width="32" height="32" patternUnits="userSpaceOnUse">
+                <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#c6d0cc" stroke-width=".55" opacity=".65"/>
+              </pattern>
+            </defs>
+            <rect class="map-grid" x="0" y="0" width="1000" height="680"/>
+            <path id="network-path" class="network-path" aria-hidden="true"></path>
+            <path id="baseline-path" class="route-base" aria-hidden="true"></path>
+            <path id="active-path" class="route-active" aria-hidden="true"></path>
+            <path id="target-path" class="target-road" aria-hidden="true"></path>
+            <circle id="start-marker" class="marker-outer" r="7" aria-hidden="true"></circle>
+            <circle id="start-dot" class="marker-inner" r="2.7" aria-hidden="true"></circle>
+            <circle id="end-marker" class="marker-outer" r="7" aria-hidden="true"></circle>
+            <circle id="end-dot" class="marker-end" r="2.7" aria-hidden="true"></circle>
+            <text id="start-label" class="map-label"></text>
+            <text id="end-label" class="map-label"></text>
+            <text id="target-label" class="target-label"></text>
+          </svg>
+          <div class="north-arrow" aria-hidden="true"><b>↑</b>N</div>
+          <div class="map-corner" id="map-corner">图形按校园路网坐标绘制 · 非实时底图</div>
+        </div>
+        <div class="map-legend" aria-label="地图图例">
+          <span class="legend-item"><i class="legend-line base"></i>原最短路线</span>
+          <span class="legend-item"><i class="legend-line active"></i>当前算法路线</span>
+          <span class="legend-item"><i class="legend-line event"></i>待核 / 已确认道路</span>
+        </div>
+      </section>
+
+      <aside class="control-card" aria-live="polite">
+        <div class="section-kicker">选择情形</div>
+        <div class="case-tabs" id="case-tabs"></div>
+        <div class="case-heading">
+          <h2 id="case-title"></h2>
+          <span class="case-number" id="case-number"></span>
+        </div>
+        <div class="step-number" id="step-number"></div>
+        <div class="step-title" id="step-title"></div>
+        <div class="step-copy" id="step-copy"></div>
+        <span class="status-chip" id="status-chip"></span>
+        <div class="runway" aria-hidden="true"><div class="runway-fill" id="runway-fill"></div></div>
+
+        <section class="source-box" aria-label="来源记录">
+          <h3>来源与人工核对</h3>
+          <div class="source-list" id="source-list"></div>
+        </section>
+
+        <div class="counts" aria-label="来源计数">
+          <div class="count"><strong id="source-count">0</strong><span>线索记录</span></div>
+          <div class="count"><strong id="lineage-count">0</strong><span>来源谱系</span></div>
+          <div class="count"><strong id="independent-count">0</strong><span>人工核实独立来源</span></div>
+        </div>
+
+        <section class="route-result" aria-label="当前路线结果">
+          <div class="route-result-top"><span id="route-kind">算法路线</span><span id="route-time"></span></div>
+          <div><strong id="route-distance">—</strong> <span style="color:#b3c1cc;font-size:11px">m</span></div>
+          <div class="delta" id="route-delta"></div>
+          <div class="route-note" id="route-note"></div>
+        </section>
+
+        <div class="controls">
+          <button type="button" id="previous-button">上一步</button>
+          <button type="button" id="next-button">下一步</button>
+          <button type="button" class="play" id="play-button">从头播放</button>
+        </div>
+        <div class="controls" style="grid-template-columns:1fr;margin-top:7px;padding-top:0">
+          <button type="button" id="reset-button">重置本情形</button>
+        </div>
+      </aside>
+    </section>
+
+    <footer class="footnotes">
+      <div><strong>证据边界：</strong>通知、现场上报、来源复核和封闭事件均为构造输入；地图线网取自本地校园图快照。路线长度、备选和绕行结果由项目当前的路线与时空算法计算，不能代表现场道路真值或校内平台实时数据。</div>
+      <div><strong>复跑信息：</strong><span id="run-info"></span><div class="fingerprint" id="graph-fingerprint"></div></div>
+    </footer>
+  </main>
+
+  <script>
+    const DATA = __REPLAY_DATA__;
+    const NS = "http://www.w3.org/2000/svg";
+    const scenarioKeys = Object.keys(DATA.scenarios);
+    let currentScenario = "independent";
+    let currentStep = DATA.scenarios[currentScenario].steps.length - 1;
+    let playback = null;
+
+    const byId = (id) => document.getElementById(id);
+    const routeData = (key) => DATA.routes[key] || DATA.routes.baseline;
+
+    function drawMap() {
+      byId("network-path").setAttribute("d", DATA.map.network_path);
+      byId("target-path").setAttribute("d", DATA.map.target_path);
+      const start = DATA.map.start;
+      const end = DATA.map.end;
+      const target = DATA.map.target;
+      for (const id of ["start-marker", "start-dot"]) {
+        byId(id).setAttribute("cx", start.x); byId(id).setAttribute("cy", start.y);
+      }
+      for (const id of ["end-marker", "end-dot"]) {
+        byId(id).setAttribute("cx", end.x); byId(id).setAttribute("cy", end.y);
+      }
+      byId("start-label").setAttribute("x", start.x + 11);
+      byId("start-label").setAttribute("y", start.y - 10);
+      byId("start-label").textContent = start.name;
+      byId("end-label").setAttribute("x", end.x + 11);
+      byId("end-label").setAttribute("y", end.y + 21);
+      byId("end-label").textContent = end.name;
+      byId("target-label").setAttribute("x", target.x - 15);
+      byId("target-label").setAttribute("y", target.y + 26);
+      byId("target-label").setAttribute("text-anchor", "end");
+      byId("target-label").textContent = DATA.target.road_name;
+    }
+
+    function buildTabs() {
+      const container = byId("case-tabs");
+      scenarioKeys.forEach((key, index) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "case-tab";
+        button.dataset.scenario = key;
+        button.textContent = DATA.scenarios[key].label;
+        button.setAttribute("aria-pressed", key === currentScenario ? "true" : "false");
+        button.addEventListener("click", () => selectScenario(key));
+        container.appendChild(button);
+      });
+    }
+
+    function renderSources(step) {
+      const container = byId("source-list");
+      container.replaceChildren();
+      if (!step.evidence.length) {
+        const empty = document.createElement("div");
+        empty.className = "source-detail";
+        empty.textContent = "当前没有进入路线约束的线索";
+        container.appendChild(empty);
+        return;
+      }
+      step.evidence.forEach((item) => {
+        const row = document.createElement("div");
+        row.className = "source-item";
+        const text = document.createElement("div");
+        const label = document.createElement("div");
+        label.className = "source-name";
+        label.textContent = item.label;
+        const detail = document.createElement("div");
+        detail.className = "source-detail";
+        detail.textContent = item.detail;
+        text.append(label, detail);
+        const relation = document.createElement("div");
+        relation.className = "source-relation";
+        relation.textContent = item.relation;
+        row.append(text, relation);
+        container.appendChild(row);
+      });
+    }
+
+    function render() {
+      const scenario = DATA.scenarios[currentScenario];
+      const step = scenario.steps[currentStep];
+      document.querySelectorAll(".case-tab").forEach((button) => {
+        button.setAttribute("aria-pressed", button.dataset.scenario === currentScenario ? "true" : "false");
+      });
+      byId("case-title").textContent = scenario.label;
+      byId("case-number").textContent = `CASE ${String(scenarioKeys.indexOf(currentScenario) + 1).padStart(2, "0")}`;
+      byId("step-number").textContent = `阶段 ${currentStep + 1} / ${scenario.steps.length}`;
+      byId("step-title").textContent = step.title;
+      byId("step-copy").textContent = step.narrative;
+      const chip = byId("status-chip");
+      chip.textContent = step.status;
+      chip.className = `status-chip ${step.target_state}`;
+      byId("runway-fill").style.width = `${((currentStep + 1) / scenario.steps.length) * 100}%`;
+      byId("source-count").textContent = step.source_count;
+      byId("lineage-count").textContent = step.lineage_count;
+      byId("independent-count").textContent = step.independent_count;
+      renderSources(step);
+
+      const visibleRoutes = new Set(step.route_keys);
+      const baselinePath = byId("baseline-path");
+      const activePath = byId("active-path");
+      baselinePath.setAttribute("d", visibleRoutes.has("baseline") ? DATA.routes.baseline.path : "");
+      const activeKey = step.active_route === "expired" ? "baseline" : step.active_route;
+      const showAlternative = activeKey !== "baseline" && visibleRoutes.has(activeKey);
+      activePath.setAttribute("d", showAlternative ? routeData(activeKey).path : "");
+      activePath.style.display = showAlternative ? "block" : "none";
+      baselinePath.style.opacity = showAlternative ? ".52" : ".96";
+      const target = byId("target-path");
+      target.style.display = step.target_state === "pending" || step.target_state === "closed" ? "block" : "none";
+      target.classList.toggle("confirmed", step.target_state === "closed");
+      byId("target-label").style.display = target.style.display;
+
+      const selectedRoute = routeData(step.active_route);
+      byId("route-distance").textContent = selectedRoute.distance_m.toLocaleString("zh-CN", { maximumFractionDigits: 1 });
+      byId("route-time").textContent = `模型估时 ${selectedRoute.duration_min.toFixed(1)} 分钟`;
+      byId("route-kind").textContent = step.active_route === "baseline" || step.active_route === "expired"
+        ? "原最短路线" : step.active_route === "closed" ? "已确认封闭后的路线" : "未确认时的保底路线";
+      const delta = selectedRoute.distance_delta_m || 0;
+      byId("route-delta").textContent = delta > 0
+        ? `比原最短路线多 ${delta.toFixed(1)} m · +${selectedRoute.distance_delta_pct.toFixed(1)}%`
+        : "与原最短路线一致";
+      byId("route-note").textContent = step.active_route === "closed"
+        ? `已避开 ${DATA.target.road_name} 候选走廊；当前路线由项目算法重算。`
+        : step.active_route === "fallback"
+          ? "这是一条未知时保底方案；原路线仍作为开放分支保留。"
+          : step.active_route === "expired"
+            ? "过期事件没有进入本次有效路况集合。"
+            : "基线由当前校园路网、步行模式和最短策略计算。";
+      byId("previous-button").disabled = currentStep === 0;
+      byId("next-button").disabled = currentStep >= scenario.steps.length - 1;
+      byId("run-info").textContent = `${DATA.generated_at} · ${DATA.route.start_name} → ${DATA.route.end_name} · ${DATA.route.departure_label} 出发`;
+    }
+
+    function stopPlayback() {
+      if (playback) window.clearInterval(playback);
+      playback = null;
+      byId("play-button").textContent = "从头播放";
+    }
+
+    function selectScenario(key) {
+      stopPlayback();
+      currentScenario = key;
+      currentStep = DATA.scenarios[key].steps.length - 1;
+      render();
+    }
+
+    function stepBy(delta) {
+      stopPlayback();
+      const max = DATA.scenarios[currentScenario].steps.length - 1;
+      currentStep = Math.max(0, Math.min(max, currentStep + delta));
+      render();
+    }
+
+    byId("previous-button").addEventListener("click", () => stepBy(-1));
+    byId("next-button").addEventListener("click", () => stepBy(1));
+    byId("reset-button").addEventListener("click", () => { stopPlayback(); currentStep = 0; render(); });
+    byId("play-button").addEventListener("click", () => {
+      if (playback) { stopPlayback(); return; }
+      currentStep = 0;
+      render();
+      byId("play-button").textContent = "暂停播放";
+      playback = window.setInterval(() => {
+        const max = DATA.scenarios[currentScenario].steps.length - 1;
+        if (currentStep >= max) { stopPlayback(); return; }
+        currentStep += 1;
+        render();
+        byId("play-button").textContent = "暂停播放";
+      }, 1350);
+    });
+    window.addEventListener("keydown", (event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.key === "ArrowLeft") stepBy(-1);
+      if (event.key === "ArrowRight") stepBy(1);
+    });
+
+    drawMap();
+    buildTabs();
+    byId("map-scope").textContent = `${DATA.graph.node_count.toLocaleString()} 节点 · ${DATA.graph.directed_edge_count.toLocaleString()} 有向边`;
+    byId("graph-fingerprint").textContent = `GraphML SHA-256  ${DATA.graph.sha256}`;
+    render();
+  </script>
+</body>
+</html>

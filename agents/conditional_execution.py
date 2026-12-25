@@ -16,6 +16,7 @@ class ConditionalPolicyError(ValueError):
 
 
 _OUTCOMES = {"verified_open", "verified_closed", "unknown"}
+_DISTANCE_NUMERIC_TOLERANCE_M = 1e-6
 
 
 def edge_set(value) -> set[tuple[int, int, int]]:
@@ -125,6 +126,201 @@ def common_prefix(routes: list[dict]) -> list[tuple[int, int, int]]:
     return prefix
 
 
+def _verification_schedule(
+    *,
+    branches: list[dict],
+    by_label: dict,
+    prepared: list[tuple[str, str | None, dict]],
+    prefix: list[tuple[int, int, int]],
+    cutoff_epoch: float,
+    departure_epoch: float,
+    verification_budget: int,
+) -> dict:
+    """Use a finite-scenario fallback-gap trigger for optional checking.
+
+    This local deterministic rule is neither classical minmax-regret path
+    optimization nor value-of-information optimization. It models no outcome
+    probabilities, query reliability, query cost, or query latency.
+    """
+    branches_by_outcome = {item["observation_outcome"]: item for item in branches}
+    fallback_route = by_label[branches_by_outcome["unknown"]["route_label"]]["route"]
+    fallback_edges = _route_edges(fallback_route)
+    prepared_by_outcome = {outcome: args for _label, outcome, args in prepared}
+    base_excluded = edge_set(
+        (prepared_by_outcome["verified_open"].get("constraints") or {})
+        .get("excluded_edge_ids")
+    )
+    all_excluded = set().union(*(
+        edge_set((args.get("constraints") or {}).get("excluded_edge_ids"))
+        for _label, _outcome, args in prepared
+    ))
+    uncertain_edges = all_excluded - base_excluded
+    scenario_gaps = {}
+    scenario_paths = {"unknown": fallback_edges}
+    metric_errors = []
+    strategy_names = set()
+
+    def distance_m(route, label):
+        field = "recommended_length_m"
+        raw = route.get(field)
+        if raw is None:
+            field = "distance_m"
+            raw = route.get(field)
+        if isinstance(raw, bool):
+            metric_errors.append(f"{label}:{field}:boolean")
+            return None
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            metric_errors.append(f"{label}:{field}:missing_or_non_numeric")
+            return None
+        if not math.isfinite(value) or value < 0:
+            metric_errors.append(f"{label}:{field}:negative_or_non_finite")
+            return None
+        if value == 0 and _route_edges(route):
+            metric_errors.append(f"{label}:{field}:zero_for_nonempty_route")
+            return None
+        return value
+
+    fallback_distance_m = distance_m(fallback_route, "unknown_fallback")
+    fallback_strategy = (
+        (((fallback_route.get("route_state") or {}).get("strategy") or {}).get("name"))
+    )
+    strategy_names.add(fallback_strategy)
+    for outcome in ("verified_open", "verified_closed"):
+        branch = branches_by_outcome[outcome]
+        route = by_label[branch["route_label"]]["route"]
+        if branch["action"] != "select_route":
+            route = fallback_route
+        scenario_paths[outcome] = _route_edges(route)
+        strategy = (((route.get("route_state") or {}).get("strategy") or {}).get("name"))
+        strategy_names.add(strategy)
+        if branch["action"] != "select_route":
+            # A deadline-infeasible scenario has already fallen back.
+            scenario_gaps[outcome] = 0.0
+        else:
+            selected_distance_m = distance_m(route, outcome)
+            if fallback_distance_m is None or selected_distance_m is None:
+                scenario_gaps[outcome] = None
+            else:
+                scenario_gaps[outcome] = fallback_distance_m - selected_distance_m
+
+    objective_supported = strategy_names == {"shortest"}
+    metrics_complete = (
+        fallback_distance_m is not None
+        and all(gap is not None for gap in scenario_gaps.values())
+    )
+    supported_comparison = objective_supported and metrics_complete
+    same_route = all(path == fallback_edges for path in scenario_paths.values())
+    candidate_edge_validity_changes = any(
+        bool(set(path) & uncertain_edges) != bool(set(fallback_edges) & uncertain_edges)
+        for outcome, path in scenario_paths.items() if outcome != "unknown"
+    )
+    positive_gaps = {
+        outcome: max(0.0, gap) if gap is not None else None
+        for outcome, gap in scenario_gaps.items()
+    }
+    worst_case_fallback_gap_m = (
+        max(positive_gaps.values()) if supported_comparison else None
+    )
+    decision_sensitive = (
+        worst_case_fallback_gap_m > _DISTANCE_NUMERIC_TOLERANCE_M
+        if supported_comparison else None
+    )
+    manual_optional = not supported_comparison
+    cost_basis = {
+        "fallback_distance_m": fallback_distance_m,
+        "scenario_fallback_gaps_m": scenario_gaps,
+        "positive_scenario_gaps_m": positive_gaps,
+        "worst_case_fallback_gap_m": worst_case_fallback_gap_m,
+        "numeric_tolerance_m": _DISTANCE_NUMERIC_TOLERANCE_M,
+        "objective": next(iter(strategy_names)) if len(strategy_names) == 1 else "mixed_or_unknown",
+        "objective_supported": supported_comparison,
+        "metric_status": "available" if metrics_complete else "incomplete",
+        "metric_errors": metric_errors,
+        "candidate_edge_validity_changes": candidate_edge_validity_changes,
+        "scenario_actions": {
+            outcome: branches_by_outcome[outcome]["action"]
+            for outcome in ("verified_open", "verified_closed")
+        },
+        "uncertain_edges": sorted(uncertain_edges),
+        "comparison": (
+            "shortest: max over verified_open and verified_closed of "
+            "max(0, unknown_fallback_distance - feasible_scenario_route_distance); "
+            "ETA is used only for the hard arrival deadline"
+        ),
+        "rule_name": "finite_scenario_worst_case_fallback_gap_v2",
+        "query_cost_latency_or_reliability_modeled": False,
+        "classical_minmax_regret_optimized": False,
+    }
+
+    if supported_comparison and (same_route or not decision_sensitive):
+        return {
+            "status": "not_needed",
+            "reason": "same_route_for_all_outcomes" if same_route
+                else "no_positive_finite_scenario_fallback_gap",
+            "decision_sensitive": False,
+            "query_budget": 0,
+            "query_kind": "manual_user_observation",
+            "query_budget_unit": "manual_observation_attempt",
+            "budget_scope": "one_conditional_policy_only",
+            "source_tool_calls": 0,
+            "blocking": False,
+            "response_deadline_epoch": None,
+            "response_latency_assumption": "none; no observation is requested",
+            "route_cost_comparison": cost_basis,
+        }
+
+    if verification_budget <= 0:
+        return {
+            "status": "budget_exhausted",
+            "reason": "manual_observation_budget_exhausted",
+            "decision_sensitive": decision_sensitive,
+            "query_budget": 0,
+            "query_kind": "manual_user_observation",
+            "query_budget_unit": "manual_observation_attempt",
+            "budget_scope": "one_conditional_policy_only",
+            "source_tool_calls": 0,
+            "blocking": False,
+            "response_deadline_epoch": None,
+            "response_latency_assumption": "none; fallback remains active",
+            "route_cost_comparison": cost_basis,
+        }
+
+    if not prefix or cutoff_epoch <= departure_epoch:
+        return {
+            "status": "predeparture_only",
+            "reason": "no_safe_shared_prefix_window",
+            "decision_sensitive": decision_sensitive,
+            "query_budget": 1,
+            "query_kind": "manual_user_observation",
+            "query_budget_unit": "manual_observation_attempt",
+            "budget_scope": "one_conditional_policy_only",
+            "source_tool_calls": 0,
+            "blocking": False,
+            "response_deadline_epoch": departure_epoch,
+            "response_latency_assumption": "none; absent_or_late_result_uses_fallback",
+            "route_cost_comparison": cost_basis,
+        }
+
+    return {
+        "status": "manual_optional" if manual_optional else "scheduled",
+        "reason": "objective_or_metrics_unsupported" if manual_optional
+            else "positive_finite_scenario_worst_case_fallback_gap",
+        "decision_sensitive": decision_sensitive,
+        "query_budget": 1,
+        "query_kind": "manual_user_observation",
+        "query_budget_unit": "manual_observation_attempt",
+        "budget_scope": "one_conditional_policy_only",
+        "source_tool_calls": 0,
+        "blocking": False,
+        "response_deadline_epoch": cutoff_epoch,
+        "response_latency_assumption": "none; absent_or_late_result_uses_fallback",
+        "available_response_window_s": cutoff_epoch - departure_epoch,
+        "route_cost_comparison": cost_basis,
+    }
+
+
 def synthesize_policy(
     *,
     question: str,
@@ -135,8 +331,13 @@ def synthesize_policy(
     deadline_epoch: float,
     prefix_duration_s: dict[str, float],
     prefix_distance_m: float,
+    verification_budget: int = 1,
 ) -> dict:
     """Build one causal branch policy with a time-feasible unknown fallback."""
+    if (isinstance(verification_budget, bool)
+            or not isinstance(verification_budget, int)
+            or verification_budget < 0):
+        raise ConditionalPolicyError("人工查证预算必须是非负整数。")
     by_label = {item.get("label"): item for item in evaluated}
     outcomes = {label: outcome for label, outcome, _args in prepared}
     if len(by_label) != len(evaluated) or set(by_label) != set(outcomes):
@@ -218,11 +419,29 @@ def synthesize_policy(
             "edge_count": len(_route_edges(item["route"])),
         })
 
+    verification_schedule = _verification_schedule(
+        branches=branches,
+        by_label=by_label,
+        prepared=prepared,
+        prefix=prefix,
+        cutoff_epoch=cutoff_epoch,
+        departure_epoch=departure_epoch,
+        verification_budget=verification_budget,
+    )
+    query_timing = {
+        "scheduled": "manual_check_during_shared_prefix",
+        "manual_optional": "optional_manual_check_during_shared_prefix",
+        "predeparture_only": "manual_check_before_departure",
+        "not_needed": "no_query_route_equivalent",
+        "budget_exhausted": "manual_check_unavailable_fallback",
+    }[verification_schedule["status"]]
+
     return {
         "status": "ready",
         "method": "shared_prefix_observation_with_deadline_fallback",
         "query": question,
-        "query_timing": "depart_and_query_while_moving_on_shared_prefix",
+        "query_timing": query_timing,
+        "verification_schedule": verification_schedule,
         "shared_prefix_edge_ids": [list(edge) for edge in prefix],
         "shared_prefix_edge_count": len(prefix),
         "shared_prefix_distance_m": shared_prefix_distance_m,

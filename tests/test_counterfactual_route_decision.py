@@ -183,7 +183,8 @@ def test_plan_route_schema_exposes_counterfactual_scenarios():
 
     assert properties["decision_scenarios"]["maxItems"] == 4
     assert properties["decision_question"]["maxLength"] == 240
-    assert properties["execution_policy"]["required"] == ["fallback_label", "arrival_deadline"]
+    assert properties["execution_policy"]["required"] == ["arrival_deadline"]
+    assert "fallback_label" not in properties["execution_policy"]["required"]
     assert properties["decision_scenarios"]["items"]["properties"]["observation_outcome"]["enum"] == [
         "verified_open", "verified_closed", "unknown",
     ]
@@ -270,6 +271,8 @@ def test_conditional_route_returns_shared_prefix_policy_and_unknown_fallback(mon
     assert policy["fallback_label"] == "未知或超时"
     assert policy["route_options"]["确认开放"]["recommended"]
     assert policy["route_options"]["确认开放"]["route_state"]["travel_mode"] == "walk"
+    assert policy["verification_schedule"]["reason"] == "session_bound_route_token_unavailable"
+    assert "branch_tokens" not in policy
     assert artifact["route"]["recommended_edge_ids"] == [(1, 2, 0), (2, 5, 0), (5, 4, 0)]
 
 

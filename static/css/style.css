@@ -394,6 +394,18 @@ body {
     font-size: 1rem;
     line-height: 1;
 }
+.weather-badge .weather-source {
+    color: inherit;
+    font-size: 10px;
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    white-space: nowrap;
+}
+.weather-badge .weather-source:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+}
 .weather-badge.weather-slippery {
     background: rgba(66, 133, 244, 0.18);
     border-color: #4285f4;
@@ -1096,6 +1108,11 @@ body.is-planning-mode .desktop-route-workbench {
     color: #315B51;
     font-size: 0.84rem;
     line-height: 1.5;
+}
+.road-condition-update-notice.is-urgent {
+    background: #FFF1EF;
+    border-left-color: #B42318;
+    color: #7A271A;
 }
 
 .road-condition-update-notice button {
@@ -2817,6 +2834,25 @@ body.nav-running .whu-locate-btn { opacity: 0; pointer-events: none; }
     min-height: 43px;
     padding: 7px 8px;
     font-size: 0.76rem;
+}
+.nav-road-condition-update-notice {
+    position: absolute;
+    top: calc(296px + env(safe-area-inset-top, 0px));
+    left: 12px;
+    right: 12px;
+    z-index: 1202;
+    max-height: 28vh;
+    overflow-y: auto;
+    margin: 0;
+    border-left-width: 4px;
+    border-radius: 12px;
+    box-shadow: 0 5px 20px rgba(30, 20, 15, 0.24);
+    pointer-events: auto;
+}
+.nav-road-condition-update-notice[hidden] { display: none !important; }
+.nav-road-condition-update-notice button {
+    min-height: 42px;
+    margin-top: 7px;
 }
 
 /* 导航时保留明确的缩放操作，避免被顶部指令卡遮挡。 */

@@ -90,12 +90,15 @@
                 <strong id="nav-conditional-title">前方路线待查证</strong>
                 <p id="nav-conditional-copy"></p>
                 <div class="conditional-route-actions">
-                    <button type="button" data-conditional-outcome="verified_open">已核实开放</button>
-                    <button type="button" data-conditional-outcome="verified_closed">已核实封闭</button>
+                    <button type="button" data-conditional-outcome="verified_open">现场报告：可通行</button>
+                    <button type="button" data-conditional-outcome="verified_closed">现场报告：需要绕行</button>
                     <button type="button" data-conditional-outcome="unknown">未知/超时</button>
                 </div>
                 <p id="nav-conditional-status" role="status" aria-live="polite"></p>
             </section>
+            <p id="nav-road-condition-update-notice"
+               class="road-condition-update-notice nav-road-condition-update-notice"
+               hidden aria-live="assertive"></p>
 
             <!-- 重居中按钮（拖拽地图后出现） -->
             <div class="nav-zoom" aria-label="地图缩放">
@@ -160,9 +163,10 @@
                 </h1>
             </div>
             <div class="header-right">
-                <span class="weather-badge" id="weather-badge" title="实时天气" hidden>
+                <span class="weather-badge" id="weather-badge" title="天气参考" hidden>
                     <span id="weather-icon">🌤</span>
                     <span id="weather-text">—</span>
+                    <a id="weather-source" class="weather-source" href="https://open-meteo.com/en/docs" target="_blank" rel="noopener noreferrer" hidden>Open-Meteo · CC BY 4.0</a>
                 </span>
                 <span class="header-tagline">武大校园 · 出行向导</span>
                 <button id="road-report-btn" class="road-report-btn" aria-label="上报路况" title="上报施工/活动/管制">🚧</button>
@@ -257,8 +261,8 @@
                     <strong id="conditional-route-title">条件路线：查证后选择</strong>
                     <p id="conditional-route-copy"></p>
                     <div class="conditional-route-actions">
-                        <button type="button" data-conditional-outcome="verified_open">我已核实：开放</button>
-                        <button type="button" data-conditional-outcome="verified_closed">我已核实：封闭</button>
+                        <button type="button" data-conditional-outcome="verified_open">我现场看到：可通行</button>
+                        <button type="button" data-conditional-outcome="verified_closed">我现场看到：需要绕行</button>
                         <button type="button" data-conditional-outcome="unknown">仍未知，走保底</button>
                     </div>
                     <p id="conditional-route-status" role="status" aria-live="polite"></p>
@@ -611,15 +615,15 @@
     <!-- 按住说话交互：指针、取消手势与输入框状态 -->
     <script src="/js/voice-hold.js?v=20261221-quality-module-v1"></script>
     <!-- 实时导航引擎：投影/偏航重算/指令状态机/北朝上跟随 -->
-    <script src="/js/navigation.js?v=20261220-live-traffic-monitor-v1"></script>
+    <script src="/js/navigation.js?v=20261224-conditional-window-recheck-v1"></script>
     <!-- 路线状态事务：切换方式/偏好时原子提交，失败保留原路线 -->
     <script src="/js/route-state.js?v=20260928b"></script>
     <script src="/js/route-delta.js?v=20261204-pareto-route-delta-v1"></script>
     <!-- 路况事件展示、版本监测与路线预览 -->
-    <script src="/js/road-condition-flow.js?v=20261221-road-condition-v1"></script>
+    <script src="/js/road-condition-flow.js?v=20261224-road-version-monitor-v1"></script>
     <!-- 候选地点卡片、地图标记和澄清选项 -->
     <script src="/js/candidate-cards.js?v=20261221-candidate-cards-v1"></script>
-    <script src="/js/app.js?v=20261221-app-modules-v1"></script>
+    <script src="/js/app.js?v=20261224-source-relation-copy-v1"></script>
     <script src="/js/shortcut-highlight.js?v=20261221-shortcut-highlight-v1"></script>
     <script src="/js/legacy-candidate-picker.js?v=20261221-legacy-candidate-picker-v1"></script>
     <!-- 独立冷启动欢迎卡片与快捷查询交互 -->

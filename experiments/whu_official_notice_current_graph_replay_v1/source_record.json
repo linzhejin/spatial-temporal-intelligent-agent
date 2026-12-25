@@ -1,0 +1,48 @@
+{
+  "record_id": "whu-security-notice-2026-12-17-2027-postgraduate-exam",
+  "source_url": "https://www.whu.edu.cn/info/5231/280604.htm",
+  "publisher": "武汉大学保卫部",
+  "published_at": "2026-12-17",
+  "source_summary": "武汉大学保卫部通知：2026年12月19日、20日每天7:00至18:00，工学部松园中路四教路口至高压大厅路口临时管控；考务专用车辆除外，其他机动车禁止停放和通行。",
+  "road_name": "松园中路",
+  "stated_endpoints": ["四教路口", "高压大厅路口"],
+  "valid_windows_local": [
+    {
+      "start": "2026-12-19T07:00:00+08:00",
+      "end": "2026-12-19T18:00:00+08:00"
+    },
+    {
+      "start": "2026-12-20T07:00:00+08:00",
+      "end": "2026-12-20T18:00:00+08:00"
+    }
+  ],
+  "mode_scope": {
+    "explicitly_restricted": "其他机动车（考务专用车辆除外）",
+    "walk": "该路段条款未说明步行禁行或开放",
+    "bike": "该路段条款未说明非机动车禁行或开放",
+    "product_mode_limit": "产品 drive 模式没有考务专用车授权子类；路线分支只是一般机动车受限情景"
+  },
+  "direction_scope": "通知没有写明方向；受控分支用双向作为人工解释假设，未作为已核方向事实",
+  "graph_match": {
+    "graph_path": "data/whu_road_network.graphml",
+    "selected_manual_candidate_edge": [1379619930, 12805877877, 0],
+    "candidate_basis": "当前图中该边名称为松园中路；地图边吸附由生产 snap_to_edge 执行",
+    "endpoint_binding_status": "unresolved",
+    "whole_notice_segment_bound": false,
+    "nearby_poi_center_distance_to_named_edge_m_as_stored": {
+      "engineering_fourth_teaching_building_legacy_unverified": 240.2,
+      "high_voltage_test_hall_osm_source_only": 289.3
+    },
+    "note": "该单边不等于公告所写两路口之间整段道路；只用于检验人工候选进入路线分支后的行为"
+  },
+  "replay": {
+    "observation_time_is_simulated": true,
+    "observation_local_time_per_window": "08:30",
+    "branch_feedback_is_simulated_hypothesis": true,
+    "field_confirmation_received": false,
+    "graph_is_historical_snapshot": false,
+    "field_ground_truth": false,
+    "source_count": 1,
+    "verified_independent_source_pairs": 0
+  }
+}

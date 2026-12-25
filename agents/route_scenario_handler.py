@@ -34,6 +34,8 @@ class RouteScenarioDependencies:
 def plan_route_scenarios(args: dict, ctx: dict | None, *, dependencies: RouteScenarioDependencies):
     """Counterfactually plan plausible readings, then commit only an invariant route."""
     execution_settings = args.get("execution_policy")
+    if isinstance(execution_settings, dict):
+        execution_settings = deepcopy(execution_settings)
     execution_deadline = None
     if execution_settings is not None:
         if not isinstance(execution_settings, dict):
@@ -65,6 +67,22 @@ def plan_route_scenarios(args: dict, ctx: dict | None, *, dependencies: RouteSce
             or scene_evidence.get("unverified_clue_count")
         )
     )
+    if (execution_settings is not None and not selected_scene_ids
+            and args.get("decision_scenarios") is None and has_unverified_scene):
+        pending_ids = [
+            item.get("clue_id") for item in (scene_evidence.get("clues") or [])
+            if isinstance(item, dict) and item.get("status") in {"pending", "reviewing"}
+            and isinstance(item.get("clue_id"), str) and item.get("clue_id")
+        ]
+        # Use only records returned by this exact keyword query. The scene
+        # builder rejects multiple roads, scopes, or conflicting fields.
+        if 1 <= len(pending_ids) <= 5:
+            selected_scene_ids = pending_ids
+        elif len(pending_ids) > 5:
+            return {
+                "error": "too_many_scene_clues_for_conditional_route",
+                "message": "本次查询返回的待核实线索超过条件路线可安全核对的数量，请缩小道路关键词后重试。",
+            }, None
     if has_unverified_scene and selected_scene_ids:
         if args.get("decision_scenarios") is not None:
             return {
@@ -105,7 +123,7 @@ def plan_route_scenarios(args: dict, ctx: dict | None, *, dependencies: RouteSce
             mode_graph = dependencies.get_routing_index(graph).for_mode(mode).graph
             generated_scene_policy = build_pending_clue_scenarios(
                 args, clues, route_graph=mode_graph, mode=mode,
-                now_epoch=planning_now, deadline_epoch=execution_deadline,
+                now_epoch=planning_now,
             )
         except (ValueError, TypeError) as exc:
             return {
@@ -126,12 +144,20 @@ def plan_route_scenarios(args: dict, ctx: dict | None, *, dependencies: RouteSce
             }, None
 
         scenario_args = deepcopy(args)
+        # The pending clue was already queried and compiled above. Keeping the
+        # keyword on each branch makes the ordinary route handler ask for
+        # clarification again, preventing the conditional planner from routing
+        # its own verified hypothetical branches. The frozen evidence remains
+        # attached to the shared route context for response provenance.
+        scenario_args.pop("scene_query_keyword", None)
         scenario_args["decision_question"] = generated_scene_policy["decision_question"]
         scenario_args["decision_scenarios"] = generated_scene_policy["decision_scenarios"]
         scene_evidence["conditional_execution"] = {
             key: generated_scene_policy[key]
             for key in (
-                "source_clue_ids", "source_labels", "road_name",
+                "source_clue_ids", "source_lineage_ids", "source_labels",
+                "evidence_sources", "source_relationships",
+                "independence_verified_count", "evidence_scope", "road_name",
                 "candidate_edge_ids", "evidence_status", "route_effect",
             )
         }
@@ -146,15 +172,35 @@ def plan_route_scenarios(args: dict, ctx: dict | None, *, dependencies: RouteSce
         )
         return dependencies.scene_evidence_clarification(scene_evidence)
 
+    if (execution_settings is not None and args.get("decision_scenarios") is None
+            and generated_scene_policy is None):
+        return {
+            "error": "conditional_route_evidence_required",
+            "decision_status": "conditional_policy_not_certified",
+            "message": "条件路线需要具体道路的待核实线索；请先提供道路关键词查询本次线索，或给出明确的开放、封闭和未知情景。",
+        }, None
+
     try:
         question, prepared = counterfactual_planner.prepare_scenarios(scenario_args)
     except counterfactual_planner.ScenarioInputError as exc:
         return {"error": exc.code, "message": str(exc)}, None
     if execution_settings is not None:
         from agents import conditional_execution
+        from agents import conditional_tokens
+        fallback_label = execution_settings.get("fallback_label")
+        if not fallback_label and generated_scene_policy:
+            fallback_label = next(
+                item["label"] for item in generated_scene_policy["decision_scenarios"]
+                if item.get("observation_outcome") == "unknown"
+            )
+        if not isinstance(fallback_label, str) or not fallback_label.strip():
+            return {
+                "error": "invalid_execution_policy",
+                "message": "自定义条件情景需要明确指定未知或超时时使用的保底情景。",
+            }, None
         try:
             conditional_execution.validate_scenario_contract(
-                scenario_args, prepared, execution_settings.get("fallback_label"),
+                scenario_args, prepared, fallback_label,
             )
         except (ValueError, TypeError) as exc:
             return {"error": "invalid_execution_policy", "message": str(exc)}, None
@@ -216,7 +262,7 @@ def plan_route_scenarios(args: dict, ctx: dict | None, *, dependencies: RouteSce
 
     evaluated = []
     scenario_contexts = {}
-    for label, _outcome, scenario_args in prepared:
+    for label, outcome, scenario_args in prepared:
         scenario_context = dict(context)
         # A counterfactual branch must neither consume nor issue a user's route proof.
         for key in ("_reuse_route_state", "_reuse_expected_state", "_route_proof_identity"):
@@ -226,6 +272,48 @@ def plan_route_scenarios(args: dict, ctx: dict | None, *, dependencies: RouteSce
         if not isinstance(result, dict):
             return {"error": "decision_scenario_evaluation_failed",
                     "message": "有一种路线解释未能完成核验，本轮没有提交路线。"}, None
+        if generated_scene_policy and outcome == "verified_open":
+            try:
+                from agents.scene_execution import assess_pending_clue_route_window
+
+                mode = scenario_args.get("mode") or "walk"
+                graph = context.get("_route_graph_snapshot")
+                if graph is None or not isinstance(route, dict):
+                    raise ValueError("候选开放路线或冻结路网缺失。")
+                mode_graph = dependencies.get_routing_index(graph).for_mode(mode).graph
+                weather_snapshot = context.get("_route_weather_snapshot")
+                weather_info = (
+                    weather_snapshot.get("live")
+                    if isinstance(weather_snapshot, dict) else None
+                )
+                base_conditions = [
+                    condition for condition in context.get("_route_conditions_snapshot") or []
+                    if not temporal_routing.is_time_window_event(condition)
+                ]
+                assessment = assess_pending_clue_route_window(
+                    generated_scene_policy,
+                    route,
+                    route_graph=mode_graph,
+                    mode=mode,
+                    departure_epoch=scenario_departures[0],
+                    road_conditions=base_conditions,
+                    weather_info=weather_info,
+                )
+                generated_scene_policy["time_window_assessment"] = assessment
+                if isinstance(scene_evidence, dict):
+                    conditional_evidence = scene_evidence.get("conditional_execution")
+                    if isinstance(conditional_evidence, dict):
+                        conditional_evidence["time_window_assessment"] = assessment
+            except (KeyError, TypeError, ValueError) as exc:
+                return {
+                    "decision_status": "conditional_policy_not_certified",
+                    "message": (
+                        "无法按当前冻结路网和生产估时模型核对待核线索的预计经过时间；"
+                        "未提交条件策略，线索仍未核实。"
+                    ),
+                    "reason": str(exc),
+                    "scene_evidence_query": scene_evidence,
+                }, None
         evaluated.append({"label": label, "result": result,
                           "route": route if isinstance(route, dict) else None})
         scenario_contexts[label] = scenario_context
@@ -242,7 +330,7 @@ def plan_route_scenarios(args: dict, ctx: dict | None, *, dependencies: RouteSce
                 question=question,
                 prepared=prepared,
                 evaluated=evaluated,
-                fallback_label=execution_settings["fallback_label"],
+                fallback_label=fallback_label,
                 departure_epoch=scenario_departures[0],
                 deadline_epoch=execution_deadline,
                 prefix_duration_s=prefix_durations,
@@ -258,9 +346,17 @@ def plan_route_scenarios(args: dict, ctx: dict | None, *, dependencies: RouteSce
             policy["evidence_basis"] = {
                 "status": generated_scene_policy["evidence_status"],
                 "clue_ids": generated_scene_policy["source_clue_ids"],
+                "source_lineage_ids": generated_scene_policy["source_lineage_ids"],
+                "sources": generated_scene_policy["evidence_sources"],
+                "source_relationships": generated_scene_policy["source_relationships"],
+                "independence_verified_count": generated_scene_policy[
+                    "independence_verified_count"
+                ],
                 "source_labels": generated_scene_policy["source_labels"],
                 "road_name": generated_scene_policy["road_name"],
                 "candidate_edge_ids": generated_scene_policy["candidate_edge_ids"],
+                "scope": generated_scene_policy["evidence_scope"],
+                "time_window_assessment": generated_scene_policy.get("time_window_assessment"),
                 "automatic_route_effect": False,
             }
         if policy.get("status") != "ready":
@@ -277,12 +373,62 @@ def plan_route_scenarios(args: dict, ctx: dict | None, *, dependencies: RouteSce
             }, None
         fallback_route = deepcopy(next(
             item["route"] for item in evaluated
-            if item["label"] == execution_settings["fallback_label"]
+            if item["label"] == policy["fallback_label"]
         ))
         policy["route_options"] = {
             item["label"]: dependencies.conditional_route_option(item["route"])
             for item in evaluated
         }
+        if policy.get("verification_schedule", {}).get("status") in {
+            "scheduled", "manual_optional",
+        }:
+            policy_id = conditional_tokens.new_policy_id()
+            fallback_option = policy["route_options"].get(policy["fallback_label"])
+            fallback_state = (
+                fallback_option.get("route_state")
+                if isinstance(fallback_option, dict) else None
+            )
+            fallback_route_id = (
+                fallback_state.get("route_id")
+                if isinstance(fallback_state, dict) else None
+            )
+            proof_identity = context.get("_route_proof_identity")
+            expiry = policy["verification_schedule"].get("response_deadline_epoch")
+            tokens = {}
+            if isinstance(fallback_route_id, str) and fallback_route_id:
+                for branch in policy.get("branches", []):
+                    outcome = branch.get("observation_outcome")
+                    if (outcome not in {"verified_open", "verified_closed"}
+                            or branch.get("action") != "select_route"):
+                        continue
+                    option = policy["route_options"].get(branch.get("route_label"))
+                    if not isinstance(option, dict):
+                        continue
+                    token = conditional_tokens.issue_branch_token(
+                        option.get("route_state"), outcome, fallback_route_id,
+                        proof_identity=proof_identity,
+                        policy_id=policy_id,
+                        expires_at_epoch=expiry,
+                        evidence_bindings=(
+                            generated_scene_policy.get("source_clue_bindings", [])
+                            if generated_scene_policy else []
+                        ),
+                    )
+                    if token:
+                        tokens[outcome] = token
+            if len(tokens) == 2:
+                policy["branch_policy_id"] = policy_id
+                policy["branch_token_base_route_id"] = fallback_route_id
+                policy["branch_tokens"] = tokens
+            else:
+                # Without an owner-bound server token, in-navigation branch
+                # execution is disabled and the already-verified fallback stays active.
+                policy["verification_schedule"].update({
+                    "status": "budget_exhausted",
+                    "reason": "session_bound_route_token_unavailable",
+                    "query_budget": 0,
+                })
+                policy["query_timing"] = "manual_check_unavailable_fallback"
         fallback_route["decision_status"] = "conditional_policy_ready"
         fallback_route["conditional_execution_policy"] = policy
         fallback_route["scenario_results"] = [

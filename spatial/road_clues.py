@@ -15,6 +15,7 @@ from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
+import hashlib
 import json
 import math
 import os
@@ -22,6 +23,7 @@ import re
 import tempfile
 import threading
 import time
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import uuid
 
 
@@ -45,11 +47,15 @@ EVENT_TYPES = {"closure", "construction", "flooding", "accident", "event"}
 DIRECTIONS = {"both", "forward", "reverse"}
 ACTIONS = {"notice", "slowdown", "closure"}
 TRAVEL_MODES = {"walk", "bike", "drive"}
+SOURCE_RELATIONSHIP_STATUSES = {
+    "known_same_source", "derived_or_reposted", "independent_verified", "unknown",
+}
 GCJ_LNG_RANGE = (70.0, 140.0)
 GCJ_LAT_RANGE = (0.0, 60.0)
 MAX_SUMMARY_CHARS = 60
 MAX_RAW_TEXT_CHARS = 20000
 MAX_EDGE_CANDIDATES = 12
+_TRACKING_QUERY_KEYS = {"fbclid", "gclid", "mc_cid", "mc_eid", "ref"}
 SNAP_MAX_DIST_M = 30.0
 COLLECT_RATE_WINDOW_SECONDS = 10 * 60
 COLLECT_TURN_WINDOW_SECONDS = 2 * 60
@@ -241,6 +247,113 @@ def _clean_edge_candidate(value) -> dict:
     return candidate
 
 
+def _canonical_source_url(value: str) -> str:
+    """Normalize common URL wrappers without erasing document-identifying query fields."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    try:
+        parts = urlsplit(raw)
+        if not parts.scheme or not parts.netloc:
+            return raw
+        scheme = parts.scheme.lower()
+        hostname = (parts.hostname or "").lower()
+        port = parts.port
+        if port is not None and not (
+            (scheme == "http" and port == 80)
+            or (scheme == "https" and port == 443)
+        ):
+            hostname = f"{hostname}:{port}"
+        query = sorted(
+            (key, val) for key, val in parse_qsl(parts.query, keep_blank_values=True)
+            if not key.lower().startswith("utm_") and key.lower() not in _TRACKING_QUERY_KEYS
+        )
+        path = parts.path.rstrip("/") or "/"
+        return urlunsplit((scheme, hostname, path, urlencode(query), ""))
+    except ValueError:
+        return raw
+
+
+def _source_lineage(data: dict, clue_id: str, kind: str) -> dict:
+    """Return a correlation hint; distinct hints never prove independence."""
+    explicit = str(data.get("source_record_id") or "").strip()
+    namespace = str(data.get("source_record_namespace") or "").strip()
+    source_url = _canonical_source_url(data.get("source_url"))
+    media_ref = str(data.get("media_ref") or "").strip()
+    vision_job_id = str(data.get("vision_job_id") or "").strip()
+    candidate_index = data.get("vision_candidate_index")
+    if explicit and namespace == kind:
+        if len(explicit) > 200:
+            raise ValueError("适配器记录标识过长")
+        identity = f"record:{namespace}:{explicit}"
+        basis = "adapter_record"
+    elif source_url:
+        identity = f"url:{source_url}"
+        basis = "canonical_url"
+    elif media_ref:
+        identity = f"media:{media_ref}"
+        basis = "media_reference"
+    elif vision_job_id:
+        identity = f"vision:{vision_job_id}:{candidate_index}"
+        basis = "vision_job_candidate"
+    else:
+        identity = f"clue:{clue_id}"
+        basis = "clue_record"
+    row = {
+        "source_lineage_id": "src-" + hashlib.sha256(identity.encode("utf-8")).hexdigest(),
+        "source_lineage_basis": basis,
+        "source_independence_status": "unknown",
+    }
+    if explicit and namespace == kind:
+        row["source_record_namespace"] = namespace
+        row["source_record_id"] = explicit[:200]
+    return row
+
+
+def source_relationships(clues: list[dict]) -> list[dict]:
+    """Return exact lineage matches and audited pair reviews for these clues."""
+    relationships = []
+    reviews = _latest_source_relationship_reviews()
+    for index, left in enumerate(clues or []):
+        for right in (clues or [])[index + 1:]:
+            left_id = left.get("source_lineage_id")
+            right_id = right.get("source_lineage_id")
+            shared_identity = bool(left_id and right_id and left_id == right_id)
+            clue_ids = sorted((str(left.get("clue_id") or ""),
+                               str(right.get("clue_id") or "")))
+            review = reviews.get(tuple(clue_ids))
+            snapshots_match = bool(review and review.get("source_lineage_ids") == {
+                clue_ids[0]: next((clue.get("source_lineage_id") for clue in (left, right)
+                                   if clue.get("clue_id") == clue_ids[0]), None),
+                clue_ids[1]: next((clue.get("source_lineage_id") for clue in (left, right)
+                                   if clue.get("clue_id") == clue_ids[1]), None),
+            })
+            relation = {
+                "clue_ids": [left.get("clue_id"), right.get("clue_id")],
+                "status": (
+                    "known_same_source" if shared_identity
+                    else review["status"] if snapshots_match else "unknown"
+                ),
+                "basis": (
+                    left.get("source_lineage_basis")
+                    if shared_identity and left.get("source_lineage_basis")
+                    == right.get("source_lineage_basis") else None
+                ),
+            }
+            if snapshots_match:
+                relation["review"] = {
+                    "note": review["note"],
+                    "reviewed_by": review["reviewed_by"],
+                    "reviewed_at": review["reviewed_at"],
+                }
+                if not shared_identity:
+                    relation["basis"] = "human_review"
+            elif review:
+                relation["review_stale"] = True
+            relationships.append(relation)
+    return relationships
+
+
 def _edge_identity(candidate) -> tuple:
     return (min(candidate["u"], candidate["v"]), max(candidate["u"], candidate["v"]),
             candidate["key"])
@@ -270,6 +383,26 @@ def _validate(row) -> None:
         raise ValueError("复核依据过长")
     if row.get("source_url") is not None and not isinstance(row["source_url"], str):
         raise ValueError("来源链接无效")
+    lineage_id = row.get("source_lineage_id")
+    if lineage_id is not None and (
+        not isinstance(lineage_id, str)
+        or not re.fullmatch(r"src-[0-9a-f]{64}", lineage_id)
+    ):
+        raise ValueError("来源谱系标识无效")
+    if row.get("source_lineage_basis") is not None and row["source_lineage_basis"] not in {
+            "adapter_record", "canonical_url", "media_reference",
+            "vision_job_candidate", "clue_record"}:
+        raise ValueError("来源谱系依据无效")
+    if row.get("source_independence_status") not in {None, "unknown"}:
+        raise ValueError("来源独立性只能由有审计记录的人工复核确认")
+    record_id = row.get("source_record_id")
+    record_namespace = row.get("source_record_namespace")
+    if (record_id is None) != (record_namespace is None):
+        raise ValueError("适配器记录标识必须带来源命名空间")
+    if record_id is not None and (
+            not isinstance(record_id, str) or not record_id or len(record_id) > 200
+            or record_namespace != kind):
+        raise ValueError("适配器记录标识命名空间无效")
     if row.get("media_ref") is not None and not isinstance(row["media_ref"], str):
         raise ValueError("媒体引用无效")
     if not isinstance(row.get("source_label", ""), str):
@@ -354,6 +487,91 @@ def _file_lock(path: str):
                 msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
             else:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def _source_relationship_reviews_path() -> str:
+    configured = os.getenv("ROAD_SOURCE_RELATIONSHIP_REVIEWS_FILE")
+    if configured:
+        return os.path.abspath(configured)
+    return os.path.join(os.path.dirname(_store_path()), "source_relationship_reviews.json")
+
+
+def _load_source_relationship_reviews() -> list[dict]:
+    path = _source_relationship_reviews_path()
+    try:
+        with open(path, encoding="utf-8") as stream:
+            reviews = json.load(stream)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, TypeError) as exc:
+        raise ClueStoreUnavailable("来源关系复核文件无效，已拒绝修改") from exc
+    if not isinstance(reviews, list):
+        raise ClueStoreUnavailable("来源关系复核文件必须是数组")
+    try:
+        for review in reviews:
+            ids = review.get("clue_ids") if isinstance(review, dict) else None
+            if (not isinstance(ids, list) or len(ids) != 2
+                    or any(not isinstance(item, str) or not item for item in ids)
+                    or ids[0] >= ids[1]):
+                raise ValueError("复核线索编号无效")
+            if review.get("status") not in SOURCE_RELATIONSHIP_STATUSES:
+                raise ValueError("来源关系状态无效")
+            note = review.get("note")
+            actor = review.get("reviewed_by")
+            if not isinstance(note, str) or not 8 <= len(note.strip()) <= 1000:
+                raise ValueError("来源关系复核依据无效")
+            if not isinstance(actor, str) or not actor or len(actor) > 80:
+                raise ValueError("来源关系复核人无效")
+            if _timestamp(review.get("reviewed_at")) is None:
+                raise ValueError("来源关系复核时间无效")
+            lineage_ids = review.get("source_lineage_ids")
+            if not isinstance(lineage_ids, dict) or set(lineage_ids) != set(ids):
+                raise ValueError("来源关系谱系快照无效")
+            if any(value is not None and (
+                    not isinstance(value, str)
+                    or not re.fullmatch(r"src-[0-9a-f]{64}", value))
+                   for value in lineage_ids.values()):
+                raise ValueError("来源关系谱系快照无效")
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise ClueStoreUnavailable("来源关系复核文件无效，已拒绝修改") from exc
+    return reviews
+
+
+def _save_source_relationship_reviews(reviews: list[dict]) -> None:
+    path = _source_relationship_reviews_path()
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+                "w", encoding="utf-8", dir=directory,
+                prefix=".source-relationship-reviews-", suffix=".json", delete=False) as stream:
+            temp_path = stream.name
+            json.dump(reviews, stream, ensure_ascii=False, indent=2)
+            stream.flush()
+            os.fsync(stream.fileno())
+        for attempt in range(6):
+            try:
+                os.replace(temp_path, path)
+                break
+            except PermissionError:
+                if os.name != "nt" or attempt == 5:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
+        temp_path = None
+    finally:
+        if temp_path and os.path.exists(temp_path):
+            os.unlink(temp_path)
+
+
+def _latest_source_relationship_reviews() -> dict[tuple[str, str], dict]:
+    path = _source_relationship_reviews_path()
+    with _file_lock(path):
+        rows = _load_source_relationship_reviews()
+    latest = {}
+    for row in rows:
+        latest[tuple(row["clue_ids"])] = row
+    return latest
 
 
 @contextmanager
@@ -444,7 +662,7 @@ def _expire(rows: list) -> bool:
     now = time.time()
     for row in rows:
         end = _timestamp(row.get("valid_to"))
-        if row.get("status") in {"pending", "reviewing"} and end is not None and end < now:
+        if row.get("status") in {"pending", "reviewing"} and end is not None and end <= now:
             row["status"] = "expired"
             row["updated_at"] = _now_iso()
             row.setdefault("audit", []).append({
@@ -1091,9 +1309,12 @@ def _initial_row(data: dict) -> dict:
     if len(summary) > MAX_SUMMARY_CHARS:
         raise ValueError(f"线索摘要不能超过{MAX_SUMMARY_CHARS}字")
     now = _now_iso()
+    clue_id = uuid.uuid4().hex
+    lineage = _source_lineage(data, clue_id, kind)
     row = {
-        "clue_id": uuid.uuid4().hex,
+        "clue_id": clue_id,
         "kind": kind,
+        **lineage,
         "trust_level": source.trust_level,
         "status": data.get("status") or "pending",
         "summary": summary,
@@ -1183,6 +1404,14 @@ def create_clue(data: dict, *, actor=None, cancel_event=None,
     if actor is not None:
         payload["actor"] = actor
     row = _initial_row(payload)
+    valid_to = _timestamp(row.get("valid_to"))
+    if (row.get("status") in {"pending", "reviewing"}
+            and valid_to is not None and valid_to <= time.time()):
+        row["status"] = "expired"
+        row["updated_at"] = _now_iso()
+        row.setdefault("audit", []).append({
+            "action": "expired", "actor": "system", "at": row["updated_at"],
+        })
     with clue_store_lock():
         if should_abort():
             raise ClueWriteCancelled("线索写入已取消")
@@ -1239,6 +1468,110 @@ def list_clues(*, status=None, statuses=None, kind=None, keyword=None,
 def get_clue(clue_id: str):
     rows = list_clues(clue_id=clue_id)
     return rows[0] if rows else None
+
+
+def review_source_relationship(left_clue_id: str, right_clue_id: str, *,
+                               status: str, note: str, actor="unknown") -> dict:
+    """Append an auditable admin decision for a pair of source clues."""
+    left_clue_id = str(left_clue_id or "").strip()
+    right_clue_id = str(right_clue_id or "").strip()
+    note = str(note or "").strip()
+    if (not left_clue_id or not right_clue_id or left_clue_id == right_clue_id
+            or len(left_clue_id) > 200 or len(right_clue_id) > 200):
+        raise ValueError("请选择两条不同的线索")
+    if not isinstance(status, str) or status not in SOURCE_RELATIONSHIP_STATUSES:
+        raise ValueError("来源关系状态无效")
+    if not 8 <= len(note) <= 1000:
+        raise ValueError("来源关系复核依据须为 8 到 1000 字")
+    actor = str(actor or "unknown").strip()[:80] or "unknown"
+    ids = sorted((left_clue_id, right_clue_id))
+
+    with clue_store_lock():
+        clues, changed = _load_current()
+        _persist_if_changed(clues, changed)
+        by_id = {row["clue_id"]: row for row in clues}
+        left, right = by_id.get(left_clue_id), by_id.get(right_clue_id)
+        if left is None or right is None:
+            raise KeyError(left_clue_id if left is None else right_clue_id)
+        left_lineage = left.get("source_lineage_id")
+        right_lineage = right.get("source_lineage_id")
+        if left_lineage and left_lineage == right_lineage and status != "known_same_source":
+            raise ValueError("系统已识别为同一来源，不能复核为其他关系")
+        if status == "known_same_source" and not left_lineage and not right_lineage:
+            raise ValueError("两条线索都缺少可比较的来源标识，请选择“仍不确定”")
+
+        row = {
+            "clue_ids": ids,
+            "status": status,
+            "note": note,
+            "reviewed_by": actor,
+            "reviewed_at": _now_iso(),
+            "source_lineage_ids": {
+                left_clue_id: left_lineage,
+                right_clue_id: right_lineage,
+            },
+        }
+        path = _source_relationship_reviews_path()
+        with _file_lock(path):
+            reviews = _load_source_relationship_reviews()
+            reviews.append(row)
+            _save_source_relationship_reviews(reviews)
+    return deepcopy(row)
+
+
+def source_relationship_reviews_for(clue_id: str) -> list[dict]:
+    """Return the latest review per pair involving one clue, with stale markers."""
+    current = {row["clue_id"]: row for row in list_clues()}
+    latest = _latest_source_relationship_reviews()
+    result = []
+    for ids, review in latest.items():
+        if clue_id not in ids:
+            continue
+        other_id = ids[1] if ids[0] == clue_id else ids[0]
+        own, other = current.get(clue_id), current.get(other_id)
+        current_snapshots = {
+            clue_id: own.get("source_lineage_id") if own else None,
+            other_id: other.get("source_lineage_id") if other else None,
+        }
+        stale = not own or not other or review.get("source_lineage_ids") != current_snapshots
+        result.append({
+            "other_clue_id": other_id,
+            "status": review["status"] if not stale else "unknown",
+            "note": review["note"],
+            "reviewed_by": review["reviewed_by"],
+            "reviewed_at": review["reviewed_at"],
+            "stale": stale,
+        })
+    result.sort(key=lambda row: row["reviewed_at"], reverse=True)
+    return result
+
+
+def execution_binding(clue: dict) -> dict | None:
+    """Return a non-reversible snapshot binding for a pending clue.
+
+    The fingerprint covers the complete persisted record, including status,
+    candidate directed edges, source lineage, validity interval and audit
+    metadata. Raw clue content is not copied into route tokens.
+    """
+    if (not isinstance(clue, dict) or clue.get("status") not in {"pending", "reviewing"}
+            or not isinstance(clue.get("clue_id"), str) or not clue["clue_id"]):
+        return None
+    try:
+        valid_from = _timestamp(clue.get("valid_from"))
+        valid_to = _timestamp(clue.get("valid_to"))
+        if valid_from is not None and valid_to is not None and valid_to <= valid_from:
+            return None
+        canonical = json.dumps(
+            clue, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        ).encode("utf-8")
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return {
+        "clue_id": clue["clue_id"],
+        "fingerprint": hashlib.sha256(canonical).hexdigest(),
+        "valid_from_epoch": valid_from,
+        "valid_to_epoch": valid_to,
+    }
 
 
 def _allowed_patch_fields() -> set:
@@ -1547,6 +1880,16 @@ def _event_source(targets: list, primary_id: str, token: str) -> dict:
         "primary_clue_id": primary_id,
         "adoption_token": token,
         "clue_kinds": {target["clue_id"]: target["kind"] for target in targets},
+        "source_lineage_ids": sorted({
+            target["source_lineage_id"] for target in targets
+            if isinstance(target.get("source_lineage_id"), str)
+            and target["source_lineage_id"]
+        }),
+        "source_relationships": source_relationships(targets),
+        "source_independence_status": {
+            target["clue_id"]: target.get("source_independence_status") or "unknown"
+            for target in targets
+        },
         "source_labels": sorted({target.get("source_label", "") for target in targets
                                  if target.get("source_label")}),
     }

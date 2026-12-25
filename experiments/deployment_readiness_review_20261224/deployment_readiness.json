@@ -1,0 +1,61 @@
+{
+  "ready": false,
+  "blockers": [
+    {
+      "code": "unreviewed_open_candidates",
+      "count": 297,
+      "detail": "来源有名称而正式库未匹配的候选缺少逐项纳入或排除结论"
+    },
+    {
+      "code": "unverified_pois",
+      "count": 443,
+      "detail": "正式地点仍缺少现场或校方核实记录"
+    },
+    {
+      "code": "placeholder_road_annotations",
+      "count": 9510,
+      "detail": "路段坡度或景观标注仍含占位说明"
+    },
+    {
+      "code": "unreviewed_risk_edges",
+      "count": 1202,
+      "detail": "建筑相交或台阶附近路段尚无通行性裁决"
+    },
+    {
+      "code": "poi_snap_over_50m",
+      "count": 9,
+      "detail": "目的地点到路网节点超过 50 米，导航落点待核实"
+    },
+    {
+      "code": "candidate_graph_coverage_regression",
+      "count": 2,
+      "detail": "候选路网使原先可贴近道路的目的地超过 50 米，替换前须补齐范围或纠正地点"
+    },
+    {
+      "code": "unverified_reference_routes",
+      "count": 6,
+      "detail": "代表性路线缺少现场或校方可通行性证据"
+    },
+    {
+      "code": "unresolved_route_disagreements",
+      "count": 3,
+      "detail": "自有路线与地图商路线差异明显，需逐段核实，不直接判定任一方错误"
+    },
+    {
+      "code": "unreviewed_route_building_crossings",
+      "count": 3,
+      "detail": "路线与开放建筑轮廓相交的路段尚无现场或校方通行证据"
+    },
+    {
+      "code": "candidate_route_disagreements",
+      "count": 2,
+      "detail": "候选路网与地图商路线差异明显，替换前须逐段核实"
+    },
+    {
+      "code": "candidate_building_crossing_suspicions",
+      "count": 4,
+      "detail": "候选路线与建筑轮廓相交，缺少针对具体边的现场或校方证据"
+    }
+  ],
+  "interpretation": "自动检查不能替代现场核实；地图商路线仅作独立参照。"
+}

@@ -26,9 +26,17 @@
       ['', '请选择实际影响类型'], ['construction', '施工'], ['event', '活动或人流密集'],
       ['closure', '道路封闭'], ['flooding', '积水'], ['accident', '事故或临时障碍'],
     ];
+    var SOURCE_RELATIONSHIP_STATUSES = [
+      ['unknown', '仍不确定'], ['known_same_source', '同一原始来源'],
+      ['derived_or_reposted', '转载或派生'], ['independent_verified', '已核实为独立来源'],
+    ];
 
     function clueKindLabel(kind) { return CLUE_KIND_LABELS[kind] || kind || '未知来源'; }
     function clueStatusLabel(status) { return CLUE_STATUS_LABELS[status] || status || '未知状态'; }
+    function sourceRelationshipLabel(status) {
+      var option = SOURCE_RELATIONSHIP_STATUSES.find(function (pair) { return pair[0] === status; });
+      return option ? option[1] : '关系未知';
+    }
     function clueShortId(id) { return String(id || '').slice(0, 8); }
     function formatClueTime(value) {
       if (!value) return '未指定';
@@ -297,6 +305,86 @@
         }
       }
       detailLeft.appendChild(evidence);
+
+      var relationshipSection = document.createElement('section');
+      relationshipSection.className = 'clue-evidence clue-source-relationships';
+      relationshipSection.id = 'clue-source-relationships';
+      var relationshipTitle = document.createElement('h4');
+      relationshipTitle.textContent = '来源关系复核';
+      relationshipSection.appendChild(relationshipTitle);
+      var relationshipHelp = document.createElement('p');
+      relationshipHelp.className = 'clue-meta';
+      relationshipHelp.textContent = '网址不同不能证明来源独立；请选择另一条线索，并依据原始发布信息记录判断。';
+      relationshipSection.appendChild(relationshipHelp);
+      var relationshipHistory = Array.isArray(row.source_relationship_reviews)
+        ? row.source_relationship_reviews : [];
+      if (!relationshipHistory.length) {
+        var noRelationship = document.createElement('p');
+        noRelationship.className = 'clue-meta';
+        noRelationship.textContent = '这条线索还没有来源关系复核记录。';
+        relationshipSection.appendChild(noRelationship);
+      } else {
+        relationshipHistory.forEach(function (review) {
+          var history = document.createElement('p');
+          history.className = review.stale ? 'clue-meta clue-duplicate' : 'clue-meta';
+          var other = (state.clues || []).find(function (item) {
+            return item.clue_id === review.other_clue_id;
+          });
+          history.textContent = '与 ' + (other ? (other.summary || clueShortId(other.clue_id))
+            : clueShortId(review.other_clue_id)) + '：'
+            + (review.stale ? '来源记录已变化，需重新核验' : sourceRelationshipLabel(review.status))
+            + ' · ' + review.reviewed_by + ' · ' + formatClueTime(review.reviewed_at)
+            + ' · 依据：' + review.note;
+          relationshipSection.appendChild(history);
+        });
+      }
+      var relationshipForm = document.createElement('div');
+      relationshipForm.className = 'clue-form-grid';
+      var otherSelect = document.createElement('select');
+      otherSelect.id = 'clue-source-relationship-target';
+      otherSelect.appendChild(new Option('选择另一条线索', ''));
+      (state.clues || []).forEach(function (other) {
+        if (other.clue_id === row.clue_id) return;
+        var option = new Option(
+          (other.summary || clueShortId(other.clue_id)) + ' · ' + (other.source_label || clueKindLabel(other.kind)),
+          other.clue_id,
+        );
+        otherSelect.appendChild(option);
+      });
+      var relationSelect = clueFormSelect(SOURCE_RELATIONSHIP_STATUSES, 'unknown');
+      relationSelect.id = 'clue-source-relationship-status';
+      var relationshipNote = document.createElement('textarea');
+      relationshipNote.id = 'clue-source-relationship-note';
+      relationshipNote.maxLength = 1000;
+      relationshipNote.rows = 3;
+      relationshipNote.placeholder = '填写核验依据（8 至 1000 字）';
+      var previousReview = function () {
+        return relationshipHistory.find(function (review) {
+          return review.other_clue_id === otherSelect.value;
+        });
+      };
+      function fillPreviousReview() {
+        var previous = previousReview();
+        relationSelect.value = previous && !previous.stale ? previous.status : 'unknown';
+        relationshipNote.value = previous ? previous.note : '';
+      }
+      otherSelect.addEventListener('change', fillPreviousReview);
+      var otherLabel = clueField('对照线索', otherSelect);
+      var relationLabel = clueField('关系判断', relationSelect);
+      var noteLabel = clueField('核验依据', relationshipNote);
+      relationshipForm.append(otherLabel, relationLabel, noteLabel);
+      var saveRelationship = document.createElement('button');
+      saveRelationship.type = 'button';
+      saveRelationship.className = 'outline-button';
+      saveRelationship.id = 'clue-source-relationship-save';
+      saveRelationship.textContent = '保存来源关系复核';
+      saveRelationship.disabled = otherSelect.options.length <= 1;
+      saveRelationship.addEventListener('click', saveSourceRelationshipReview);
+      relationshipSection.append(relationshipForm, saveRelationship);
+      detailLeft.appendChild(relationshipSection);
+      state.clueRelationshipForm = {
+        other: otherSelect, status: relationSelect, note: relationshipNote,
+      };
 
       var candidates = Array.isArray(row.edge_candidates) ? row.edge_candidates : [];
       var candidateSection = document.createElement('section'); candidateSection.className = 'clue-candidates';
@@ -818,6 +906,42 @@
         updateClueAdoptState();
       }
     }
+    async function saveSourceRelationshipReview() {
+      var row = state.clueDetail, form = state.clueRelationshipForm;
+      if (!row || !form || state.clueBusy) return;
+      if (!form.other.value) {
+        message('clue-review-message', '请先选择另一条线索。');
+        return;
+      }
+      var note = form.note.value.trim();
+      if (note.length < 8 || note.length > 1000) {
+        message('clue-review-message', '来源关系复核依据须为 8 到 1000 字。');
+        return;
+      }
+      var clueId = row.clue_id;
+      state.clueBusy = true;
+      var button = byId('clue-source-relationship-save');
+      if (button) button.disabled = true;
+      try {
+        await request('/api/manager/clues/' + encodeURIComponent(clueId)
+          + '/source-relationships', 'POST', {
+          other_clue_id: form.other.value,
+          status: form.status.value,
+          note: note,
+        });
+        state.clueBusy = false;
+        var detail = await request('/api/manager/clues/' + encodeURIComponent(clueId), 'GET');
+        if (state.selectedClueId !== clueId) return;
+        state.clueDetail = detail.clue;
+        renderClueDetail(detail.clue);
+        refreshClues();
+        message('clue-review-message', '来源关系复核已保存并写入审计记录。', true);
+      } catch (error) {
+        state.clueBusy = false;
+        if (button) button.disabled = false;
+        message('clue-review-message', error.message || '来源关系复核保存失败，请重试。');
+      }
+    }
     async function submitClueCreation(button, payload) {
       if (state.clueBusy) return;
       state.clueBusy = true;
@@ -837,7 +961,8 @@
           return;
         }
         message('clue-create-message', '已登记 ' + clues.length + ' 条待复核线索：'
-          + clues.map(function (clue) { return clueShortId(clue.clue_id); }).join('、'), true);
+          + clues.map(function (clue) { return clueShortId(clue.clue_id); }).join('、')
+          + (data.message ? '。' + data.message : ''), true);
         state.cluePendingOpen = clues[0].clue_id;
         refreshClues();
       } catch (error) {
@@ -1029,6 +1154,9 @@
         return;
       }
       submitClueCreation(this, { kind: 'web', query: query, url: url });
+    });
+    byId('clue-whu-notice-check').addEventListener('click', function () {
+      submitClueCreation(this, { kind: 'whu_public_notice' });
     });
     byId('clue-ugc-submit').addEventListener('click', function () {
       var place = byId('clue-ugc-place').value.trim();

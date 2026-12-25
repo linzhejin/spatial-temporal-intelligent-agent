@@ -37,7 +37,8 @@ def static_site():
         thread.join(timeout=5)
 
 
-def test_unrelated_change_is_silent_and_affected_route_waits_for_acceptance(static_site):
+def test_unchanged_route_refreshes_verification_and_changed_route_waits_for_acceptance(
+        static_site):
     version = {"value": "roads-old"}
     replan_bodies = []
     route_state = {
@@ -122,6 +123,7 @@ def test_unrelated_change_is_silent_and_affected_route_waits_for_acceptance(stat
                 "count": 0,
                 "conditions": [],
                 "active_event_version": version["value"],
+                "data_version": "data-current",
             })
         elif parsed.path == "/api/route/replan" and request.method == "POST":
             body = request.post_data_json
@@ -144,8 +146,11 @@ def test_unrelated_change_is_silent_and_affected_route_waits_for_acceptance(stat
         context.add_init_script("""
             localStorage.setItem('whu_welcome_seen', 'true');
             const realSetInterval = window.setInterval.bind(window);
+            const realSetTimeout = window.setTimeout.bind(window);
             window.setInterval = (fn, delay, ...args) =>
                 realSetInterval(fn, delay === 30000 ? 100 : delay, ...args);
+            window.setTimeout = (fn, delay, ...args) =>
+                realSetTimeout(fn, delay === 30000 ? 100 : delay, ...args);
         """)
         page = context.new_page()
         page.on("pageerror", lambda error: pytest.fail(f"browser page error: {error}"))
@@ -160,12 +165,15 @@ def test_unrelated_change_is_silent_and_affected_route_waits_for_acceptance(stat
 
         with page.expect_response(lambda response: "/api/route/replan" in response.url, timeout=10000):
             version["value"] = "roads-unrelated"
-        expect(page.locator("#road-condition-update-notice")).to_be_hidden()
+        notice = page.locator("#road-condition-update-notice")
+        expect(notice).to_contain_text("服务端已按新快照复核；更新核验状态后")
+        expect(notice.get_by_role("button", name="更新路线核验状态")).to_be_visible()
         assert page.locator("#recommended-distance").inner_text().strip() == "1400 m"
+        notice.get_by_role("button", name="更新路线核验状态").click()
+        expect(notice).to_be_hidden()
 
         with page.expect_response(lambda response: "/api/route/replan" in response.url, timeout=10000):
             version["value"] = "roads-new"
-        notice = page.locator("#road-condition-update-notice")
         expect(notice).to_contain_text("樱花大道", timeout=10000)
         expect(notice.get_by_role("button", name="采用新路线")).to_be_visible()
         assert len(replan_bodies) == 2

@@ -1,0 +1,89 @@
+{
+  "version": "conditional-policy-replay-v2",
+  "evidence_class": "paired synthetic diagnostic only; no supplier or field records",
+  "rule_name": "finite_scenario_worst_case_fallback_gap_v2",
+  "legacy_baseline": "frozen 60-second and 100-metre v1 threshold rule",
+  "case_denominator": 17,
+  "policy_rows_including_upstream_failures": 34,
+  "paired_cases_with_query_offer_change": 2,
+  "input_sample_relation": "contains all 15 v1 case IDs and original case values unchanged, plus 2 predeclared v2-only edge cases",
+  "v1_cases_preserved": 15,
+  "v2_only_cases": [
+    "v2_small_positive_gap_below_legacy_threshold",
+    "v2_closed_only_branch_has_lower_distance"
+  ],
+  "common_modeled_information": "same hand-authored event, cutoff, location reliability, route version, and truth fields per paired case",
+  "query_cost_latency_reliability": "unmodeled; no efficiency or superiority claim",
+  "outcomes": {
+    "legacy_threshold_v1": {
+      "denominator_cases": 17,
+      "query_offered": 11,
+      "query_attempts": 11,
+      "unsafe_open_routes": 1,
+      "fallback_when_truth_open": 6,
+      "upstream_failure_rows": 2,
+      "schedule_status_counts": {
+        "fallback_route_unreachable": 1,
+        "manual_optional": 2,
+        "not_needed": 4,
+        "predeparture_only": 1,
+        "scheduled": 8,
+        "source_or_scope_conflict": 1
+      }
+    },
+    "finite_scenario_worst_case_fallback_gap_v2": {
+      "denominator_cases": 17,
+      "query_offered": 13,
+      "query_attempts": 13,
+      "unsafe_open_routes": 1,
+      "fallback_when_truth_open": 5,
+      "upstream_failure_rows": 2,
+      "schedule_status_counts": {
+        "fallback_route_unreachable": 1,
+        "manual_optional": 2,
+        "not_needed": 2,
+        "predeparture_only": 1,
+        "scheduled": 10,
+        "source_or_scope_conflict": 1
+      }
+    }
+  },
+  "input_fingerprints": {
+    "v2_scenario_file": {
+      "path": "experiments/conditional_policy_replay_v2/scenarios.json",
+      "sha256": "a651452cc533fcfd185c184b2935729e162286c4bbbc409b962a373e1d6b1cfc"
+    },
+    "v1_scenario_file": {
+      "path": "experiments/conditional_policy_replay_v1/scenarios.json",
+      "sha256": "1554107c8a2118b18d029c3bdae28aaeac9061420d9d1761183581c66aab853d"
+    },
+    "runner": {
+      "path": "experiments/conditional_policy_replay_v2/run_replay.py",
+      "sha256": "98d3728765ae3d65cb534239da84719e1007cf348f502cbf80717d168a442f39"
+    },
+    "production_scheduler": {
+      "path": "agents/conditional_execution.py",
+      "sha256": "3e8972bccc4deb0b125e918e164a0cb850128320615e588de0ed7cc17f328128"
+    }
+  },
+  "limits": [
+    "The v1 data contains hand-authored route profiles and one synthetic event per case.",
+    "This replay calls production synthesize_policy for v2, but route generation, movement, user response, and event truth remain abstractions.",
+    "The old baseline is a frozen local copy of the prior threshold decision, not a separately deployed historical binary.",
+    "A positive worst-case fallback gap is a scheduling trigger only; it is not expected value, classical minmax regret optimization, or query value after costs."
+  ],
+  "archived_v1_rule_baseline_check": {
+    "summary_sha256": "b163a6584815dec194eddd721adf4202d8ac359b9c106999c274ecd058eb0d8f",
+    "case_count": 15,
+    "query_attempts": 11,
+    "status_counts": {
+      "fallback_route_unreachable": 1,
+      "manual_optional": 2,
+      "not_needed": 2,
+      "predeparture_only": 1,
+      "scheduled": 8,
+      "source_or_scope_conflict": 1
+    },
+    "matches_archived_v1_production_scheduler": true
+  }
+}

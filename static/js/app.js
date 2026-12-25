@@ -1877,6 +1877,7 @@
     var loadAndRenderRoadConditions = roadConditionFlow.loadAndRenderRoadConditions;
     var routeChangeSummary = roadConditionFlow.routeChangeSummary;
     var startRoadConditionVersionMonitor = roadConditionFlow.startRoadConditionVersionMonitor;
+    var setRoadConditionNavigationActive = roadConditionFlow.setNavigationActive;
 
     var WEATHER_ICONS = {
         '晴': '☀️', '少云': '🌤', '晴间多云': '🌤', '多云': '⛅', '阴': '☁️',
@@ -1893,6 +1894,7 @@
             var badge = document.getElementById('weather-badge');
             var iconEl = document.getElementById('weather-icon');
             var textEl = document.getElementById('weather-text');
+            var sourceEl = document.getElementById('weather-source');
             if (!badge) return;
             var icon = WEATHER_ICONS[w.weather] || '🌡';
             var temp = w.temperature != null ? Math.round(w.temperature) : null;
@@ -1901,7 +1903,26 @@
             if (w.label) text += ' · ' + w.label;
             if (iconEl) iconEl.textContent = icon;
             if (textEl) textEl.textContent = text;
-            badge.title = w.advice || ('当前武汉天气：' + w.weather + (temp != null ? '，' + temp + '°C' : ''));
+            var openMeteo = w.providers && w.providers.open_meteo;
+            var openData = openMeteo && openMeteo.status === 'ok' && openMeteo.data;
+            var modelTime = openData && openData.model_valid_time;
+            if (sourceEl) sourceEl.hidden = !openData;
+            var details = [];
+            if (w.advice) details.push(w.advice);
+            if (w.providers && w.providers.amap && w.providers.amap.observation_time) {
+                details.push('高德天气报告时刻：' + w.providers.amap.observation_time);
+            }
+            if (openData) {
+                var grid = openData.grid_center_wgs84 || {};
+                details.push('Open-Meteo 当前天气为模型估计；模型数据时刻：' + modelTime
+                    + '；格网中心 WGS84：' + grid.latitude + ', ' + grid.longitude
+                    + '；来源关系：未知，不作为现场路面观测。');
+                details.push('项目按既有规则解释天气；降水风险只增加湿滑坡道软代价，不代表道路封闭。');
+                details.push('Open-Meteo 数据按 CC BY 4.0 署名，展示内容含项目规则转换。');
+            }
+            badge.title = details.join('\n') || ('当前天气：' + w.weather
+                + (temp != null ? '，' + temp + '°C' : ''));
+            badge.setAttribute('aria-label', badge.title);
             badge.hidden = false;
             if (w.slippery) badge.classList.add('weather-slippery');
             else if (w.hot) badge.classList.add('weather-hot');
@@ -2337,8 +2358,8 @@
                 trackEvent('nav_arrive', { mode: route.mode || 'walk' });
             },
             onToast: showNavToast,
-            onConditionalChoice: function (routeData, outcome, routeLabel) {
-                applyConditionalRouteChoice(routeData, outcome, routeLabel, true);
+            onConditionalChoice: function (routeData, outcome, routeLabel, observation) {
+                applyConditionalRouteChoice(routeData, outcome, routeLabel, true, observation);
             },
             onConditionalExpired: function (selection) {
                 var currentRoute = state.latestRoute;
@@ -2348,6 +2369,18 @@
                     selected_outcome: 'unknown',
                     selected_route_label: currentPolicy.fallback_label,
                     selected_at_epoch: Date.now() / 1000,
+                    observation_record: {
+                        source: selection.attemptedOutcome
+                            ? 'manual_user_report_route_not_replanned'
+                            : 'no_report_before_safe_cutoff',
+                        outcome: 'unknown',
+                        reported_outcome: selection.attemptedOutcome || null,
+                        reported_at_client_epoch: Date.now() / 1000,
+                        truth_status: selection.attemptedOutcome
+                            ? 'user_report_not_independently_verified_route_not_changed'
+                            : 'no_report_before_safe_cutoff',
+                        fallback_reason: selection.reason || 'cutoff_reached',
+                    },
                 });
                 state.latestRoute = Object.assign({}, currentRoute, {
                     conditional_execution_policy: nextPolicy,
@@ -2372,6 +2405,7 @@
                 if (btn) btn.hidden = following;
             },
             onStateChange: function (active) {
+                setRoadConditionNavigationActive(!!active);
                 if (!active) {
                     document.body.classList.remove('nav-running');
                     if (overlay) overlay.hidden = true;
@@ -4264,7 +4298,7 @@
                 overview += ' 执行安排：先沿 ' + executionPolicy.shared_prefix_edge_count
                     + ' 段共同路段前进，同时核实“' + checkQuestion + '”；'
                     + (cutoffText ? '导航开始后约 ' + cutoffText + '内' : '到分岔点前')
-                    + '确认开放后' + openBranchAction
+                    + '收到现场“可通行”报告后' + openBranchAction
                     + '，否则沿“' + fallbackLabel + '”备选继续。';
             } else {
                 overview += ' 执行安排：出发前先核实“' + checkQuestion
@@ -4282,18 +4316,95 @@
             if (evidenceBasis && evidenceBasis.status === 'unverified_hypothesis') {
                 var evidenceRoad = String(evidenceBasis.road_name || '候选道路').slice(0, 64);
                 overview += ' 这组路线根据“' + evidenceRoad
-                    + '”的待核实线索预先计算，线索本身不代表道路已经封闭。';
+                    + '”的待核实线索预先计算；' + conditionalSourceRelationCaveat(evidenceBasis);
             }
         }
         return overview;
     }
 
-    function conditionalEvidenceCaveat(policy) {
+    function conditionalSourceRelationCaveat(evidence) {
+        var relationships = evidence && Array.isArray(evidence.source_relationships)
+            ? evidence.source_relationships.filter(function (item) {
+                return item && typeof item.status === 'string';
+            }) : [];
+        var statuses = relationships.map(function (item) { return item.status; });
+        var lineages = evidence && Array.isArray(evidence.source_lineage_ids)
+            ? evidence.source_lineage_ids : [];
+        var relationText;
+
+        if (!statuses.length) {
+            relationText = lineages.length > 1
+                ? '来源关系尚未核实，不把不同记录号视为独立来源'
+                : '目前只有一条线索，来源独立性无法核对';
+        } else if (statuses.every(function (status) {
+            return status === 'independent_verified';
+        })) {
+            relationText = '来源关系已由人工核实为独立';
+        } else if (statuses.some(function (status) {
+            return status === 'independent_verified';
+        })) {
+            relationText = '部分来源关系已核实为独立，其他记录关系仍需核对';
+        } else {
+            var sameSource = statuses.some(function (status) {
+                return status === 'known_same_source';
+            });
+            var derived = statuses.some(function (status) {
+                return status === 'derived_or_reposted';
+            });
+            var unknown = statuses.some(function (status) {
+                return status !== 'known_same_source' && status !== 'derived_or_reposted';
+            });
+            if (sameSource && !derived && !unknown) {
+                relationText = '记录来自同一来源，不按多条独立来源计算';
+            } else if (derived && !sameSource && !unknown) {
+                relationText = '存在转载或派生记录，不按多条独立来源计算';
+            } else if (sameSource || derived) {
+                relationText = '存在同源或转载记录，其他来源关系尚未核实';
+            } else {
+                relationText = '来源关系尚未核实，不把不同记录号视为独立来源';
+            }
+        }
+
+        return relationText + '；道路状态仍待核实，来源审核不会自动确认封闭。';
+    }
+
+    function conditionalEvidenceCaveat(policy, currentAssessment) {
         var evidence = policy && policy.evidence_basis;
         if (!evidence || evidence.status !== 'unverified_hypothesis') return '';
         var road = String(evidence.road_name || '候选道路').slice(0, 64);
-        return '这组路线根据“' + road
-            + '”的待核实线索生成，线索本身不代表道路已经封闭。';
+        var caveat = '这组路线根据“' + road
+            + '”的待核实线索生成；' + conditionalSourceRelationCaveat(evidence);
+        var timing = currentAssessment || evidence.time_window_assessment;
+        var passage = timing && Array.isArray(timing.candidate_edge_windows)
+            ? timing.candidate_edge_windows[0] : null;
+        var passageRange = '';
+        if (currentAssessment && passage && passage.estimated_entry && passage.estimated_exit) {
+            var entry = new Date(passage.estimated_entry);
+            var exit = new Date(passage.estimated_exit);
+            if (Number.isFinite(entry.getTime()) && Number.isFinite(exit.getTime())) {
+                passageRange = '预计 ' + entry.toLocaleTimeString('zh-CN', {
+                    hour: '2-digit', minute: '2-digit',
+                }) + '–' + exit.toLocaleTimeString('zh-CN', {
+                    hour: '2-digit', minute: '2-digit',
+                }) + ' 经过待核路段。';
+            }
+        }
+        if (timing && timing.status === 'estimated_overlap') {
+            caveat += currentAssessment
+                ? '按当前定位和行进速度估算，' + passageRange
+                    + '预计经过时段与线索时间窗有重叠，线索仍待核实。'
+                : ' 当前估计的经过时段与线索时间窗有重叠；ETA 未校准，延误或偏航后需要重新核对。';
+        } else if (timing && timing.status === 'estimated_no_overlap') {
+            caveat += currentAssessment
+                ? '按当前定位和行进速度估算，' + passageRange
+                    + '预计经过时段暂未与线索时间窗重叠。'
+                : ' 当前估计的经过时段与线索时间窗不重叠；这不代表道路已确认开放。延误或偏航后需要重新核对。';
+        } else if (currentAssessment && currentAssessment.status === 'position_unavailable') {
+            caveat += ' 当前定位不够新鲜或准确，暂时无法更新预计经过时段；线索仍待核实。';
+        } else if (currentAssessment && currentAssessment.status === 'candidate_edge_passed') {
+            caveat += ' 当前定位已越过待核路段，之前的预计经过时段不再用于当前位置之后的判断。';
+        }
+        return caveat;
     }
 
     function conditionalBranchForOutcome(policy, outcome) {
@@ -4368,8 +4479,13 @@
     function updateConditionalRouteControls(routeData, navSnapshot) {
         var policy = routeData && routeData.conditional_execution_policy;
         var routeOptions = policy && policy.route_options;
-        var hasPolicy = !!(policy && policy.status === 'ready' && routeOptions
-            && routeOptions[policy.fallback_label]);
+        var schedule = policy && policy.verification_schedule;
+        var scheduleAvailable = !schedule || ['scheduled', 'predeparture_only']
+            .indexOf(schedule.status) >= 0
+            || schedule.status === 'manual_optional'
+            || !!(policy && policy.selected_outcome);
+        var hasPolicy = !!(policy && policy.status === 'ready' && scheduleAvailable
+            && routeOptions && routeOptions[policy.fallback_label]);
         var navigation = window.WhuWalkerNavigation;
         var navActive = !!(navigation && navigation.isActive());
         var resultCard = document.getElementById('conditional-route-card');
@@ -4383,11 +4499,31 @@
         var stale = state.conditionalRouteStale;
         var routeId = String(routeData.route_state && routeData.route_state.route_id || '');
         var policyStale = !!(stale && stale.routeId === routeId
-            && stale.activeVersion !== stale.routeVersion);
+            && (stale.activeVersion !== stale.routeVersion
+                || !!stale.dataVersion || !!stale.trafficVersion || !!stale.trafficStatus));
+        var policyStaleMessage = stale && stale.dataVersion
+            ? '路网数据版本已更新，旧路线和预计算条件分支不可继续使用。请停下并按当前定位重新规划。'
+            : stale && stale.activeVersion !== stale.routeVersion
+                ? '已采纳道路事件版本已更新，预计算条件分支已过期。请重新规划后再选择；当前界面不会把旧分支当作最新路况。'
+            : stale && (stale.trafficVersion || stale.trafficStatus)
+                ? '机动车交通软代价快照已变化或不可用，预计算条件分支暂不可选；拥堵只影响代价，不能作为封路证据。请等待服务端重核或重新规划。'
+                : '路线数据快照已变化，请等待服务端重核或重新规划。';
+        var policyStaleStatus = stale && stale.dataVersion
+            ? '路网数据已更新，旧路线已失效；请停下后重新规划。'
+            : stale && stale.activeVersion !== stale.routeVersion
+                ? '道路事件版本已更新，请重新规划后再选择条件路线。'
+            : stale && stale.trafficStatus
+                ? '机动车交通代价快照不可用，暂不开放预计算分支选择。'
+            : stale && stale.trafficVersion
+                ? '机动车交通代价已更新，正在等待服务端路线重核。'
+            : '路线数据快照已变化，请等待服务端重核或重新规划。';
+        if (resultCard) resultCard.hidden = !hasPolicy || navActive || policyStale;
+        if (navCard) navCard.hidden = !hasPolicy || !navActive || policyStale;
         var selectedOutcome = (snapshot && snapshot.locked && snapshot.outcome)
             || policy.selected_outcome || null;
-        var evidenceCaveat = (selectedOutcome === 'verified_open' || selectedOutcome === 'verified_closed')
-            ? '' : conditionalEvidenceCaveat(policy);
+        var evidenceCaveat = conditionalEvidenceCaveat(
+            policy, snapshot && snapshot.timeWindowAssessment,
+        );
         var noPrefix = Number(policy.shared_prefix_edge_count) <= 0;
         var cutoffSeconds = Number(policy.observation_cutoff_after_start_s);
         var cutoffText = Number.isFinite(cutoffSeconds) && cutoffSeconds > 0
@@ -4398,12 +4534,14 @@
             resultCopy.textContent = selectedOutcome
                 ? '已选择“' + String(policy.selected_route_label || policy.fallback_label)
                     + '”。导航将沿此分支前进；开始前可重新核实并更改。'
-                : noPrefix
+                : schedule && schedule.status === 'predeparture_only'
                     ? '情景路线从起点就分开。请出发前核实道路；无法确认时沿保底路线出发。系统不会把没有消息当作开放。'
-                    : '路线先沿 ' + Number(policy.shared_prefix_edge_count) + ' 段共同路段前进。导航开始后请在约 '
-                        + cutoffText + ' 内核实；未知或超时会继续走保底路线。查证结果由你确认，系统不会自动判定现场通行。';
+                    : schedule && schedule.status === 'manual_optional'
+                        ? '路线目标或代价信息不足，系统不能断定查证一定值得。保底路线始终可走；如果你愿意，可在共同路段内做一次人工核实，结果未在分岔前返回时继续走保底。'
+                    : '路线先沿 ' + Number(policy.shared_prefix_edge_count) + ' 段共同路段前进。系统只安排一次人工查证，不调用未经配置的道路通知源；你可在约 '
+                        + cutoffText + ' 内核实。路线重算由服务端执行，未及时返回或定位不可靠时继续走保底路线。';
             if (policyStale) {
-                resultCopy.textContent = '道路事件版本已更新，预先计算的条件分支已过期。请重新规划后再选择；当前界面不会把旧分支当作最新路况。';
+                resultCopy.textContent = policyStaleMessage;
             } else if (evidenceCaveat) {
                 resultCopy.textContent = evidenceCaveat + ' ' + resultCopy.textContent;
             }
@@ -4414,13 +4552,15 @@
             navCopy.textContent = selectedOutcome
                 ? (selectedOutcome === 'unknown'
                     ? '本次未能确认道路状态，保底路线已锁定。'
-                    : '已核实并切换到“' + String(policy.selected_route_label || policy.fallback_label) + '”，本次路线选择已锁定。')
-                : snapshot && snapshot.requiresPredepartureCheck
+                : '已按现场报告选择“' + String(policy.selected_route_label || policy.fallback_label) + '”，本次路线选择已锁定；报告未作为独立核实事件。')
+                : schedule && schedule.status === 'predeparture_only'
                     ? '此方案没有共同路段；本次沿保底路线导航。开放/封闭结果须在出发前选择。'
-                    : '请在分岔前核实“' + String(policy.query || '前方道路是否开放')
-                        + '”。未确认时系统会沿保底路线继续。';
+                    : schedule && schedule.status === 'manual_optional'
+                        ? '路线收益无法由当前数据可靠比较；人工核实是可选项。确认后由服务端校验并重算，迟到、定位异常或失败时保底路线继续。'
+                    : '请在分岔前人工核实“' + String(policy.query || '前方道路是否开放')
+                        + '”。确认结果后服务端会从当前位置重算；结果迟到、定位不可靠或重算失败时沿保底路线继续。';
             if (policyStale) {
-                navCopy.textContent = '道路事件版本已更新，本次条件分支已过期。请先重新规划；当前不能依据旧分支切换。';
+                navCopy.textContent = policyStaleMessage;
             } else if (evidenceCaveat) {
                 navCopy.textContent = evidenceCaveat + ' ' + navCopy.textContent;
             }
@@ -4429,9 +4569,13 @@
         var resultStatus = document.getElementById('conditional-route-status');
         var navStatus = document.getElementById('nav-conditional-status');
         if (resultStatus) resultStatus.textContent = policyStale
-            ? '路况版本已更新，请重新规划后再选择条件路线。'
+            ? policyStaleStatus
             : selectedOutcome ? '已选结果：' + String(policy.selected_route_label || policy.fallback_label) : '';
-        if (navStatus) navStatus.textContent = snapshot && snapshot.locked
+        if (navStatus) navStatus.textContent = policyStale
+                ? policyStaleStatus
+            : snapshot && snapshot.pending
+                ? '服务端正在重新核验路线；导航继续沿保底路线，若赶不上分岔会保留保底路线。'
+            : snapshot && snapshot.locked
             ? (snapshot.outcome === 'unknown'
                 ? '已锁定保底路线。' : '已锁定“' + String(snapshot.routeLabel || policy.selected_route_label || '') + '”分支。')
             : snapshot && snapshot.cutoffRemainingS > 0
@@ -4439,13 +4583,17 @@
                 : '';
 
         [resultCard, navCard].filter(Boolean).forEach(function (card) {
+            card.querySelectorAll('.conditional-route-actions').forEach(function (actions) {
+                actions.hidden = policyStale;
+            });
             card.querySelectorAll('[data-conditional-outcome]').forEach(function (button) {
                 var outcome = button.getAttribute('data-conditional-outcome');
                 var choice = conditionalRouteForOutcome(policy, outcome);
                 var disabledByNavigationBoundary = navActive && noPrefix && outcome !== 'unknown';
                 var lockedForNavigation = navActive && (!!(snapshot && snapshot.locked)
                     || !!policy.selected_outcome);
-                button.disabled = !choice || policyStale || lockedForNavigation || disabledByNavigationBoundary;
+                button.disabled = !choice || policyStale || lockedForNavigation
+                    || !!(snapshot && snapshot.pending) || disabledByNavigationBoundary;
                 if (choice && choice.branch.action === 'follow_fallback'
                         && outcome !== 'unknown') {
                     button.title = '该情景的模型估时不满足到达截止时间，将继续走保底路线。';
@@ -4456,7 +4604,7 @@
         });
     }
 
-    function applyConditionalRouteChoice(route, outcome, routeLabel, fromNavigation) {
+    function applyConditionalRouteChoice(route, outcome, routeLabel, fromNavigation, observation) {
         var current = state.latestRoute;
         var existingPolicy = current && current.conditional_execution_policy;
         if (!existingPolicy || !route || !route.route_state) return false;
@@ -4465,9 +4613,27 @@
             selected_route_label: routeLabel,
             selected_at_epoch: Date.now() / 1000,
         });
+        if (observation && typeof observation === 'object') {
+            policy.observation_record = Object.assign({}, observation, {
+                planned_data_version: existingPolicy.route_options
+                    && existingPolicy.route_options[existingPolicy.fallback_label]
+                    && existingPolicy.route_options[existingPolicy.fallback_label].route_state
+                    ? existingPolicy.route_options[existingPolicy.fallback_label].route_state.data_version || null
+                    : null,
+                planned_road_condition_version: existingPolicy.route_options
+                    && existingPolicy.route_options[existingPolicy.fallback_label]
+                    && existingPolicy.route_options[existingPolicy.fallback_label].route_state
+                    ? existingPolicy.route_options[existingPolicy.fallback_label].route_state.road_condition_version || null
+                    : null,
+            });
+        }
         var nextRoute = Object.assign({}, route, { conditional_execution_policy: policy });
         state.routeStore.replace(nextRoute.route_state);
         state.latestRoute = nextRoute;
+        if (fromNavigation && outcome !== 'unknown') {
+            var navigation = window.WhuWalkerNavigation;
+            if (navigation && navigation.isActive() && navigation.update) navigation.update(nextRoute);
+        }
         saveContext();
         renderRoute(nextRoute);
         showResults(nextRoute);
@@ -4509,6 +4675,8 @@
                 ? '定位不够准确，先沿保底路线；定位恢复后再查证。'
                 : selection && selection.reason === 'predeparture_only'
                     ? '没有共同路段，请结束导航后在出发前选择。'
+                        : selection && selection.reason === 'branch_unverified'
+                            ? '此分支缺少当前会话的服务端校验凭据，继续沿保底路线；请重新规划后再查证。'
                     : selection && selection.reason === 'cutoff_reached'
                         ? '已到分岔点或超过查证时限，继续走保底路线。'
                         : selection && selection.reason === 'already_resolved'
@@ -4526,7 +4694,12 @@
             if (resultStatus) resultStatus.textContent = '此路线分支不可用，仍保留当前保底路线。';
             return;
         }
-        applyConditionalRouteChoice(choice.route, outcome, choice.routeLabel, false);
+        applyConditionalRouteChoice(choice.route, outcome, choice.routeLabel, false, {
+            source: outcome === 'unknown' ? 'user_selected_unknown' : 'manual_user_report',
+            outcome: outcome,
+            reported_at_client_epoch: Date.now() / 1000,
+            truth_status: outcome === 'unknown' ? 'not_observed' : 'user_report_not_independently_verified',
+        });
     }
 
     var candidateCardFlow = window.WHUCandidateCards.create({

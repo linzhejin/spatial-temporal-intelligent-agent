@@ -130,6 +130,61 @@ def _edge_duration_seconds(graph, edge, mode, penalty_map):
     return max(0.0, float(duration_min) * 60.0)
 
 
+def route_edge_traversal_windows(
+    graph,
+    edge_path: list,
+    *,
+    mode: str,
+    departure_epoch: float,
+    road_conditions: list[dict] | None = None,
+    weather_info: dict | None = None,
+) -> list[dict]:
+    """Estimate entry and exit epochs for each directed edge in one route.
+
+    This uses the same mode, weather and soft road-condition duration model as
+    the scheduled-event route solver. The returned times are model estimates;
+    they do not include a calibrated uncertainty interval.
+    """
+    try:
+        departure = float(departure_epoch)
+    except (TypeError, ValueError):
+        raise TemporalRouteError("路线出发时间无效") from None
+    if not math.isfinite(departure):
+        raise TemporalRouteError("路线出发时间无效")
+    if not isinstance(edge_path, list) or not edge_path:
+        raise TemporalRouteError("路线缺少可用于时序核对的有向道路边")
+
+    penalties = _duration_penalties(graph, road_conditions or [], mode, weather_info)
+    windows = []
+    current = departure
+    distance_from_start = 0.0
+    for raw_edge in edge_path:
+        try:
+            edge = tuple(int(value) for value in raw_edge)
+        except (TypeError, ValueError):
+            raise TemporalRouteError("路线包含无效的有向道路边") from None
+        if len(edge) != 3:
+            raise TemporalRouteError("路线包含无效的有向道路边")
+        edge_length = graph[edge[0]][edge[1]][edge[2]].get("length")
+        try:
+            edge_length = float(edge_length)
+        except (TypeError, ValueError):
+            raise TemporalRouteError("路线中的道路边缺少有效长度") from None
+        if not math.isfinite(edge_length) or edge_length < 0:
+            raise TemporalRouteError("路线中的道路边长度无效")
+        exit_time = current + _edge_duration_seconds(graph, edge, mode, penalties)
+        windows.append({
+            "edge": list(edge),
+            "entry_epoch": current,
+            "exit_epoch": exit_time,
+            "distance_m": edge_length,
+            "distance_from_route_start_m": distance_from_start,
+        })
+        current = exit_time
+        distance_from_start += edge_length
+    return windows
+
+
 def _exact_edge_condition(condition: dict, edge: tuple[int, int, int]) -> dict:
     u, v, key = edge
     clone = deepcopy(condition)

@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "provider_calls": {
+    "weather": 1,
+    "traffic": 1
+  },
+  "weather": {
+    "response_present": true,
+    "temperature_c": 6.0,
+    "provider_report_time_local": "2026-12-24 20:31:08",
+    "loaded_by_route_snapshot": true,
+    "weather_only_route_effect_isolated": false
+  },
+  "traffic": {
+    "status": "ok",
+    "freshness": "fresh",
+    "fetched_at": "2026-12-24T12:53:46Z",
+    "age_seconds": 0,
+    "roads_count": 31,
+    "status_counts": {
+      "未知": 2,
+      "畅通": 27,
+      "缓行": 2,
+      "拥堵": 0
+    },
+    "matched_road_count": 17,
+    "matched_directed_edge_count": 221,
+    "soft_slowdown_conditions_in_route_snapshot": 0,
+    "coverage_note": "Drive-mode soft traffic only; missing roads are unknown, not clear, and traffic is not closure truth."
+  },
+  "route_comparison": {
+    "start": "桂园食堂",
+    "end": "樱顶",
+    "mode": "drive",
+    "strategy": "shortest",
+    "with_traffic": {
+      "status": "ok",
+      "recommended_edges_sha256": "bd7b05109b13d64ecf9499fafcbac07ed0356e6bde23e56772ddf4872c47af0a",
+      "live_traffic_segments_on_route": 0,
+      "weather_input_present": true
+    },
+    "without_traffic_soft_costs": {
+      "status": "ok",
+      "recommended_edges_sha256": "bd7b05109b13d64ecf9499fafcbac07ed0356e6bde23e56772ddf4872c47af0a",
+      "live_traffic_segments_on_route": null,
+      "weather_input_present": true
+    },
+    "same_recommended_edge_sequence": true
+  },
+  "safety": {
+    "persistent_config_written": false,
+    "business_database_called": false,
+    "provider_url_or_credential_emitted": false,
+    "raw_provider_response_or_route_geometry_emitted": false
+  }
+}

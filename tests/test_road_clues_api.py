@@ -143,6 +143,55 @@ def test_clue_endpoints_require_admin(client):
     assert client.get("/api/manager/clues").status_code == 401
     assert client.post("/api/manager/clues", json={}).status_code == 401
     assert client.get("/api/manager/clues/does-not-exist").status_code == 401
+    assert client.post(
+        "/api/manager/clues/one/source-relationships", json={},
+    ).status_code == 401
+
+
+def test_manager_can_record_audited_source_relationship(client):
+    first = road_clues.create_clue({
+        "kind": "ugc_report", "summary": "道路施工通知甲",
+        "source_url": "https://example.org/notice-a",
+        "valid_from": 4102444800, "valid_to": 4102444900,
+        "draft": {"event_type": "construction"}, "edge_candidates": [],
+    })
+    second = road_clues.create_clue({
+        "kind": "ugc_report", "summary": "道路施工通知乙",
+        "source_url": "https://another.example.org/notice-a",
+        "valid_from": 4102445000, "valid_to": 4102445100,
+        "draft": {"event_type": "construction"}, "edge_candidates": [],
+    })
+
+    response = client.post(
+        f"/api/manager/clues/{first['clue_id']}/source-relationships",
+        json={
+            "other_clue_id": second["clue_id"],
+            "status": "independent_verified",
+            "note": "分别核对原始发布单位与通知页面，确认两条信息独立发布。",
+        }, headers=HEADERS,
+    )
+
+    assert response.status_code == 200, response.get_json()
+    relationship = response.get_json()["data"]["relationship"]
+    assert relationship["status"] == "independent_verified"
+    assert relationship["basis"] == "human_review"
+    detail = _detail(client, first["clue_id"])
+    assert detail["source_relationship_reviews"][0]["other_clue_id"] == second["clue_id"]
+    assert detail["source_relationship_reviews"][0]["reviewed_by"] == "token"
+
+
+def test_manager_source_relationship_review_validates_evidence_and_target(client):
+    first = road_clues.create_clue({
+        "kind": "ugc_report", "summary": "来源关系复核测试",
+        "draft": {"event_type": "construction"}, "edge_candidates": [],
+    })
+    response = client.post(
+        f"/api/manager/clues/{first['clue_id']}/source-relationships",
+        json={"other_clue_id": "missing", "status": "unknown", "note": "short"},
+        headers=HEADERS,
+    )
+    assert response.status_code == 400
+    assert response.get_json()["error"] == "invalid_source_relationship"
 
 
 def test_ugc_report_converts_wgs84_and_finds_candidates(client, graph):
@@ -1071,6 +1120,169 @@ def test_web_clue_can_get_a_verified_candidate_on_the_map(client, graph, monkeyp
     }, headers=HEADERS)
     assert failed.status_code == 503
     assert failed.get_json()["error"] == "clue_source_unavailable"
+
+
+def test_whu_public_notice_intake_is_review_only_and_deduplicates_by_source_url(
+        client, monkeypatch):
+    from api import road_clue_submission
+
+    candidate = {
+        "kind": "official_notice", "summary": "校园道路施工交通管控通知",
+        "raw_text": (
+            "武汉大学公开通知公告\n发布单位：保卫部\n\n"
+            "自强大道与北环路施工临时管控，请按现场指引通行。"
+        ),
+        "source_url": "https://www.whu.edu.cn/info/5231/280604.htm",
+        "source_label": "武汉大学公开通知公告 / 保卫部",
+        "source_tags": ["whu_public_notice", "public_page", "human_review_required"],
+        "reported_at": "2026-12-17T10:32:00Z",
+        "valid_from": "2026-12-18T23:00:00Z", "valid_to": "2026-12-20T10:00:00Z",
+        "draft": {"name": "校园道路施工交通管控通知"}, "edge_candidates": [],
+        "confidence": 0.0, "need_human": True, "status": "reviewing",
+    }
+    monkeypatch.setattr(road_clue_submission, "fetch_notice_candidates", lambda: [candidate])
+
+    first = client.post("/api/manager/clues", json={
+        "kind": "whu_public_notice",
+    }, headers=HEADERS)
+    assert first.status_code == 201, first.get_json()
+    clue = first.get_json()["data"]["clues"][0]
+    assert clue["kind"] == "official_notice"
+    assert clue["status"] == "expired"
+    assert clue["need_human"] is True
+    assert clue["candidate_count"] >= 2
+    assert {item["road_name"] for item in clue["edge_candidates"]} == {
+        "自强大道", "北环路",
+    }
+    assert clue["source_url"] == candidate["source_url"]
+    assert "有效期已结束" in first.get_json()["data"]["message"]
+
+    repeated = client.post("/api/manager/clues", json={
+        "kind": "whu_public_notice",
+    }, headers=HEADERS)
+    assert repeated.status_code == 200, repeated.get_json()
+    assert repeated.get_json()["data"]["count"] == 0
+    assert "不会重复" in repeated.get_json()["data"]["message"]
+    assert len(road_clues.list_clues(kind="official_notice")) == 1
+
+
+def test_web_clue_manual_map_binding_reaches_conditional_route_tool_on_fixture_graph(
+        client, graph, monkeypatch):
+    """Exercise intake -> manager map snap -> production plan_route with fixture data."""
+    import agents.tools as agent_tools
+
+    monkeypatch.setattr(road_clues.registry["web"], "fetch", lambda **_kwargs: [{
+        "kind": "web", "summary": "网页提及自强大道临时施工",
+        "raw_text": "测试夹具：网页正文提及自强大道施工，但不能作为现场事实。",
+        "source_url": "https://example.org/fixture-only",
+        "source_label": "网页检索", "source_tags": ["web"],
+        "search_query": "自强大道施工",
+        "draft": {"source_excerpt": "自强大道施工"},
+        "edge_candidates": [], "confidence": 0.3,
+    }])
+    created = client.post("/api/manager/clues", json={
+        "kind": "web", "query": "自强大道施工",
+    }, headers=HEADERS)
+    assert created.status_code == 201, created.get_json()
+    clue = created.get_json()["data"]["clues"][0]
+    assert clue["candidate_count"] == 0
+    assert clue["status"] in {"pending", "reviewing"}
+
+    # The admin supplies a deliberate map point and separately reviews the
+    # extracted meaning. The arbitrary web text itself does not bind a road.
+    lng, lat = _point_gcj(graph, 1, 2)
+    now = datetime.now(timezone.utc)
+    patch = client.patch(f"/api/manager/clues/{clue['clue_id']}", json={
+        "candidate_point": {"lng": lng, "lat": lat},
+        "draft": {
+            "event_type": "construction", "road_hint": "自强大道",
+            "action": "closure", "direction": "both",
+            "affected_modes": ["walk"], "blocked_modes": ["walk"],
+            "valid_from": (now - timedelta(minutes=1)).isoformat(),
+            "valid_to": (now + timedelta(hours=1)).isoformat(),
+            "evidence": ["测试夹具中由管理员复核的字段"],
+        },
+        "valid_from": (now - timedelta(minutes=1)).isoformat(),
+        "valid_to": (now + timedelta(hours=1)).isoformat(),
+    }, headers=HEADERS)
+    assert patch.status_code == 200, patch.get_json()
+    bound = patch.get_json()["data"]["clue"]
+    assert bound["candidate_count"] == 1
+    assert bound["edge_candidates"][0]["road_name"] == "自强大道"
+    assert bound["condition_ids"] == []
+
+    start_lng, start_lat = graph.nodes[0]["x"], graph.nodes[0]["y"]
+    end_lng, end_lat = graph.nodes[3]["x"], graph.nodes[3]["y"]
+    deadline = now + timedelta(hours=2)
+    route_args = {
+        "start": {"type": "coord", "name": "fixture start",
+                  "coordinates": {"lng": start_lng, "lat": start_lat}},
+        "end": {"type": "coord", "name": "fixture end",
+                "coordinates": {"lng": end_lng, "lat": end_lat}},
+        "mode": "walk", "strategy": "shortest",
+    }
+    ordinary, ordinary_artifact = agent_tools.execute_tool(
+        "plan_route", route_args, {"_route_plan_now_epoch": now.timestamp()},
+    )
+    assert isinstance((ordinary_artifact or {}).get("route"), dict), ordinary
+    pending_ordinary, _ = agent_tools.execute_tool("plan_route", {
+        **route_args, "scene_query_keyword": "自强大道",
+    }, {"query": "普通路线请求", "_route_plan_now_epoch": now.timestamp()})
+    assert pending_ordinary["decision_status"] == "clarification_needed"
+    assert pending_ordinary["decision_policy"]["decision_basis"] == "unverified_scene_evidence"
+    scenario_routes = []
+    original_plan_route = agent_tools._tool_plan_route
+
+    def record_scenario_route(args, context):
+        planned, artifact = original_plan_route(args, context)
+        route = (artifact or {}).get("route") if isinstance(artifact, dict) else None
+        scenario_routes.append({
+            "context_has_graph": bool((context or {}).get("_route_graph_snapshot")),
+            "scene_keyword_absent": "scene_query_keyword" not in args,
+            "result_status": (planned or {}).get("decision_status") if isinstance(planned, dict) else None,
+            "result_error": (planned or {}).get("error") if isinstance(planned, dict) else None,
+            "result_message": (planned or {}).get("message") if isinstance(planned, dict) else None,
+            "route_present": isinstance(route, dict),
+        })
+        return planned, artifact
+
+    monkeypatch.setattr(agent_tools, "_tool_plan_route", record_scenario_route)
+    client.application.config["SECRET_KEY"] = "fixture-only-secret-key-32-bytes-long"
+    with client.application.app_context():
+        result, _artifact = agent_tools.execute_tool("plan_route", {
+            **route_args,
+            "scene_query_keyword": "自强大道",
+            "execution_policy": {"arrival_deadline": deadline.isoformat()},
+        }, {
+            "query": "测试夹具路线",
+            "_route_plan_now_epoch": now.timestamp(),
+            "_route_proof_identity": {
+                "database_url": "postgresql://isolated-fixture-only",
+                "owner_id": "web-clue-fixture-user",
+            },
+        })
+
+    assert result.get("decision_status") == "conditional_policy_ready", {
+        "reason": result.get("reason"), "scenario_routes": [
+            {"context_has_graph": item["context_has_graph"],
+             "scene_keyword_absent": item["scene_keyword_absent"],
+             "route_present": item["route_present"],
+             "result_status": item["result_status"],
+             "result_error": item["result_error"],
+             "result_message": item["result_message"]}
+            for item in scenario_routes
+        ],
+    }
+    assert result["conditional_execution_policy"]["evidence_basis"]["status"] == "unverified_hypothesis"
+    assert result["conditional_execution_policy"]["evidence_basis"]["automatic_route_effect"] is False
+    assert bound["clue_id"] in result["conditional_execution_policy"]["evidence_basis"]["clue_ids"]
+    assert len(scenario_routes) == 3
+    assert all(item["context_has_graph"] and item["scene_keyword_absent"]
+               and item["route_present"] for item in scenario_routes)
+    assert set(result["conditional_execution_policy"]["route_options"]) == {
+        "现场确认可以通行", "现场确认需要绕行", "仍未确认（保底路线）",
+    }
+    assert road_clues.get_clue(bound["clue_id"])["condition_ids"] == []
 
 
 def test_official_notice_screenshots_use_the_configured_image_channel(client, monkeypatch):

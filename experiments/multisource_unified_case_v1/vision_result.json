@@ -1,0 +1,55 @@
+{
+  "photo_sha256": "eed24a82a5e0a3ea750eedc5c06d32b3a2aca22d7a0087e58854a5f661cc75f6",
+  "result": {
+    "status": "completed",
+    "model_revision": "google/owlvit-base-patch32@cbc355fb364588351c5d51c7f74465e8e7ec6f72+onnx-dynamic-int8-ort1.23.2-opset18-transformers4.57.6-tokenizers0.22.2",
+    "model_sha256": "2daaacc4d08dde09c55d71944929c68859a9e52076156252fe68d720080924cb",
+    "model_base_sha256": "4dbe0399f0b7d7c8dddf1535a98769cc30743bebc877aea681998c8d984ce52b",
+    "runtime_version": "1.23.2",
+    "transformers_version": "4.57.6",
+    "tokenizers_version": "0.22.2",
+    "runtime_backend": "onnxruntime-cpu-dynamic-int8",
+    "torch_imported": false,
+    "candidate_count": 1,
+    "candidates": [
+      {
+        "kind": "possible_construction",
+        "confidence": 0.1007,
+        "reason": "画面存在疑似施工相关物体，请结合原图和现场确认。",
+        "review_required": true,
+        "auto_publish": false,
+        "status": "pending_review",
+        "evidence": {
+          "segments": [],
+          "summary": {
+            "region_polygon": [
+              [
+                0.024696,
+                0.594857
+              ],
+              [
+                0.997891,
+                0.594857
+              ],
+              [
+                0.997891,
+                0.941502
+              ],
+              [
+                0.024696,
+                0.941502
+              ]
+            ],
+            "model_label": "a photo of construction materials",
+            "model_revision": "google/owlvit-base-patch32@cbc355fb364588351c5d51c7f74465e8e7ec6f72+onnx-dynamic-int8-ort1.23.2-opset18-transformers4.57.6-tokenizers0.22.2",
+            "score_semantics": "uncalibrated_detection_score",
+            "impact_on_road": "unknown"
+          }
+        }
+      }
+    ],
+    "field_validated": false,
+    "requires_human_review": true
+  },
+  "source": "local historical campus photo and actual local model inference"
+}

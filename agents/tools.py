@@ -775,10 +775,7 @@ def _pois_along_route(G, route_nodes):
 
 def _weather_snapshot():
     try:
-        live = weather_mod.fetch_weather_live()
-        if not live:
-            return None
-        return {"live": live, "impact": weather_mod.classify_weather(live)}
+        return weather_mod.fetch_weather_snapshot()
     except Exception as e:
         logger.warning("天气快照获取失败: %s", e)
         return None
@@ -797,6 +794,9 @@ def _weather_public(snap):
         "low_visibility": impact["low_visibility"],
         "label": impact["label"],
         "advice": impact["advice"],
+        "providers": snap.get("providers", {}),
+        "route_impact": snap.get("route_impact", {}),
+        "attribution": snap.get("attribution", []),
     }
 
 

@@ -1,0 +1,43 @@
+{
+  "version": "campus-network-route-replay-v2",
+  "evidence_class": "real local campus network graph; all road events are simulated",
+  "case_denominator": 4,
+  "row_denominator": 8,
+  "production_functions": [
+    "spatial.routing.compute_route",
+    "spatial.temporal_routing.compute_route_with_temporal_conditions"
+  ],
+  "graph": {
+    "path": "data/whu_road_network.graphml",
+    "sha256": "94a5fa3cc4c1c98d97e034eb05c05b68e7d4ae1144a7471791550056dc432a41",
+    "nodes": 5087,
+    "directed_edges": 14622,
+    "note": "local cached graph snapshot; network topology is real project data, event truth is simulated"
+  },
+  "input_fingerprints": {
+    "cases": "9483eee341c717ed74b42769aa593c14b1e339e023034e12e856c579b60d4f72",
+    "runner": "69caa65d4480ffa274be556bde5976f96607eb66786e34520ad6fc02961831f2",
+    "routing": "c95aa25ceda3bde600935cd70f12bcd660e84e2476e9324728dfa681f53a9a3f",
+    "temporal_routing": "e6f111592e73b71faa215758d89cbb363b16bd5a6a21186065e5d2c0c9ce602f"
+  },
+  "outcomes": {
+    "overlapping_synthetic_closure": {
+      "rows": 4,
+      "path_changed": 4,
+      "target_edge_avoided": 4,
+      "temporal_converged": 4
+    },
+    "event_after_route_window": {
+      "rows": 4,
+      "path_changed": 0,
+      "target_edge_avoided": 0,
+      "temporal_converged": 4
+    }
+  },
+  "limitations": [
+    "controlled events, their windows, and event truth are simulated; no official notice, supplier event, or field observation was used",
+    "the local graph is not ground-truth verified for real-time passability",
+    "this replay calls the production route and temporal solver, but not Flask endpoint authorization, navigation UI, GPS, or external providers",
+    "only walk/shortest is evaluated; no broad performance or field-safety claim is supported"
+  ]
+}

@@ -174,7 +174,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "plan_route",
-            "description": "规划起点到终点的单段路线。已核实的定时道路事件按计划经过每条路段的估算时刻核验；道路传闻可先用 scene_query_keyword 查线索，未核实信息不会直接封路。用户意图存在歧义时，可用 decision_scenarios 做反事实规划。若用户明确要求保留备选、边走边查，且已给出道路开放/封闭/未知三种情景与绝对到达截止时刻，可附 execution_policy 合成共享路段、查证分支和超时保底；查询返回待核实线索时，可把本次查询中的 clue_id 填入 scene_clue_ids，由服务端核对来源、冲突和道路绑定后生成条件分支。无法唯一定位或来源冲突时不生成路线。未核实的开放情景只是待观察条件，不是当前事实。明确的用户约束不得放宽。",
+            "description": "规划起点到终点的单段路线。已核实的定时道路事件按计划经过每条路段的估算时刻核验；道路传闻可先用 scene_query_keyword 查线索，未核实信息不会直接封路。用户意图存在歧义时，可用 decision_scenarios 做反事实规划。若用户明确要求保留备选、边走边查，且已确认绝对到达截止时刻，可附 execution_policy；仅提供 scene_query_keyword 时，服务器会从本次结果的待核实线索生成开放/封闭/未知分支，不要求用户或模型手填内部 clue_id，也不要求模型手写三种情景。多条线索若道路/方式/方向/时窗冲突或不能唯一匹配，服务端拒绝生成。自定义 decision_scenarios 仍须明确给 fallback_label。查证是用户现场报告，不会自动查询公告/影像；未核实的开放情景只是待观察条件，不是当前事实。明确的用户约束不得放宽。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -244,7 +244,7 @@ TOOL_SCHEMAS = [
                                 "description": "可选的本次 query_road_clues 返回的待核实线索编号。仅在路线需要边走边查时使用，服务端仅在多来源字段一致且绑定到唯一同一道路后生成假设分支。",
                             },
                         },
-                        "required": ["fallback_label", "arrival_deadline"],
+                        "required": ["arrival_deadline"],
                         "additionalProperties": False,
                     },
                 },

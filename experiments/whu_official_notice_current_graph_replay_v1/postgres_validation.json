@@ -1,0 +1,43 @@
+{
+  "runtime": {
+    "server_version": "17.11",
+    "listener": "127.0.0.1:55439",
+    "configured_as_local_test_cluster": true,
+    "started_by_this_task": true,
+    "stopped_after_validation": true,
+    "shutdown": "clean pg_ctl fast stop; cluster files retained"
+  },
+  "fresh_database_migration_and_thread_test": {
+    "database": "whu_agent_route_test",
+    "pytest_file": "tests/test_conditional_branch_repository.py",
+    "pytest_result": "2 passed",
+    "empty_database_migration_020": "applied",
+    "thread_test_requests": 16,
+    "thread_test_accepted": 1,
+    "thread_test_rejected": 15
+  },
+  "spawn_process_test": {
+    "database": "whu_agent_route_test",
+    "start_method": "spawn",
+    "process_workers": 8,
+    "independent_requests": 16,
+    "accepted": 1,
+    "rejected": 15,
+    "persisted_policy_rows": 1
+  },
+  "older_schema_upgrade": {
+    "database": "whu_agent_route_upgrade_20261224_test",
+    "prior_migrations_applied": 19,
+    "migration_020_applied": true,
+    "migration_rows_after": 20,
+    "table_columns": ["consumed_at", "expires_at", "owner_id", "policy_id"]
+  },
+  "preservation": {
+    "existing_databases_dropped": false,
+    "existing_databases_rebuilt": false,
+    "existing_tables_truncated": false,
+    "new_test_databases_retained": true,
+    "business_database_accessed": false
+  },
+  "limitation": "This verifies a local PostgreSQL cluster and spawned local processes; it does not verify cross-host database failover or production migration behavior."
+}
