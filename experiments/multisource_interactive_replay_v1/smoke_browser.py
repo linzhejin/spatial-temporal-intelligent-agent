@@ -75,7 +75,7 @@ def main() -> None:
             if not linked_material.is_file():
                 raise AssertionError(f"A referenced source demonstration is missing: {href}")
         page.get_by_role("link", name="打开真实照片与模型输出样例").click()
-        if "场景约束" not in page.title():
+        if page.title() != "智慧出行智能体":
             raise AssertionError("The image-source link did not open its local model example")
         page.go_back(wait_until="load")
         page.get_by_role("link", name="查看接口实测摘要").click()
@@ -83,7 +83,7 @@ def main() -> None:
             raise AssertionError("The traffic-source link did not open its sanitized probe summary")
         page.go_back(wait_until="load")
         page.get_by_role("link", name="查看管理登记接口的模拟回放").click()
-        if "场景约束" not in page.title():
+        if page.title() != "智慧出行智能体":
             raise AssertionError("The management intake link did not open its demo replay")
         page.go_back(wait_until="load")
         notice_link = page.get_by_role("link", name="查看公告原文")

@@ -212,6 +212,8 @@ def test_manager_reviews_persisted_candidate_and_publishes_user_route_event(
             page.locator("#password").fill("local-vision-e2e-only")
             page.locator("#login-form button[type='submit']").click()
             expect(page.locator("#workspace")).to_be_visible(timeout=30000)
+            page.get_by_role("link", name="影像巡查").click()
+            page.locator("#vision-tab-jobs").click()
 
             job_card = page.locator(".vision-job").filter(has_text=media_path.name)
             expect(job_card).to_have_count(1, timeout=30000)
@@ -233,7 +235,6 @@ def test_manager_reviews_persisted_candidate_and_publishes_user_route_event(
             page.locator("#event-type").select_option("event")
             page.locator("#event-action").select_option("closure")
             page.locator("#event-mode-walk").check()
-            page.locator("#event-name").fill("合成影像复核封路验收")
             page.locator("#field-confirmation").fill("合成验收记录：管理员确认事件来源和所选道路，仅用于隔离环境联动测试。")
 
             map_element = page.locator("#manager-map")

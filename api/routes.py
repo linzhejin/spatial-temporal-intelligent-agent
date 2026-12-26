@@ -3729,7 +3729,7 @@ def manager_vision_suggested_edges(job_id):
     try:
         result = _vision_suggested_edges_for_job(job, G)
     except _VisionSuggestionError as error:
-        return _err(error.code, error.message, error.status)
+        return _err(error.code, str(error), error.status)
     return _ok(result)
 
 
