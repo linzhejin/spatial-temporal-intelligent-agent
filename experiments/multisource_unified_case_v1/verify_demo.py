@@ -25,14 +25,12 @@ def main() -> None:
     assert set(data["event"]["source_kinds"].values()) == {"vision", "management_registry"}
     assert data["photo"]["candidate"]["review_required"] is True
     assert data["photo"]["candidate"]["auto_publish"] is False
-    policy = data["conditional_policy"]
-    assert policy["source_kinds"] == ["management_registry", "vision"]
-    assert len(policy["scenario_results"]) == 3
-    open_branch = next(row for row in policy["scenario_results"] if "可以通行" in row["label"])
-    closed_branch = next(row for row in policy["scenario_results"] if "需要绕行" in row["label"])
-    fallback_branch = next(row for row in policy["scenario_results"] if "保底路线" in row["label"])
-    assert open_branch["distance_m"] < fallback_branch["distance_m"]
-    assert closed_branch["distance_m"] == fallback_branch["distance_m"]
+    notice = data["official_notice"]
+    assert notice["source_url"] == "https://www.whu.edu.cn/info/5231/280604.htm"
+    assert notice["publisher"] == "武汉大学保卫部"
+    assert notice["road_name"] == "松园中路"
+    assert len(notice["valid_windows_local"]) == 2
+    assert notice["segment_status"] == "路段范围待确认"
     assert data["real_provider_probe"]["fetched_at"] != data["scenario_time_local"]
     assert "__CASE_DATA__" not in html and "__PHOTO_BASE64__" not in html
     assert "data:image/jpeg;base64," in html
@@ -61,7 +59,7 @@ def main() -> None:
     for name, values in expected.items():
         assert (data["cases"][name]["distance_m"], data["cases"][name]["duration_min"]) == values
     print("artifact checks passed")
-    print("sources: historical image/model + simulated management record + simulated Amap-shaped traffic")
+    print("sources: historical campus image/model + official notice record + simulated registry and traffic inputs")
     print("route cases: " + ", ".join(
         f"{name} {row['distance_m']:.1f} m/{row['duration_min']:.1f} min"
         for name, row in data["cases"].items()

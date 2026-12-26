@@ -28,6 +28,7 @@ GRAPH_PATH = ROOT / "data" / "whu_road_network.graphml"
 PHOTO_PATH = ROOT / "output" / "experiments" / "scene_sources_audit" / "field_day4_images" / "image1.jpeg"
 HELPER_PATH = ROOT / "experiments" / "multisource_interactive_replay_v1" / "build_replay.py"
 LIVE_EVIDENCE_PATH = ROOT / "experiments" / "amap_readonly_probe_v2" / "observed_summary.json"
+OFFICIAL_NOTICE_PATH = ROOT / "experiments" / "whu_official_notice_current_graph_replay_v1" / "source_record.json"
 TEMPLATE_PATH = HERE / "viewer_template.html"
 RESULT_PATH = HERE / "case_result.json"
 VISION_PATH = HERE / "vision_result.json"
@@ -158,52 +159,7 @@ def _route_args(graph):
     }
 
 
-def _conditional_policy(app, graph, traffic_snapshot, clue_ids):
-    """Run the existing agent route tool on both pending source clues."""
-    args = _route_args(graph)
-    args.update({
-        "scene_query_keyword": "学府路",
-        "execution_policy": {
-            "arrival_deadline": datetime.fromtimestamp(
-                DEPARTURE + 1800, tz=CHINA,
-            ).isoformat(),
-            "scene_clue_ids": clue_ids,
-        },
-    })
-    context = {
-        "query": "驾车前往茶港门，学府路情况不明，请保留备选并在途中核实。",
-        "_route_plan_now_epoch": DEPARTURE,
-        "_route_graph_snapshot": graph,
-        "_route_proof_identity": {"database_url": "isolated-demo", "owner_id": "demo-owner"},
-    }
-    with ExitStack() as stack:
-        stack.enter_context(app.app_context())
-        stack.enter_context(patch.object(agent_tools, "_ensure_graph", return_value=graph))
-        stack.enter_context(patch.object(agent_tools, "list_conditions", return_value=[]))
-        stack.enter_context(patch.object(agent_tools, "_weather_snapshot", return_value=None))
-        stack.enter_context(patch.object(live_traffic, "fetch_live_traffic", return_value=traffic_snapshot))
-        result, _artifact = agent_tools.execute_tool("plan_route", args, context)
-    if result.get("decision_status") != "conditional_policy_ready":
-        raise RuntimeError(f"Conditional route did not become ready: {result}")
-    policy = result["conditional_execution_policy"]
-    schedule = policy["verification_schedule"]
-    return {
-        "decision_status": result["decision_status"],
-        "method": policy["method"],
-        "query_timing": policy["query_timing"],
-        "schedule_status": schedule["status"],
-        "query_kind": schedule["query_kind"],
-        "shared_prefix_distance_m": policy["shared_prefix_distance_m"],
-        "observation_cutoff_after_start_s": policy["observation_cutoff_after_start_s"],
-        "fallback_label": policy["fallback_label"],
-        "scenario_results": result.get("scenario_results") or [],
-        "evidence_status": policy["evidence_basis"]["status"],
-        "source_kinds": sorted(item["kind"] for item in policy["evidence_basis"]["sources"]),
-        "distance_comparison": schedule.get("route_cost_comparison"),
-    }
-
-
-def _create_isolated_event(graph, candidate, snap, traffic_snapshot):
+def _create_isolated_event(graph, candidate, snap):
     """Exercise the actual manager endpoints with a simulated vision job."""
     import api.routes as routes
     from app import create_app
@@ -274,9 +230,6 @@ def _create_isolated_event(graph, candidate, snap, traffic_snapshot):
                 f"/api/manager/clues/{image_row['clue_id']}",
                 json={"status": "reviewing"}, headers=ADMIN_HEADERS,
             ), 200, "simulated image review")["clue"]
-            policy = _conditional_policy(
-                app, graph, traffic_snapshot, [image_row["clue_id"], registry_row["clue_id"]],
-            )
             selected = _response(client.get(
                 "/api/road-conditions/snap", query_string={
                     "lng": snap["snap_lng_gcj"], "lat": snap["snap_lat_gcj"],
@@ -305,7 +258,7 @@ def _create_isolated_event(graph, candidate, snap, traffic_snapshot):
             stored = road_conditions.list_conditions(strict=True)
             if len(stored) != 1 or stored[0]["id"] != event["id"]:
                 raise RuntimeError("The adopted event did not enter the isolated road store")
-            return event, image_row, registry_row, registry, policy
+            return event, image_row, registry_row, registry
 
 
 def _route_case(graph, event, traffic_snapshot, *, use_event, use_traffic):
@@ -374,8 +327,8 @@ def build(reuse_vision=False):
     helpers = _helper()
     snap = _snap(graph, CONSTRUCTION_EDGE)
     traffic_raw, traffic_snapshot, traffic_match = _simulated_traffic(graph, TRAFFIC_EDGE, helpers)
-    event, image_row, registry_row, registry, policy = _create_isolated_event(
-        graph, vision["candidates"][0], snap, traffic_snapshot,
+    event, image_row, registry_row, registry = _create_isolated_event(
+        graph, vision["candidates"][0], snap,
     )
     cases = {
         "baseline": _route_case(graph, event, traffic_snapshot, use_event=False, use_traffic=False),
@@ -399,12 +352,6 @@ def build(reuse_vision=False):
             and cases["traffic"]["duration_min"] > cases["baseline"]["duration_min"]),
         "both_loaded": (cases["combined"]["traffic_count_in_snapshot"] > 0
                         and cases["combined"]["event_count_in_snapshot"] > 0),
-        "conditional_policy_from_both_sources": (
-            policy["decision_status"] == "conditional_policy_ready"
-            and policy["source_kinds"] == ["management_registry", "vision"]),
-        "unconfirmed_branch_keeps_fallback": (
-            next(row for row in policy["scenario_results"] if "保底" in row["label"])["distance_m"]
-            == next(row for row in policy["scenario_results"] if "需要绕行" in row["label"])["distance_m"]),
     }
     if not all(checks.values()):
         raise RuntimeError(f"Unified case check failed: {checks}")
@@ -415,9 +362,17 @@ def build(reuse_vision=False):
     for name, edge in (("construction", CONSTRUCTION_EDGE), ("traffic", TRAFFIC_EDGE)):
         road_paths[name] = helpers._svg_path([helpers._edge_linestring(graph, *edge)], project)
     observed = json.loads(LIVE_EVIDENCE_PATH.read_text(encoding="utf-8"))
+    notice_record = json.loads(OFFICIAL_NOTICE_PATH.read_text(encoding="utf-8"))
+    generated_at = datetime.now(timezone.utc)
+    current_time = generated_at.astimezone(CHINA)
+    notice_windows = notice_record["valid_windows_local"]
+    notice_active = any(
+        datetime.fromisoformat(window["start"]) <= current_time < datetime.fromisoformat(window["end"])
+        for window in notice_windows
+    )
     data = {
         "version": "multisource-unified-case-v1",
-        "generated_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "generated_at_utc": generated_at.isoformat(timespec="seconds"),
         "scenario_time_local": datetime.fromtimestamp(DEPARTURE, tz=CHINA).isoformat(),
         "scope": "真实历史照片与本地模型；道路位置、时间、管理登记、审核、交通和封闭为模拟输入",
         "graph": {"node_count": len(graph), "directed_edge_count": graph.number_of_edges(),
@@ -433,6 +388,16 @@ def build(reuse_vision=False):
                   "clue_id": image_row["clue_id"], "clue_kind": image_row["kind"]},
         "registry": {"record": registry, "clue_id": registry_row["clue_id"],
                      "clue_kind": registry_row["kind"]},
+        "official_notice": {
+            "publisher": notice_record["publisher"],
+            "published_at": notice_record["published_at"],
+            "source_url": notice_record["source_url"],
+            "summary": notice_record["source_summary"],
+            "road_name": notice_record["road_name"],
+            "valid_windows_local": notice_windows,
+            "state_label": "当前有效" if notice_active else "历史通知",
+            "segment_status": "路段范围待确认",
+        },
         "event": {"id": event["id"], "action": event.get("action"),
                   "affected_modes": event.get("affected_modes"),
                   "start_time": event.get("start_time"), "end_time": event.get("end_time"),
@@ -451,7 +416,7 @@ def build(reuse_vision=False):
                                 "matched_directed_edge_count": observed["traffic"]["matched_directed_edge_count"],
                                 "slowdown_conditions": observed["traffic"]["soft_slowdown_conditions_in_route_snapshot"]},
         "map": {"network_path": helpers._map_network_path(graph, project), **road_paths},
-        "conditional_policy": policy, "cases": cases, "checks": checks,
+        "cases": cases, "checks": checks,
         "limitations": [
             "photo geolocation, time, review, management record and closure are simulated",
             "traffic is simulated in the provider response shape; real probe is a separate historical snapshot",

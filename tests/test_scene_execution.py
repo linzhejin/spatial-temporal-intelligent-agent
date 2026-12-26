@@ -501,7 +501,7 @@ def test_incomplete_execution_policy_cannot_fall_through_to_ordinary_route(monke
     assert artifact is None
 
 
-def test_pending_scene_clue_still_requires_explicit_conditional_route_policy(monkeypatch):
+def test_pending_scene_clue_schedules_public_source_before_user_question(monkeypatch):
     evidence = {
         "keyword": "East Road",
         "status": "unverified_clues_found",
@@ -517,6 +517,9 @@ def test_pending_scene_clue_still_requires_explicit_conditional_route_policy(mon
         "scene_query_keyword": "East Road",
     }, {})
 
-    assert result["decision_status"] == "clarification_needed"
-    assert artifact["clarify"]["decision_basis"] == "unverified_scene_evidence"
-    assert result["decision_policy"]["decision_basis"] == "unverified_scene_evidence"
+    assert result["decision_status"] == "evidence_query_needed"
+    assert result["next_action"]["tool"] == "collect_road_clues"
+    assert result["next_action"]["arguments"]["query"] == "East Road"
+    assert result["next_action"]["schedule"]["status"] == "scheduled"
+    assert result["decision_policy"]["decision_basis"] == "route_scene_evidence_gap"
+    assert artifact is None

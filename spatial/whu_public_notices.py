@@ -40,6 +40,10 @@ _TIME_RANGE_RE = re.compile(
     r"(?:至|到|[-—~～])\s*"
     r"(?P<end_hour>\d{1,2})[:：](?P<end_minute>\d{2})"
 )
+_SINGLE_OR_LIST_DATE_RE = re.compile(
+    r"(?:(?P<year>20\d{2})年)?(?P<month>\d{1,2})月"
+    r"(?P<days>\d{1,2}日(?:\s*[、,，]\s*\d{1,2}日)*)"
+)
 _CHINA_TZ = timezone(timedelta(hours=8))
 
 
@@ -203,7 +207,7 @@ def _notice_validity_window(text: str, published_at: str | None) -> dict:
     empty = {"valid_from": None, "valid_to": None, "validity_windows": []}
     date_matches = list(_DATE_RANGE_RE.finditer(str(text or "")))
     if not date_matches:
-        return empty
+        return _single_date_validity_windows(text, published_at)
     anchor = _parse_published_at(published_at or "")
     anchor_date = (
         datetime.fromisoformat(anchor.replace("Z", "+00:00")).astimezone(_CHINA_TZ).date()
@@ -290,6 +294,64 @@ def _notice_validity_window(text: str, published_at: str | None) -> dict:
         "valid_to": windows[0]["valid_to"] if len(windows) == 1 else None,
         "validity_windows": windows,
     }
+
+
+def _single_date_validity_windows(text: str, published_at: str | None) -> dict:
+    """Parse one explicit day or a list of days only with one clear time range.
+
+    Multiple separate date expressions, missing time, and overnight hours are
+    ambiguous and stay unset. A list is kept as separate daily intervals.
+    """
+    empty = {"valid_from": None, "valid_to": None, "validity_windows": []}
+    source = str(text or "")
+    if len(list(_TIME_RANGE_RE.finditer(source))) != 1:
+        return empty
+    segments = re.split(r"[。；;！？!?\n]+", source)
+    timed = [segment for segment in segments if _TIME_RANGE_RE.search(segment)]
+    if len(timed) != 1:
+        return empty
+    matches = list(_SINGLE_OR_LIST_DATE_RE.finditer(timed[0]))
+    if len(matches) != 1:
+        return empty
+    match = matches[0]
+    clocks = _TIME_RANGE_RE.search(timed[0])
+    if clocks is None or match.end() > clocks.start():
+        return empty
+    gap = timed[0][match.end():clocks.start()]
+    if not re.fullmatch(
+        r"(?:\s|[（(）)]|每天|每日|当日|当天|上午|下午|中午|凌晨|的|"
+        r"星期[一二三四五六日天]|周[一二三四五六日天])*", gap,
+    ):
+        return empty
+    anchor = _parse_published_at(published_at or "")
+    anchor_date = (
+        datetime.fromisoformat(anchor.replace("Z", "+00:00")).astimezone(_CHINA_TZ).date()
+        if anchor else None
+    )
+    if not match.group("year") and not anchor_date:
+        return empty
+    year = int(match.group("year") or anchor_date.year)
+    month = int(match.group("month"))
+    days = [int(day) for day in re.findall(r"(\d{1,2})日", match.group("days"))]
+    if not days or len(days) > _MAX_DAILY_WINDOWS or days != sorted(set(days)):
+        return empty
+    try:
+        dates = [date(year, month, day) for day in days]
+        if not match.group("year") and anchor_date and dates[0] < anchor_date - timedelta(days=180):
+            dates = [date(year + 1, month, day) for day in days]
+        start = time(int(clocks.group("start_hour")), int(clocks.group("start_minute")))
+        end = time(int(clocks.group("end_hour")), int(clocks.group("end_minute")))
+        if end <= start:
+            return empty
+    except ValueError:
+        return empty
+    windows = [{
+        "valid_from": datetime.combine(day, start, tzinfo=_CHINA_TZ).astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "valid_to": datetime.combine(day, end, tzinfo=_CHINA_TZ).astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+    } for day in dates]
+    return {"valid_from": windows[0]["valid_from"] if len(windows) == 1 else None,
+            "valid_to": windows[0]["valid_to"] if len(windows) == 1 else None,
+            "validity_windows": windows}
 
 
 def fetch_notice_candidates(*, query_keyword: str | None = None,
