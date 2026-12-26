@@ -312,6 +312,9 @@ def test_collect_can_fetch_public_whu_notices_as_review_only_clues(monkeypatch):
 
 def test_route_planner_requeries_real_clue_store_and_selects_second_source(monkeypatch):
     from spatial import whu_public_notices
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
 
     monkeypatch.setattr(road_clues, "claim_collect", lambda _key: (True, 0))
     monkeypatch.setattr(road_clues.registry["web"], "fetch", lambda **_kwargs: [{
@@ -325,9 +328,10 @@ def test_route_planner_requeries_real_clue_store_and_selects_second_source(monke
         "raw_text": "武汉大学公开通知公告中的施工内容",
         "source_url": "https://www.whu.edu.cn/info/1/notice.htm",
         "source_label": "武汉大学公开通知公告",
-        "draft": {"valid_from": "2026-12-25T00:00:00Z",
-                  "valid_to": "2026-12-26T00:00:00Z"},
-        "valid_from": "2026-12-25T00:00:00Z", "valid_to": "2026-12-26T00:00:00Z",
+        "draft": {"valid_from": (now - timedelta(minutes=1)).isoformat(),
+                  "valid_to": (now + timedelta(hours=1)).isoformat()},
+        "valid_from": (now - timedelta(minutes=1)).isoformat(),
+        "valid_to": (now + timedelta(hours=1)).isoformat(),
         "edge_candidates": [], "confidence": 0.0,
         "need_human": True, "status": "reviewing",
     }])

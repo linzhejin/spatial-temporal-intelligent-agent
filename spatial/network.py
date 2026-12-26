@@ -560,7 +560,13 @@ def _merge_environment_attributes(
     attributes_path: str,
     expected_network_version: Optional[str] = None,
 ) -> float:
-    """Merge NDVI-derived greenery by exact directed ``(u, v, key)`` only."""
+    """Merge versioned NDVI and DEM attributes by exact directed edge only.
+
+    Field- or institution-verified terrain values take precedence over the
+    raster-derived baseline. Other legacy slope values are replaced by the
+    current graph-bound DEM result, since the legacy file contains many
+    explicitly marked placeholders.
+    """
     with open(attributes_path, "r", encoding="utf-8") as f:
         payload = json.load(f)
     if payload.get("schema_version") != 1:
@@ -581,6 +587,17 @@ def _merge_environment_attributes(
         (str(u), str(v), int(k)): (u, v, k)
         for u, v, k in G.edges(keys=True)
     }
+    dem_source = (payload.get("sources") or {}).get("dem")
+    dem_source = dem_source if isinstance(dem_source, dict) else {}
+    dem_source_id = dem_source.get("sha256")
+    terrain_source_refs = []
+    if isinstance(dem_source.get("file"), str) and isinstance(dem_source_id, str):
+        terrain_source_refs.append({
+            "source": "DEM",
+            "file": dem_source["file"],
+            "sha256": dem_source_id,
+        })
+
     prepared = []
     seen = set()
     for record in records:
@@ -604,12 +621,50 @@ def _merge_environment_attributes(
         if level is not None:
             if isinstance(level, bool) or not isinstance(level, int) or not 1 <= level <= 5:
                 raise ValueError("greenery_level must be an integer from 1 to 5 or null")
-        prepared.append((edge_lookup[edge_id], ndvi, level))
+        slope_grade = record.get("slope_grade_abs_pct")
+        slope_level = record.get("slope_level")
+        if slope_grade is not None:
+            if isinstance(slope_grade, bool):
+                raise ValueError("slope_grade_abs_pct must be numeric or null")
+            try:
+                slope_grade = float(slope_grade)
+            except (TypeError, ValueError):
+                raise ValueError("slope_grade_abs_pct must be numeric or null") from None
+            if not math.isfinite(slope_grade) or slope_grade < 0:
+                raise ValueError("slope_grade_abs_pct must be finite and non-negative")
+        if slope_level is not None and (
+            isinstance(slope_level, bool) or not isinstance(slope_level, int)
+            or not 1 <= slope_level <= 5
+        ):
+            raise ValueError("slope_level must be an integer from 1 to 5 or null")
+        prepared.append((edge_lookup[edge_id], ndvi, level, slope_grade, slope_level))
 
-    for (u, v, key), ndvi, level in prepared:
-        G[u][v][key]["greenery_ndvi"] = ndvi
-        G[u][v][key]["greenery_level"] = level
-    covered = sum(level is not None for _edge, _ndvi, level in prepared)
+    for (u, v, key), ndvi, level, slope_grade, slope_level in prepared:
+        edge_data = G[u][v][key]
+        edge_data["greenery_ndvi"] = ndvi
+        edge_data["greenery_level"] = level
+        terrain_verified = edge_data.get("terrain_verification_status") in {
+            "field_verified", "institution_verified",
+        }
+        if not terrain_verified and (slope_grade is not None or slope_level is not None):
+            if slope_grade is not None:
+                edge_data["slope_grade_abs_pct"] = slope_grade
+                edge_data["grade_abs_pct"] = slope_grade
+            if slope_level is not None:
+                edge_data["slope_level"] = slope_level
+            edge_data["terrain_verification_status"] = "derived_unverified"
+            if dem_source_id:
+                edge_data["terrain_source_id"] = dem_source_id
+            if terrain_source_refs:
+                edge_data["terrain_source_refs"] = terrain_source_refs
+
+    covered = sum(level is not None for _edge, _ndvi, level, _grade, _slope in prepared)
+    slope_covered = sum(slope is not None for _edge, _ndvi, _level, _grade, slope in prepared)
+    logger.info(
+        "环境属性合并覆盖率: NDVI=%.3f, DEM坡度=%.3f",
+        covered / G.number_of_edges() if G.number_of_edges() else 0.0,
+        slope_covered / G.number_of_edges() if G.number_of_edges() else 0.0,
+    )
     return covered / G.number_of_edges() if G.number_of_edges() else 0.0
 
 

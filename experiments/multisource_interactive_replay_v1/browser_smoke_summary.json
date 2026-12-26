@@ -1,7 +1,7 @@
 {
   "status": "passed",
-  "verified_at_utc": "2026-12-25T14:09:57+00:00",
-  "html_sha256": "3fa975cb00fcffd749e9793f87ac77613e943fbe854cb2c87f66cb3c7edb7d39",
+  "verified_at_utc": "2026-12-26T12:38:15+00:00",
+  "html_sha256": "5987db32d0e194b30b17a92c2bf0465ba4aff1b5bcdce0aae0397fc9baa0832a",
   "opened_from_file_url": true,
   "checks": [
     "embedded graph and computed detour rendered",
@@ -13,8 +13,7 @@
     "four source directions and their real/simulated evidence boundaries are visible",
     "public notice, management, image, and traffic evidence links are available",
     "common event fields, route gates, and conditional execution are visible",
-    "source scheduler displays computed selection and manual fallback",
-    "route-decision source scheduler opens from the main replay page",
+    "paper-aligned source-to-event-to-route flow is visible without an extra scheduler panel",
     "source overview stacks cleanly on mobile"
   ],
   "page_errors": []

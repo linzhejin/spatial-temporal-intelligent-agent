@@ -30,16 +30,6 @@
       "detail": "两条记录，1 个来源谱系"
     },
     {
-      "name": "缺项调度选择可补字段较多的来源",
-      "passed": true,
-      "detail": "武汉大学通知可补原文材料与明确时段，调度结果由生产函数计算"
-    },
-    {
-      "name": "来源材料齐备后停止无效自动查询",
-      "passed": true,
-      "detail": "第二份材料到达后，剩余路段/影响/方向/方式缺口转人工核对"
-    },
-    {
       "name": "确认封闭后避开目标道路",
       "passed": true,
       "detail": "目标候选走廊共 1 条有向边，路线未使用"
@@ -66,16 +56,13 @@
     }
   ],
   "input_fingerprints": {
-    "builder": "b6b379052e6f7371b9dfa015606ea3874c8f3541aa377bbb5e14365bcf844369",
+    "builder": "74ad3a24f135708eca517b7d2bb6110976bc69be140f635b4118de84a8b85271",
     "graph": "94a5fa3cc4c1c98d97e034eb05c05b68e7d4ae1144a7471791550056dc432a41",
     "route_algorithm": "c95aa25ceda3bde600935cd70f12bcd660e84e2476e9324728dfa681f53a9a3f",
     "scene_compiler": "81980b6377e17ae1f5b650b82714ab8b0dbd4653e39f9d0ef612b560d3058391",
     "source_audit": "0a6dd95217326372f6c9a1c6e30a921f4e7f9b020cb807afaa1c81f9e3988a30",
     "event_store": "1c5674882a6bbe5d6c48f71c49d8e2b3e2435497954615a2274dc9cf6b55cbcd",
-    "temporal_solver": "d5fe7105315f31a36ee3ffe2ede7febd260673a2b18474ce1c1b7aae3287ee55",
-    "source_scheduler": "125a7a54da2522e14e96fa2824a07fe85e5614e149e18bffc080978147c19743",
-    "source_orchestration": "6844595fe41ef9d1726eab25fe8d4952f51bacb45eed8497b3a6ba8bc93d7e75",
-    "clue_fact_presence": "55a0d26fb9bd07bfa3b4f4f580ecc502ba3d250f243124c2df7121b31db03995"
+    "temporal_solver": "d5fe7105315f31a36ee3ffe2ede7febd260673a2b18474ce1c1b7aae3287ee55"
   },
   "limitations": [
     "all notice/report text, source relation evidence, closure truth and time windows are constructed inputs",

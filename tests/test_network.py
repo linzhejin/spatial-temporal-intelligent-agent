@@ -155,6 +155,108 @@ class TestMergeEnvironmentAttributes:
         assert G["a"]["b"][1]["greenery_ndvi"] == 0.62
         assert "greenery_level" not in G["b"]["a"][0]
 
+    def test_environment_merge_applies_dem_slope_and_preserves_field_review(self, tmp_path):
+        G = nx.MultiDiGraph()
+        G.add_edge("a", "b", key=0, length=100.0, slope_level=4)
+        G.add_edge(
+            "b", "a", key=0, length=100.0, slope_level=5,
+            grade_abs_pct=18.0, terrain_verification_status="field_verified",
+            terrain_source_id="field-review-1",
+        )
+        attr_path = tmp_path / "environment-with-slope.json"
+        attr_path.write_text(json.dumps({
+            "schema_version": 1,
+            "network_version": "network-v1",
+            "sources": {
+                "dem": {"file": "campus-dem.tif", "sha256": "dem-sha256"},
+            },
+            "records": [
+                {
+                    "edge_id": ["a", "b", 0],
+                    "greenery_ndvi": 0.2,
+                    "greenery_level": 2,
+                    "slope_grade_abs_pct": 16.4,
+                    "slope_level": 5,
+                },
+                {
+                    "edge_id": ["b", "a", 0],
+                    "greenery_ndvi": 0.8,
+                    "greenery_level": 5,
+                    "slope_grade_abs_pct": 1.2,
+                    "slope_level": 1,
+                },
+            ],
+        }), encoding="utf-8")
+
+        network._merge_environment_attributes(
+            G, str(attr_path), expected_network_version="network-v1",
+        )
+
+        derived_edge = G["a"]["b"][0]
+        assert derived_edge["slope_level"] == 5
+        assert derived_edge["grade_abs_pct"] == pytest.approx(16.4)
+        assert derived_edge["terrain_verification_status"] == "derived_unverified"
+        assert derived_edge["terrain_source_id"] == "dem-sha256"
+        reviewed_edge = G["b"]["a"][0]
+        assert reviewed_edge["slope_level"] == 5
+        assert reviewed_edge["grade_abs_pct"] == 18.0
+        assert reviewed_edge["terrain_verification_status"] == "field_verified"
+        assert reviewed_edge["terrain_source_id"] == "field-review-1"
+
+    def test_environment_merge_rejects_invalid_slope_without_mutating_graph(self, tmp_path):
+        G = _make_graph(1)
+        attr_path = tmp_path / "invalid-slope.json"
+        attr_path.write_text(json.dumps({
+            "schema_version": 1,
+            "network_version": "network-v1",
+            "records": [{
+                "edge_id": ["0", "1", 0],
+                "greenery_ndvi": 0.4,
+                "greenery_level": 3,
+                "slope_grade_abs_pct": -1,
+                "slope_level": 3,
+            }],
+        }), encoding="utf-8")
+
+        with pytest.raises(ValueError, match="slope_grade_abs_pct"):
+            network._merge_environment_attributes(
+                G, str(attr_path), expected_network_version="network-v1",
+            )
+        assert "slope_level" not in G["0"]["1"][0]
+        assert "greenery_level" not in G["0"]["1"][0]
+
+    def test_dem_slope_loaded_into_graph_changes_real_route_search(self, tmp_path):
+        from spatial.routing import compute_route
+
+        G = nx.MultiDiGraph()
+        G.add_node(1, x=114.36, y=30.53)
+        G.add_node(2, x=114.361, y=30.53)
+        G.add_node(3, x=114.3605, y=30.531)
+        G.add_edge(1, 2, key=0, length=100.0, highway="footway", slope_level=3)
+        G.add_edge(1, 3, key=0, length=90.0, highway="footway", slope_level=3)
+        G.add_edge(3, 2, key=0, length=90.0, highway="footway", slope_level=3)
+        attr_path = tmp_path / "environment-route-search.json"
+        attr_path.write_text(json.dumps({
+            "schema_version": 1,
+            "network_version": "network-v1",
+            "records": [
+                {"edge_id": ["1", "2", 0], "slope_grade_abs_pct": 18.0, "slope_level": 5},
+                {"edge_id": ["1", "3", 0], "slope_grade_abs_pct": 1.0, "slope_level": 1},
+                {"edge_id": ["3", "2", 0], "slope_grade_abs_pct": 1.0, "slope_level": 1},
+            ],
+        }), encoding="utf-8")
+
+        network._merge_environment_attributes(
+            G, str(attr_path), expected_network_version="network-v1",
+        )
+        route = compute_route(
+            G, 1, 2, constraints={"slope": "avoid"},
+            mode="walk", strategy_name="shortest",
+        )
+
+        assert route["recommended"] == [1, 3, 2]
+        assert route["recommended_length_m"] == pytest.approx(180.0)
+
     def test_environment_merge_fails_closed_on_stale_network_version(self, tmp_path):
         G = _make_graph(1)
         attr_path = tmp_path / "stale-environment.json"

@@ -33,8 +33,7 @@ SUMMARY_PATH = HERE / "verification_summary.json"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from agents import scene_execution, tools  # noqa: E402
-from agents.scene_source_scheduler import choose_next_source  # noqa: E402
+from agents import scene_execution  # noqa: E402
 from spatial import road_clues, road_conditions, routing  # noqa: E402
 from spatial.coord_transform import gcj02_to_wgs84, wgs84_to_gcj02  # noqa: E402
 from spatial.network import get_nearest_node, load_or_download_network  # noqa: E402
@@ -246,77 +245,6 @@ def _scenario_step(title: str, narrative: str, *, route_keys: list[str],
         "lineage_count": lineage_count,
         "independent_count": independent_count,
         "status": status,
-    }
-
-
-def _source_scheduler_replay() -> dict:
-    candidates = tools._route_scene_source_candidates()
-    required = set(tools.ROUTE_SCENE_REQUIRED_FACTS)
-    first = choose_next_source(
-        required_facts=required,
-        known_facts=[],
-        candidates=candidates,
-        mode=WALK_MODE,
-        remaining_time_s=8.0,
-        remaining_queries=2,
-    )
-    second_required = required | {"additional_source_material"}
-    second = choose_next_source(
-        required_facts=second_required,
-        known_facts=["source_material", "validity"],
-        candidates=candidates,
-        mode=WALK_MODE,
-        remaining_time_s=8.0,
-        remaining_queries=1,
-        attempted_lineage_ids=[first.get("lineage_id")],
-    )
-    third = choose_next_source(
-        required_facts=second_required,
-        known_facts=["source_material", "validity", "additional_source_material"],
-        candidates=candidates,
-        mode=WALK_MODE,
-        remaining_time_s=8.0,
-        remaining_queries=1,
-        attempted_lineage_ids=[first.get("lineage_id"), second.get("lineage_id")],
-    )
-    if first.get("source_id") != "whu_public_notice_search":
-        raise AssertionError("The scheduler did not choose the source with greater fact coverage")
-    if second.get("source_id") != "public_web_search":
-        raise AssertionError("The scheduler did not seek a second source document")
-    if (third.get("status") != "no_eligible_source"
-            or "road_binding" not in third.get("missing_facts", [])):
-        raise AssertionError("The scheduler did not stop when remaining facts need manual input")
-    return {
-        "method": "route_fact_gap_source_scheduling_v1",
-        "ranking_rule": first["ranking_rule"],
-        "probability_model_used": False,
-        "fact_presence_is_not_verification": True,
-        "required_facts": sorted(tools.ROUTE_SCENE_REQUIRED_FACTS),
-        "stages": [
-            {
-                "title": "现有线索库没有匹配材料",
-                "observed_facts": [],
-                "attempted_lineages": [],
-                "schedule": first,
-                "input_scope": "演示用状态输入；调度结果由项目算法计算",
-            },
-            {
-                "title": "通知材料和明确时段已登记",
-                "observed_facts": ["source_material", "validity"],
-                "attempted_lineages": [first.get("lineage_id")],
-                "schedule": second,
-                "input_scope": "模拟字段覆盖；不代表校内实际通知",
-            },
-            {
-                "title": "第二份来源材料已登记",
-                "observed_facts": [
-                    "source_material", "validity", "additional_source_material",
-                ],
-                "attempted_lineages": [first.get("lineage_id"), second.get("lineage_id")],
-                "schedule": third,
-                "input_scope": "来源关系仍待人工核对，不自动认定相互独立",
-            },
-        ],
     }
 
 
@@ -596,8 +524,6 @@ def _make_replay() -> tuple[dict, dict]:
                 "distinct_before_review": unknown_relation["status"],
                 "independent_after_review": independent_relation["status"],
             }
-            scheduler_result = _source_scheduler_replay()
-
             data = {
                 "generated_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()),
                 "evidence_label": "模拟输入 · 项目生产算法实算",
@@ -639,11 +565,7 @@ def _make_replay() -> tuple[dict, dict]:
                     "conditional_plan": "agents.scene_execution.build_pending_clue_scenarios",
                     "event_adoption": "spatial.road_clues.adopt_clues + spatial.road_conditions.list_conditions",
                     "expiry": "spatial.temporal_routing.compute_route_with_temporal_conditions",
-                    "source_scheduler": "agents.scene_source_scheduler.choose_next_source",
-                    "source_orchestration": "agents.tools._schedule_route_scene_source",
-                    "fact_presence": "agents.road_clue_tools._route_fact_presence",
                 },
-                "source_scheduler": scheduler_result,
                 "routes": routes,
                 "source_names": source_names,
                 "relation_statuses": relation_names,
@@ -848,10 +770,6 @@ def _make_replay() -> tuple[dict, dict]:
                 "checks": [
                     {"name": "转发不增加来源数", "passed": True,
                      "detail": f"两条记录，{len(forwarded_compiled['source_lineage_ids'])} 个来源谱系"},
-                    {"name": "缺项调度选择可补字段较多的来源", "passed": True,
-                     "detail": "武汉大学通知可补原文材料与明确时段，调度结果由生产函数计算"},
-                    {"name": "来源材料齐备后停止无效自动查询", "passed": True,
-                     "detail": "第二份材料到达后，剩余路段/影响/方向/方式缺口转人工核对"},
                     {"name": "确认封闭后避开目标道路", "passed": True,
                      "detail": f"目标候选走廊共 {len(selected['edges'])} 条有向边，路线未使用"},
                     {"name": "已过期线索不进入条件规划", "passed": True,
@@ -894,9 +812,6 @@ def _make_replay() -> tuple[dict, dict]:
                     "source_audit": _sha256(ROOT / "spatial" / "road_clues.py"),
                     "event_store": _sha256(ROOT / "spatial" / "road_conditions.py"),
                     "temporal_solver": _sha256(ROOT / "spatial" / "temporal_routing.py"),
-                    "source_scheduler": _sha256(ROOT / "agents" / "scene_source_scheduler.py"),
-                    "source_orchestration": _sha256(ROOT / "agents" / "tools.py"),
-                    "clue_fact_presence": _sha256(ROOT / "agents" / "road_clue_tools.py"),
                 },
                 "limitations": [
                     "all notice/report text, source relation evidence, closure truth and time windows are constructed inputs",
@@ -928,7 +843,6 @@ def build() -> dict:
     PUBLIC_PAGE.write_text(output, encoding="utf-8")
     alias_output = output
     for relative_path in (
-        "decision_relevant_source_scheduler_v1/index.html",
         "amap_readonly_probe_v3/observed_summary.json",
         "multisource_unified_case_v1/校园多源约束演示.html",
         "whu_official_notice_current_graph_replay_v1/summary.json",

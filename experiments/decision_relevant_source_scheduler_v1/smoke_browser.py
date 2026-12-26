@@ -23,11 +23,14 @@ def main() -> None:
         page.get_by_role("button", name="16 秒").click()
         assert "保留条件路线和备选" in page.locator("#result").inner_text()
         page.get_by_role("button", name="20 秒").click()
-        assert "多轮查证已安排" in page.locator("#result").inner_text()
+        assert "查询顺序已安排" in page.locator("#result").inner_text()
         assert "查询公开通知检索" in page.locator("#result").inner_text()
         assert "查询现场核实" in page.locator("#result").inner_text()
-        assert "最坏查询路径 17 秒，共 2 次查询" in page.locator("#result").inner_text()
-        assert "最坏多走距离降到 0" in page.locator("#comparison").inner_text()
+        assert "最慢查询路径 17 秒，共 2 次查询" in page.locator("#result").inner_text()
+        comparison_text = page.locator("#comparison").inner_text()
+        assert "都选到了对应的最短可行路线" in comparison_text
+        assert "最坏情况下多走 0 米" not in page.locator("body").inner_text()
+        assert "最大距离差为 0.0 米" not in page.locator("body").inner_text()
         assert len(page.locator("#result .policy-node").all()) == 2
         assert len(page.locator("#scenarios .card").all()) == 3
         page.screenshot(path=str(SCREENSHOT_PATH), full_page=True)

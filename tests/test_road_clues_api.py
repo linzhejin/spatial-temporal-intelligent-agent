@@ -1228,8 +1228,9 @@ def test_web_clue_manual_map_binding_reaches_conditional_route_tool_on_fixture_g
     pending_ordinary, _ = agent_tools.execute_tool("plan_route", {
         **route_args, "scene_query_keyword": "自强大道",
     }, {"query": "普通路线请求", "_route_plan_now_epoch": now.timestamp()})
-    assert pending_ordinary["decision_status"] == "clarification_needed"
-    assert pending_ordinary["decision_policy"]["decision_basis"] == "unverified_scene_evidence"
+    assert pending_ordinary["decision_status"] == "evidence_query_needed"
+    assert pending_ordinary["next_action"]["tool"] == "collect_road_clues"
+    assert pending_ordinary["decision_policy"]["decision_basis"] == "route_scene_evidence_gap"
     scenario_routes = []
     original_plan_route = agent_tools._tool_plan_route
 

@@ -53,22 +53,16 @@ def main() -> None:
             "查看管理登记接口的模拟回放",
             "有效时间", "相同链接按一份来源处理",
             "已确认并采纳的封闭", "增加驾车成本",
-            "独立路线影响尚未隔离", "路线分叉前按核实结果切换",
+            "独立路线影响尚未隔离", "事件改变当前行程的通行条件时",
         ):
             if phrase not in overview.inner_text():
                 raise AssertionError(f"Source overview is missing: {phrase}")
         if page.locator(".source-card").count() != 4:
             raise AssertionError("The overview must show four concrete source directions")
-        method_demo = page.get_by_role(
-            "link", name="打开算法对照演示：来源选择怎样改变路线判断"
-        )
-        method_demo_path = (HERE / "../decision_relevant_source_scheduler_v1/index.html").resolve()
-        if not method_demo_path.is_file():
-            raise AssertionError("The route-decision source scheduling demo is missing")
-        method_demo.click()
-        if page.title() != "多源查证与路线决策":
-            raise AssertionError("The route-decision source scheduling demo did not open")
-        page.go_back(wait_until="load")
+        if page.locator(".scheduler-panel, .method-prototype-link").count():
+            raise AssertionError("An out-of-scope source scheduling panel is visible")
+        if "打开算法对照演示" in overview.inner_text():
+            raise AssertionError("An out-of-scope method demo link is visible")
         if page.locator(".source-grid").evaluate(
                 "element => getComputedStyle(element).gridTemplateColumns.split(' ').length") != 4:
             raise AssertionError("The four source directions did not render as four desktop columns")
@@ -97,24 +91,6 @@ def main() -> None:
             raise AssertionError("The official notice source link is incorrect")
         if page.locator(".method-box").count() != 3:
             raise AssertionError("The event model, route gate, and execution method are not all visible")
-        scheduler_text = page.locator("#source-scheduler-stages").inner_text()
-        if "下一步查询：武汉大学公开通知" not in scheduler_text:
-            raise AssertionError("The source scheduler did not render its computed first choice")
-        if "下一步查询：公开网页" not in scheduler_text:
-            raise AssertionError("The source scheduler did not render its computed second source")
-        if "第二份来源材料" not in scheduler_text or "additional_source_material" in scheduler_text:
-            raise AssertionError("The source scheduler exposed an internal fact label")
-        if "自动来源没有可补字段" not in scheduler_text:
-            raise AssertionError("The source scheduler did not render its manual fallback")
-        for phrase in (
-            "提交校方通知原文", "提交现场情况", "道路名、路口或准确位置",
-            "现场或通知明确写出的道路状态",
-            "待核材料", "不会自动改变路线",
-        ):
-            if phrase not in scheduler_text:
-                raise AssertionError(f"The source scheduler is missing its manual intake detail: {phrase}")
-        if "management_registry" in scheduler_text:
-            raise AssertionError("The source scheduler exposed an administrator-only intake option")
         if args.screenshot:
             args.screenshot.parent.mkdir(parents=True, exist_ok=True)
             page.screenshot(path=str(args.screenshot), full_page=True)
@@ -126,9 +102,6 @@ def main() -> None:
         if page.locator(".source-grid").evaluate(
                 "element => getComputedStyle(element).gridTemplateColumns.split(' ').length") != 1:
             raise AssertionError("The source overview did not collapse to one column on mobile")
-        if page.locator(".scheduler-stages").evaluate(
-                "element => getComputedStyle(element).gridTemplateColumns.split(' ').length") != 1:
-            raise AssertionError("The source scheduler did not collapse to one column on mobile")
         if page.evaluate("document.documentElement.scrollWidth > window.innerWidth"):
             raise AssertionError("The mobile source overview causes horizontal overflow")
         overview.locator("summary").click()
@@ -189,8 +162,7 @@ def main() -> None:
             "four source directions and their real/simulated evidence boundaries are visible",
             "public notice, management, image, and traffic evidence links are available",
             "common event fields, route gates, and conditional execution are visible",
-            "source scheduler displays computed selection and manual fallback",
-            "route-decision source scheduler opens from the main replay page",
+            "paper-aligned source-to-event-to-route flow is visible without an extra scheduler panel",
             "source overview stacks cleanly on mobile",
         ],
         "page_errors": page_errors,

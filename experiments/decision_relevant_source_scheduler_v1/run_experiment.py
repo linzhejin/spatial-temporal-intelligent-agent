@@ -215,7 +215,7 @@ def _page(data: dict) -> str:
 <section class="section"><h2>三种道路情景与路线结果</h2><div id="scenarios" class="grid"></div></section>
 <section class="section"><h2>行程还剩多少查证时间</h2><div class="bar"><button class="button" data-deadline="8">8 秒</button><button class="button" data-deadline="16">16 秒</button><button class="button active" data-deadline="20">20 秒</button></div><div id="result" class="result"></div></section>
 <section class="section"><h2>三种调度方式的差别</h2><table class="table"><thead><tr><th>方式</th><th>本例结果</th><th>判断依据</th></tr></thead><tbody id="comparison"></tbody></table></section>
-<div class="note"><b>路线后悔值</b>表示选定路线比该道路情景下最短可行路线多出的距离。算法在当前仍分不清的情景里，计算最坏多走距离，再搜索一个可根据查询回答分支的来源顺序。它对本例给出的模拟回答做有限情景精确枚举，没有估计来源概率。</div>
+<div class="note"><b>路线距离差</b>按每种模拟道路状态分别比较所选路线与该状态下最短可行路线的长度，再取其中最大的差值。算法在当前仍分不清的情景里，搜索一个可根据查询回答分支的来源顺序。本例只对列出的模拟情景做有限枚举，没有估计来源概率。</div>
 <div class="foot">路线长度取自项目校园路网回放。通知内容、现场回答以及 5 秒、12 秒响应上界是构造输入。道路事件仍需人工复核采纳。该算法是研究原型，没有接入线上路线调度。</div></main>
 <script>
 const D=__DATA__;
@@ -225,7 +225,8 @@ const routeName={direct:'原路线',detour:'绕行路线'};
 const factName={validity:'有效时间',state:'道路状态',visual_candidate:'施工物候选',drive_slowdown:'驾车缓行'};
 function renderPolicy(policy){
  if(policy.action==='execute_contingency'){
-  return `<div class="leaf"><b>停止查证，保留当前保底路线</b><div class="muted">共同可行路线：${esc(routeName[policy.best_robust_route_id]||policy.best_robust_route_id)}。最坏情况下多走 ${policy.worst_case_route_regret_m.toFixed(1)} 米。</div></div>`;
+  const routeDifference=policy.worst_case_route_regret_m<=0.05?'在列出的模拟路况中，该分支选中的路线都是对应路况下的最短可行路线。':`同一条路线要覆盖尚未区分的路况，部分路况下可能比最短可行路线长最多 ${policy.worst_case_route_regret_m.toFixed(1)} 米。`;
+  return `<div class="leaf"><b>停止查询，保留当前备选路线</b><div class="muted">共同可行路线：${esc(routeName[policy.best_robust_route_id]||policy.best_robust_route_id)}。${routeDifference}</div></div>`;
  }
  const branches=policy.branches.map(branch=>{
   const answer=Object.entries(branch.answer).map(([key,value])=>`${factName[key]||key}＝${value}`).join('，');
@@ -240,11 +241,12 @@ function show(deadline){
  const adaptive=D.adaptive_scheduler[String(deadline)];
  const regret=adaptive.worst_case_route_regret_m;
  const status=adaptive.action==='query_source'?'找到可在时限内完成的多轮查证顺序':'当前时限内无法完成能减少路线后悔值的查证';
- document.querySelector('#result').innerHTML=`<span class="pill">${adaptive.action==='query_source'?'多轮查证已安排':'保留条件路线和备选'}</span><h3>${status}</h3><div class="muted">预案最坏多走距离 ${regret.toFixed(1)} 米。最坏查询路径 ${adaptive.worst_case_elapsed_s.toFixed(0)} 秒，共 ${adaptive.query_count} 次查询。</div><div class="tree">${renderPolicy(adaptive)}</div>`;
+ const routeSummary=regret<=0.05?'按来源回答逐步确定路况后，系统在列出的模拟路况中都选到了对应的最短可行路线。':`因时限不足而保留同一条备选路线，在尚未区分的路况中最多会比最短可行路线长 ${regret.toFixed(1)} 米。`;
+ document.querySelector('#result').innerHTML=`<span class="pill">${adaptive.action==='query_source'?'查询顺序已安排':'保留条件路线和备选'}</span><h3>${status}</h3><div class="muted">${routeSummary} 最慢查询路径 ${adaptive.worst_case_elapsed_s.toFixed(0)} 秒，共 ${adaptive.query_count} 次查询。</div><div class="tree">${renderPolicy(adaptive)}</div>`;
  const old=D.current_scheduler;
  const singleText=single.status==='scheduled'?`选择${single.source_id}`:'不安排单次查询';
  const adaptiveText=adaptive.action==='query_source'?`先查${adaptive.source_id}，按回答再决定`:'保留备选路线';
- document.querySelector('#comparison').innerHTML=`<tr><td>按可补字段数</td><td>${esc(old.source_id)}</td><td>通知能补多个记录字段，但字段多不代表足以区分道路状态。</td></tr><tr><td>只查一个来源</td><td>${esc(singleText)}</td><td>本例里通知只能分有效期，现场只能分开放或封闭。单查一项，最坏多走距离仍为 321.3 米。</td></tr><tr><td>按路线后悔值安排多轮查询</td><td>${esc(adaptiveText)}</td><td>${deadline===20?'20 秒内先查通知，若仍有效再查现场，最坏路径 17 秒，模拟最坏多走距离降到 0。':'当前时限不够完成两类必要查证，不启动一个赶不上闭环的查询。'}</td></tr>`;
+ document.querySelector('#comparison').innerHTML=`<tr><td>按可补字段数</td><td>${esc(old.source_id)}</td><td>通知能补多个记录字段，但字段多不代表足以区分道路状态。</td></tr><tr><td>只查一个来源</td><td>${esc(singleText)}</td><td>本例里通知只能分有效期，现场只能分开放或封闭。单查一项后，同一条备选路线在部分路况下会比最短可行路线长最多 321.3 米。</td></tr><tr><td>按模拟情景中的路线差安排多轮查询</td><td>${esc(adaptiveText)}</td><td>${deadline===20?'20 秒内先查通知，若仍有效再查现场，最慢路径 17 秒；按回答分支后，列出的模拟路况都选到了对应的最短可行路线。':'当前时限不够完成两类必要查询，不启动一个赶不上闭环的查询。'}</td></tr>`;
  document.querySelectorAll('[data-deadline]').forEach(button=>button.classList.toggle('active',Number(button.dataset.deadline)===deadline));
 }
 document.querySelectorAll('[data-deadline]').forEach(button=>button.addEventListener('click',()=>show(Number(button.dataset.deadline))));

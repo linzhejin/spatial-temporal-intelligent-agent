@@ -82,24 +82,6 @@
     .source-flow { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; padding: 11px 2px 2px; }
     .source-flow span { color: #d7e2ea; font-size: 12px; line-height: 1.5; }
     .source-flow i { color: #6e8799; font: 11px/1 var(--mono); font-style: normal; }
-    .scheduler-panel { margin-top: 12px; padding: 11px; border: 1px solid #2b4254; background: #0a1723; }
-    .scheduler-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 8px; }
-    .scheduler-heading strong { color: #e5edf3; font-size: 12px; }
-    .scheduler-heading span { color: #8da2b2; font: 10px/1.4 var(--mono); }
-    .scheduler-stages { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-    .scheduler-stage { min-width: 0; padding: 9px 10px; border-left: 2px solid #52768a; background: #122638; }
-    .scheduler-stage h3 { margin: 0 0 6px; color: #dce7ee; font-size: 12px; line-height: 1.45; }
-    .scheduler-stage p { margin: 3px 0; color: #a9bbc7; font-size: 11px; line-height: 1.5; }
-    .scheduler-stage b { color: #f1c47a; font-weight: 600; }
-    .scheduler-manual { margin-top: 8px; padding: 8px; border: 1px solid #385064; background: #0d1c29; }
-    .scheduler-manual h4 { margin: 0 0 5px; color: #dce7ee; font-size: 11px; }
-    .scheduler-manual-option { margin-top: 6px; padding-top: 6px; border-top: 1px solid #263b4c; }
-    .scheduler-manual-option strong { color: #f1c47a; font-size: 11px; }
-    .scheduler-manual-option p { margin: 3px 0 0; color: #a9bbc7; font-size: 11px; line-height: 1.5; }
-    .scheduler-note { margin: 8px 1px 0; color: #91a6b5; font-size: 11px; line-height: 1.55; }
-    .method-prototype-link { display: block; margin-top: 9px; padding: 9px 11px; border: 1px solid #36546b; background: #102537; color: #f1c47a; font-size: 12px; font-weight: 600; text-decoration: none; }
-    .method-prototype-link:hover { border-color: #f1c47a; color: #ffe0a8; }
-    .method-prototype-link:focus-visible { outline: 2px solid #f5c66e; outline-offset: 2px; }
     .source-boundary { margin: 8px 2px 0; color: #9aafbe; font-size: 11px; line-height: 1.55; }
     .workspace { display: grid; grid-template-columns: minmax(0, 1fr) 390px; gap: 16px; margin-top: 18px; }
     .map-card, .control-card { border: 1px solid var(--line); background: var(--panel); }
@@ -191,7 +173,6 @@
       .source-grid { grid-template-columns: 1fr; }
       .source-flow { align-items: flex-start; }
       .method-model { grid-template-columns: 1fr; }
-      .scheduler-stages { grid-template-columns: 1fr; }
       #campus-map { height: min(60vh, 560px); min-height: 340px; }
       .control-card { min-height: 620px; }
       .footnotes { grid-template-columns: 1fr; gap: 8px; }
@@ -238,7 +219,7 @@
           </article>
         </div>
         <div class="source-flow" aria-label="线索处理顺序">
-          <span>识别路线还缺什么</span><i>→</i><span>选择能补缺项的来源</span><i>→</i><span>合并同源材料并发现冲突</span><i>→</i><span>核对路段、方向、方式和时间</span><i>→</i><span>按已核事件调整路线</span><i>→</i><span>行程中按新状态复算</span>
+          <span>接入通知、登记、影像和用户上报</span><i>→</i><span>提取路段、方向、方式和时间</span><i>→</i><span>匹配到具体有向路段</span><i>→</i><span>复核并发布道路事件</span><i>→</i><span>判断事件是否影响行程</span><i>→</i><span>更新受影响路线</span>
         </div>
         <div class="method-model" aria-label="统一事件结构和路线处理规则">
           <section class="method-box">
@@ -251,19 +232,10 @@
             <p><strong>已确认并采纳的封闭</strong>设为禁行；<strong>新鲜且匹配的驾车缓行</strong>增加驾车成本；待核、冲突、过期或未匹配信息不自动封路。</p>
           </section>
           <section class="method-box">
-            <h3>预留备选，再边走边核实</h3>
-            <p>出发前准备通行、封闭和未确认三种情景，保留保底路线。行至路线分叉前按核实结果切换，超时继续走保底；途中有新事件时从当前位置复算。</p>
+            <h3>更新受影响的路线</h3>
+            <p>道路事件按方向、出行方式和有效时间判定。事件改变当前行程的通行条件时，重新计算受影响行程段；事件到期或撤销后，再按剩余状态更新。</p>
           </section>
         </div>
-        <section class="scheduler-panel" aria-label="路线事实缺口调度演示">
-          <div class="scheduler-heading">
-            <strong>智能体如何安排下一次查证</strong>
-            <span>优先补更多缺项，再看最长响应时间</span>
-          </div>
-          <div class="scheduler-stages" id="source-scheduler-stages"></div>
-          <p class="scheduler-note" id="source-scheduler-note"></p>
-        </section>
-        <a class="method-prototype-link" href="../decision_relevant_source_scheduler_v1/index.html">打开算法对照演示：来源选择怎样改变路线判断</a>
         <p class="source-boundary">本页路线回放中的通知、现场报告、人工核对和道路事件是模拟输入，路线使用项目校园路网和当前算法实算。历史图片推理和高德/天气接口探测分别见链接材料，不是这条步行路线的输入。</p>
       </div>
     </details>
@@ -403,81 +375,6 @@
       });
     }
 
-    function renderSourceScheduler() {
-      const factLabels = {
-        source_material: "来源材料", road_binding: "目标路段", event_state: "事件影响",
-        validity: "有效时段", direction: "影响方向", affected_mode: "出行方式",
-        additional_source_material: "第二份来源材料",
-      };
-      const sourceLabels = {
-        public_web_search: "公开网页",
-        whu_public_notice_search: "武汉大学公开通知",
-      };
-      const manualToolLabels = {
-        collect_road_clues: "提交校方通知原文",
-        report_field_clue: "提交现场情况",
-      };
-      const container = byId("source-scheduler-stages");
-      container.replaceChildren();
-      DATA.source_scheduler.stages.forEach((stage) => {
-        const card = document.createElement("article");
-        card.className = "scheduler-stage";
-        const heading = document.createElement("h3");
-        heading.textContent = stage.title;
-        const observed = document.createElement("p");
-        const observedNames = stage.observed_facts.map((fact) => factLabels[fact] || fact);
-        observed.textContent = `已出现字段：${observedNames.length ? observedNames.join("、") : "暂无"}`;
-        const result = document.createElement("p");
-        if (stage.schedule.status === "scheduled") {
-          const selected = sourceLabels[stage.schedule.source_id] || stage.schedule.source_id;
-          result.append("下一步查询：");
-          const selectedText = document.createElement("b");
-          selectedText.textContent = selected;
-          result.append(selectedText, `（可补 ${stage.schedule.covers.map((fact) => factLabels[fact] || fact).join("、")}）`);
-        } else {
-          result.append("调度结果：");
-          const stopped = document.createElement("b");
-          stopped.textContent = "自动来源没有可补字段，转人工补充或澄清";
-          result.append(stopped);
-        }
-        const missing = document.createElement("p");
-        const missingFacts = stage.schedule.remaining_facts || stage.schedule.missing_facts || [];
-        missing.textContent = `仍缺：${missingFacts.length
-          ? missingFacts.map((fact) => factLabels[fact] || fact).join("、")
-          : "无"}`;
-        const scope = document.createElement("p");
-        scope.textContent = stage.input_scope;
-        card.append(heading, observed, result, missing, scope);
-        const manualOptions = stage.schedule.manual_input_options || [];
-        if (manualOptions.length) {
-          const manual = document.createElement("section");
-          manual.className = "scheduler-manual";
-          const manualHeading = document.createElement("h4");
-          manualHeading.textContent = "可补充的材料";
-          manual.appendChild(manualHeading);
-          manualOptions.forEach((option) => {
-            const optionCard = document.createElement("div");
-            optionCard.className = "scheduler-manual-option";
-            const optionHeading = document.createElement("strong");
-            optionHeading.textContent = manualToolLabels[option.tool] || "用户补充材料";
-            const requested = document.createElement("p");
-            const requestedFacts = option.requested_information || [];
-            requested.textContent = `需要补充：${requestedFacts.join("、") || "相关道路信息"}`;
-            const prompt = document.createElement("p");
-            prompt.textContent = option.prompt;
-            const effect = document.createElement("p");
-            effect.textContent = "提交后先进入待核材料，人工核对前不会自动改变路线。";
-            optionCard.append(optionHeading, requested, prompt, effect);
-            manual.appendChild(optionCard);
-          });
-          card.appendChild(manual);
-        }
-        container.appendChild(card);
-      });
-      byId("source-scheduler-note").textContent =
-        "调度只检查记录里有哪些字段，不把字段存在当成事实已核实；两份材料也不自动视为独立来源，未确认的道路状态不会直接进入路线约束。";
-    }
-
     function renderSources(step) {
       const container = byId("source-list");
       container.replaceChildren();
@@ -606,7 +503,6 @@
 
     drawMap();
     buildTabs();
-    renderSourceScheduler();
     byId("map-scope").textContent = `${DATA.graph.node_count.toLocaleString()} 节点 · ${DATA.graph.directed_edge_count.toLocaleString()} 有向边`;
     byId("graph-fingerprint").textContent = `GraphML SHA-256  ${DATA.graph.sha256}`;
     render();

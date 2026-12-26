@@ -49,21 +49,22 @@ def test_public_research_page_is_generated_from_the_same_experiment_page():
     )
 
 
-def test_public_multisource_replay_matches_source_and_links_to_scheduler():
+def test_public_multisource_replay_matches_source_without_extra_scheduler_link():
     source_page = MODULE.ROOT / "experiments/multisource_interactive_replay_v1/多源时空场景回放.html"
     source_html = source_page.read_text(encoding="utf-8")
     canonical_page = MODULE.ROOT / "static/research/multisource_interactive_replay_v1/多源时空场景回放.html"
     alias_page = MODULE.ROOT / "static/research/multisource-scene-replay.html"
     assert canonical_page.is_file()
     assert canonical_page.read_text(encoding="utf-8") == source_html
-    assert "../decision_relevant_source_scheduler_v1/index.html" in source_html
+    assert "../decision_relevant_source_scheduler_v1/index.html" not in source_html
+    assert "source-scheduler-stages" not in source_html
     alias_html = source_html
     linked_materials = [
         "amap_readonly_probe_v3/observed_summary.json",
         "multisource_unified_case_v1/校园多源约束演示.html",
         "whu_official_notice_current_graph_replay_v1/summary.json",
     ]
-    for relative_path in ["decision_relevant_source_scheduler_v1/index.html", *linked_materials]:
+    for relative_path in linked_materials:
         alias_html = alias_html.replace(
             f'href="../{relative_path}"', f'href="{relative_path}"',
         )
