@@ -460,6 +460,7 @@ TOOL_SCHEMAS = [
             "name": "collect_road_clues",
             "description": "通过服务端已注册的采集器登记道路线索：source=web 时检索网页（C 级），"
                            "source=whu_public_notice 时按道路关键词检索武汉大学公开通知（官方来源、仍待人工复核），"
+                           "也可直接提供武汉大学通知正文链接；"
                            "source=official_notice 时把用户给出的通知原文登记为 A 级待核对线索。"
                            "结果是待处理线索，最多登记 3 条；同一来源、同一地点 10 分钟内限流，单次调用硬上限 8 秒。"
                            "失败或超时统一返回 unavailable，不得编造道路或事件。"
@@ -473,7 +474,7 @@ TOOL_SCHEMAS = [
                     },
                     "query": {"type": "string", "description": "道路、地点或事件关键词（web 或 whu_public_notice）"},
                     "place": {"type": "string", "description": "用户关心的地点或区域，用于限流和检索"},
-                    "url": {"type": "string", "description": "用户直接给出的公开网页链接"},
+                    "url": {"type": "string", "description": "公开网页链接；whu_public_notice 只接受武汉大学通知正文链接"},
                     "notice_text": {
                         "type": "string",
                         "description": "官方通知原文（official_notice 必填，至少 10 字）；不得由你补写原文没有的内容",

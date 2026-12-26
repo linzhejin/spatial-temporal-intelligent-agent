@@ -1,0 +1,16 @@
+{
+  "record_id": "WHU-2025-CONSTRUCTION-01",
+  "source_url": "https://www.whu.edu.cn/info/5231/256514.htm",
+  "source_title": "关于弘毅大道、樱园北路施工期间交通组织管理通知",
+  "publisher": "武汉大学保卫部",
+  "published_date": "2025-07-17",
+  "location_names": ["弘毅大道", "樱园北路"],
+  "event_type": "closure",
+  "start_date": "2025-07-19",
+  "end_date_inclusive": "2025-08-30",
+  "affected_modes": ["walk", "bike", "drive"],
+  "direction": "unknown",
+  "source_scope": "公告写明两条道路全封闭，未列出各道路的起止节点",
+  "extraction_status": "按公开通知人工整理的结构化字段",
+  "road_binding_status": "未现场核实；回放按项目路网道路名匹配"
+}

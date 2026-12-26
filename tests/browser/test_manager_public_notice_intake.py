@@ -59,10 +59,15 @@ def test_manager_public_notice_button_registers_review_only_candidate(tmp_path, 
         "source_tags": ["whu_public_notice", "public_page", "human_review_required"],
         "reported_at": "2026-12-17T10:32:00Z",
         "valid_from": "2026-12-18T23:00:00Z", "valid_to": "2026-12-20T10:00:00Z",
-        "draft": {"name": "校园道路施工临时管控通知"}, "edge_candidates": [],
+        "draft": {
+            "name": "校园道路施工临时管控通知",
+            "road_hint": "自强大道",
+        }, "edge_candidates": [],
         "confidence": 0.0, "need_human": True, "status": "reviewing",
     }
-    monkeypatch.setattr(submission, "fetch_notice_candidates", lambda: [candidate])
+    monkeypatch.setattr(
+        submission, "fetch_notice_candidates", lambda **_kwargs: [candidate],
+    )
 
     app = create_app()
     app.config.update(TESTING=True)

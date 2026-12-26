@@ -67,6 +67,64 @@ def test_query_keyword_filters_public_notice_candidates(monkeypatch):
     assert unmatched == []
 
 
+def test_direct_official_article_url_extracts_explicit_closure_fields(monkeypatch):
+    article_url = "https://www.whu.edu.cn/info/5231/256514.htm"
+    article_html = """
+      <meta name="ArticleTitle" content="关于弘毅大道、樱园北路施工期间交通组织管理通知" />
+      <meta name="PubDate" content="2025-07-17 16:32" />
+      <meta name="ContentSource" content="保卫部" />
+      <div class="v_news_content">
+        <p>封闭路段：弘毅大道、樱园北路</p>
+        <p>封闭时间：2025年7月19日至8月30日</p>
+        <p>全封闭施工期间，禁止所有机动车辆、非机动车辆及行人通行。</p>
+      </div>
+    """
+    fetched = []
+
+    def fake_fetch(url, *, article, deadline_monotonic=None):
+        fetched.append((url, article, deadline_monotonic))
+        return article_html
+
+    monkeypatch.setattr(notices, "_fetch_public_html", fake_fetch)
+
+    candidates = notices.fetch_notice_candidates(source_url=article_url)
+
+    assert fetched == [(article_url, True, None)]
+    assert len(candidates) == 1
+    candidate = candidates[0]
+    assert candidate["source_url"] == article_url
+    assert candidate["reported_at"] == "2025-07-17T08:32:00Z"
+    assert candidate["draft"]["road_hint"] == "弘毅大道、樱园北路"
+    assert candidate["draft"]["action"] == "closure"
+    assert candidate["draft"]["blocked_modes"] == ["drive", "bike", "walk"]
+    assert candidate["valid_from"] == "2025-07-18T16:00:00Z"
+    assert candidate["valid_to"] == "2025-08-30T15:59:59Z"
+    assert candidate["edge_candidates"] == []
+    assert candidate["status"] == "reviewing"
+    assert candidate["need_human"] is True
+
+
+def test_direct_notice_url_is_rejected_before_fetch_when_outside_whu_scope(monkeypatch):
+    def unexpected_fetch(*_args, **_kwargs):
+        raise AssertionError("out-of-scope URL must not be fetched")
+
+    monkeypatch.setattr(notices, "_fetch_public_html", unexpected_fetch)
+    with pytest.raises(ClueSourceUnavailable, match="允许的公开来源范围"):
+        notices.fetch_notice_candidates(source_url="https://example.org/notice.htm")
+
+
+def test_notice_draft_does_not_treat_nonmotor_restriction_as_motor_restriction():
+    draft = notices._notice_draft(
+        "校园道路限行通知",
+        "封闭路段：自强大道\n封闭时间：2026年12月27日至28日\n"
+        "封闭施工期间，禁止非机动车通行。",
+        {"valid_from": None, "valid_to": None},
+    )
+
+    assert draft["action"] == "closure"
+    assert draft["blocked_modes"] == ["bike"]
+
+
 def test_public_notice_request_does_not_start_after_route_deadline(monkeypatch):
     def unexpected_open(*_args, **_kwargs):
         raise AssertionError("expired notice request must not open a connection")

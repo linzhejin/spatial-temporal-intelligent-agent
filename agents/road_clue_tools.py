@@ -166,7 +166,7 @@ def collect_road_clues(args, ctx):
             }, None
     elif source == "web" and not (query or place or url):
         return {"error": "invalid_tool_request", "message": "请提供道路、地点或网页链接。"}, None
-    elif source == "whu_public_notice" and not (query or place):
+    elif source == "whu_public_notice" and not (query or place or url):
         return {"error": "invalid_tool_request", "message": "请提供道路、地点或网页链接。"}, None
     place_key = normalize_clue_place(
         place or (notice_text[:40] if source == "official_notice" else "") or query or url)
@@ -198,7 +198,8 @@ def collect_road_clues(args, ctx):
             from spatial.whu_public_notices import fetch_notice_candidates
 
             return fetch_notice_candidates(
-                query_keyword=query or place,
+                query_keyword=query or place or None,
+                source_url=url or None,
                 deadline_monotonic=collect_deadline,
             )
 

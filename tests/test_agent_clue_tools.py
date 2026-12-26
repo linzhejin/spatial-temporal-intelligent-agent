@@ -289,8 +289,9 @@ def test_collect_can_fetch_public_whu_notices_as_review_only_clues(monkeypatch):
         "need_human": True, "status": "reviewing",
     }
 
-    def fetch_notice_candidates(*, query_keyword, deadline_monotonic):
+    def fetch_notice_candidates(*, query_keyword, source_url, deadline_monotonic):
         observed["query_keyword"] = query_keyword
+        observed["source_url"] = source_url
         observed["deadline_monotonic"] = deadline_monotonic
         return [candidate]
 
@@ -302,9 +303,52 @@ def test_collect_can_fetch_public_whu_notices_as_review_only_clues(monkeypatch):
     assert result["status"] == "ok"
     assert result["source"] == "whu_public_notice"
     assert observed["query_keyword"] == "自强大道"
+    assert observed["source_url"] is None
     assert observed["deadline_monotonic"] > time.monotonic()
     row = road_clues.list_clues()[0]
     assert row["kind"] == "official_notice"
+    assert row["source_url"] == candidate["source_url"]
+    assert row["status"] == "reviewing"
+    assert rc.list_conditions() == []
+
+
+def test_collect_can_fetch_whu_notice_from_direct_url_without_keyword(monkeypatch):
+    from spatial import whu_public_notices
+
+    monkeypatch.setattr(road_clues, "claim_collect", lambda _key: (True, 0))
+    observed = {}
+    candidate = {
+        "kind": "official_notice", "summary": "弘毅大道施工通知",
+        "raw_text": "武汉大学公开通知公告\n封闭路段：弘毅大道。",
+        "source_url": "https://www.whu.edu.cn/info/5231/256514.htm",
+        "source_label": "武汉大学公开通知公告 / 保卫部",
+        "source_tags": ["whu_public_notice", "public_page", "human_review_required"],
+        "draft": {"name": "弘毅大道施工通知", "road_hint": "弘毅大道"},
+        "edge_candidates": [], "confidence": 0.0,
+        "need_human": True, "status": "reviewing",
+    }
+
+    def fetch_notice_candidates(*, query_keyword, source_url, deadline_monotonic):
+        observed.update({
+            "query_keyword": query_keyword,
+            "source_url": source_url,
+            "deadline_monotonic": deadline_monotonic,
+        })
+        return [candidate]
+
+    monkeypatch.setattr(
+        whu_public_notices, "fetch_notice_candidates", fetch_notice_candidates,
+    )
+    result, _ = tools.execute_tool("collect_road_clues", {
+        "source": "whu_public_notice",
+        "url": "https://www.whu.edu.cn/info/5231/256514.htm",
+    }, {"uid": "whu-direct-url-1"})
+
+    assert result["status"] == "ok"
+    assert observed["query_keyword"] is None
+    assert observed["source_url"] == candidate["source_url"]
+    assert observed["deadline_monotonic"] > time.monotonic()
+    row = road_clues.list_clues()[0]
     assert row["source_url"] == candidate["source_url"]
     assert row["status"] == "reviewing"
     assert rc.list_conditions() == []

@@ -354,13 +354,61 @@ def _single_date_validity_windows(text: str, published_at: str | None) -> dict:
             "validity_windows": windows}
 
 
+def _notice_draft(title: str, body: str, validity: dict) -> dict:
+    """Extract only fields supported by explicit phrases in a public notice."""
+    road_match = re.search(
+        r"(?:封闭路段|管制路段|施工路段|封闭道路|管制道路|影响道路|涉及道路)"
+        r"\s*[:：]\s*([^\n。；;]{2,160})",
+        body,
+    )
+    road_hint = " ".join(road_match.group(1).split()) if road_match else ""
+    restriction_lines = [
+        " ".join(line.split()) for line in body.splitlines()
+        if any(term in line for term in ("禁止", "不得", "限行", "封闭施工", "全封闭"))
+    ]
+    restriction_text = "\n".join(restriction_lines)
+    action = "closure" if any(
+        term in body for term in ("封闭路段", "全封闭", "禁止通行", "封闭施工")
+    ) else ""
+    modes = []
+    motor_vehicle_text = restriction_text.replace("非机动车", "")
+    if action and "机动车" in motor_vehicle_text:
+        modes.append("drive")
+    if action and any(term in restriction_text for term in ("非机动车", "自行车", "骑行")):
+        modes.append("bike")
+    if action and any(term in restriction_text for term in ("行人", "步行")):
+        modes.append("walk")
+    evidence = []
+    if road_hint:
+        evidence.append(road_match.group(0).strip())
+    if restriction_lines:
+        evidence.extend(restriction_lines[:3])
+    return {
+        "event_type": action,
+        "name": title[:300],
+        "description": " ".join(restriction_lines)[:300],
+        "place": road_hint,
+        "road_hint": road_hint,
+        "direction": "",
+        "action": action,
+        "blocked_modes": modes,
+        "affected_modes": modes,
+        "cost_multiplier": None,
+        "valid_from": validity.get("valid_from"),
+        "valid_to": validity.get("valid_to"),
+        "evidence": evidence[:10],
+    }
+
+
 def fetch_notice_candidates(*, query_keyword: str | None = None,
+                            source_url: str | None = None,
                             deadline_monotonic: float | None = None) -> list[dict]:
-    """Read road-related notices and optionally keep only keyword matches.
+    """Read listed road notices or one direct official article URL.
 
     Route-time calls can pass a monotonic deadline. Every request uses the
     remaining portion of that deadline so the adapter does not start another
-    page fetch after its caller's evidence budget has expired.
+    page fetch after its caller's evidence budget has expired. Direct URLs are
+    restricted to the same official article path and host as listed notices.
     """
     normalized_query = re.sub(r"[\W_]+", "", str(query_keyword or "").casefold())
 
@@ -371,45 +419,48 @@ def fetch_notice_candidates(*, query_keyword: str | None = None,
             url, article=article, deadline_monotonic=deadline_monotonic,
         )
 
-    first_page = _NoticeListParser()
-    first_page.feed(fetch(LIST_URL, article=False))
-    list_urls = [LIST_URL]
-    for page_number, href in first_page.links:
-        if page_number not in {"2", "3"}:
-            continue
-        url = urljoin(LIST_URL, href)
-        try:
-            _validated_public_url(url, article=False)
-        except ClueSourceUnavailable:
-            continue
-        if url not in list_urls:
-            list_urls.append(url)
-        if len(list_urls) >= 3:
-            break
-
-    notice_urls = []
-    seen = set()
-    scanned_rows = 0
-    for page_index, list_url in enumerate(list_urls):
-        listing = first_page if page_index == 0 else _NoticeListParser()
-        if page_index > 0:
-            listing.feed(fetch(list_url, article=False))
-        for list_title, href in listing.links:
-            if not _is_road_related(list_title):
+    if source_url:
+        notice_urls = [_validated_public_url(source_url, article=True)]
+    else:
+        first_page = _NoticeListParser()
+        first_page.feed(fetch(LIST_URL, article=False))
+        list_urls = [LIST_URL]
+        for page_number, href in first_page.links:
+            if page_number not in {"2", "3"}:
                 continue
-            scanned_rows += 1
-            url = urljoin(list_url, href)
+            url = urljoin(LIST_URL, href)
             try:
-                _validated_public_url(url, article=True)
+                _validated_public_url(url, article=False)
             except ClueSourceUnavailable:
                 continue
-            if url not in seen:
-                seen.add(url)
-                notice_urls.append(url)
+            if url not in list_urls:
+                list_urls.append(url)
+            if len(list_urls) >= 3:
+                break
+
+        notice_urls = []
+        seen = set()
+        scanned_rows = 0
+        for page_index, list_url in enumerate(list_urls):
+            listing = first_page if page_index == 0 else _NoticeListParser()
+            if page_index > 0:
+                listing.feed(fetch(list_url, article=False))
+            for list_title, href in listing.links:
+                if not _is_road_related(list_title):
+                    continue
+                scanned_rows += 1
+                url = urljoin(list_url, href)
+                try:
+                    _validated_public_url(url, article=True)
+                except ClueSourceUnavailable:
+                    continue
+                if url not in seen:
+                    seen.add(url)
+                    notice_urls.append(url)
+                if scanned_rows >= _MAX_LIST_ROWS_TO_SCAN:
+                    break
             if scanned_rows >= _MAX_LIST_ROWS_TO_SCAN:
                 break
-        if scanned_rows >= _MAX_LIST_ROWS_TO_SCAN:
-            break
 
     candidates = []
     for url in notice_urls:
@@ -431,6 +482,7 @@ def fetch_notice_candidates(*, query_keyword: str | None = None,
             publisher = publisher_match.group(1).strip() or publisher
         published_at = article.meta.get("pubdate", "").strip()
         validity = _notice_validity_window(body, published_at)
+        draft = _notice_draft(title, body, validity)
         provenance = ["武汉大学公开通知公告"]
         if publisher:
             provenance.append("发布单位：" + publisher)
@@ -452,7 +504,7 @@ def fetch_notice_candidates(*, query_keyword: str | None = None,
                 "reported_at": _parse_published_at(published_at),
                 "valid_from": window["valid_from"],
                 "valid_to": window["valid_to"],
-                "draft": {"name": title[:300], "source_excerpt": body[:300]},
+                "draft": {**draft, "source_excerpt": body[:300]},
                 "edge_candidates": [],
                 "confidence": 0.0,
                 "need_human": True,

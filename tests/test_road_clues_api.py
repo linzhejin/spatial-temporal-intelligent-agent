@@ -1126,6 +1126,7 @@ def test_whu_public_notice_intake_is_review_only_and_deduplicates_by_source_url(
         client, monkeypatch):
     from api import road_clue_submission
 
+    observed = []
     candidate = {
         "kind": "official_notice", "summary": "校园道路施工交通管控通知",
         "raw_text": (
@@ -1137,13 +1138,24 @@ def test_whu_public_notice_intake_is_review_only_and_deduplicates_by_source_url(
         "source_tags": ["whu_public_notice", "public_page", "human_review_required"],
         "reported_at": "2026-12-17T10:32:00Z",
         "valid_from": "2026-12-18T23:00:00Z", "valid_to": "2026-12-20T10:00:00Z",
-        "draft": {"name": "校园道路施工交通管控通知"}, "edge_candidates": [],
+        "draft": {
+            "name": "校园道路施工交通管控通知",
+            "road_hint": "自强大道、北环路",
+        }, "edge_candidates": [],
         "confidence": 0.0, "need_human": True, "status": "reviewing",
     }
-    monkeypatch.setattr(road_clue_submission, "fetch_notice_candidates", lambda: [candidate])
+
+    def fetch_notice_candidates(*, query_keyword=None, source_url=None):
+        observed.append((query_keyword, source_url))
+        return [candidate]
+
+    monkeypatch.setattr(
+        road_clue_submission, "fetch_notice_candidates", fetch_notice_candidates,
+    )
 
     first = client.post("/api/manager/clues", json={
         "kind": "whu_public_notice",
+        "url": candidate["source_url"],
     }, headers=HEADERS)
     assert first.status_code == 201, first.get_json()
     clue = first.get_json()["data"]["clues"][0]
@@ -1156,6 +1168,7 @@ def test_whu_public_notice_intake_is_review_only_and_deduplicates_by_source_url(
     }
     assert clue["source_url"] == candidate["source_url"]
     assert "有效期已结束" in first.get_json()["data"]["message"]
+    assert observed[0] == (None, candidate["source_url"])
 
     repeated = client.post("/api/manager/clues", json={
         "kind": "whu_public_notice",
@@ -1164,6 +1177,78 @@ def test_whu_public_notice_intake_is_review_only_and_deduplicates_by_source_url(
     assert repeated.get_json()["data"]["count"] == 0
     assert "不会重复" in repeated.get_json()["data"]["message"]
     assert len(road_clues.list_clues(kind="official_notice")) == 1
+    assert observed[1] == (None, None)
+
+
+def test_whu_direct_notice_url_flows_through_review_adoption_and_replanning(
+        client, graph, monkeypatch):
+    from spatial import whu_public_notices
+
+    now_local = datetime.now(timezone(timedelta(hours=8)))
+    start_day = now_local.date()
+    end_day = start_day + timedelta(days=1)
+    article_url = "https://www.whu.edu.cn/info/5231/280605.htm"
+    article_html = f"""
+      <meta name="ArticleTitle" content="自强大道施工封闭通知" />
+      <meta name="PubDate" content="{start_day.isoformat()}" />
+      <meta name="ContentSource" content="保卫部" />
+      <div class="v_news_content">
+        <p>封闭路段：自强大道</p>
+        <p>封闭时间：{start_day.year}年{start_day.month}月{start_day.day}日至
+          {end_day.month}月{end_day.day}日</p>
+        <p>全封闭施工期间，禁止所有机动车辆、非机动车辆及行人通行。</p>
+      </div>
+    """
+    fetched = []
+
+    def fake_fetch(url, *, article, deadline_monotonic=None):
+        fetched.append((url, article))
+        return article_html
+
+    monkeypatch.setattr(whu_public_notices, "_fetch_public_html", fake_fetch)
+
+    created = client.post("/api/manager/clues", json={
+        "kind": "whu_public_notice", "url": article_url,
+    }, headers=HEADERS)
+    assert created.status_code == 201, created.get_json()
+    clue = created.get_json()["data"]["clues"][0]
+    assert fetched == [(article_url, True)]
+    assert clue["source_url"] == article_url
+    assert clue["status"] == "reviewing"
+    assert clue["need_human"] is True
+    assert clue["draft"]["road_hint"] == "自强大道"
+    assert clue["draft"]["blocked_modes"] == ["drive", "bike", "walk"]
+    assert clue["candidate_count"] >= 1
+    assert any(item["road_name"] == "自强大道" for item in clue["edge_candidates"])
+    assert rc.list_conditions(include_inactive=True, strict=True) == []
+
+    route_payload = {
+        "start": {"type": "coord", "name": "起点", "coordinates": {
+            "lng": graph.nodes[0]["x"], "lat": graph.nodes[0]["y"]}},
+        "end": {"type": "coord", "name": "终点", "coordinates": {
+            "lng": graph.nodes[3]["x"], "lat": graph.nodes[3]["y"]}},
+        "travel_mode": "walk", "strategy": "shortest",
+    }
+    baseline = client.post("/api/route", json=route_payload)
+    assert baseline.status_code == 200, baseline.get_json()
+    baseline_data = baseline.get_json()["data"]
+    baseline_edges = {tuple(edge) for edge in baseline_data["shortest_edge_ids"]}
+
+    adopted = _adopt(client, clue["clue_id"], candidate_index=1)
+    assert adopted.status_code == 201, adopted.get_json()
+    condition = adopted.get_json()["data"]["condition"]
+    closed_edges = {tuple(edge) for edge in condition["edge"]["edges"]}
+    assert closed_edges & baseline_edges
+
+    replanned = client.post("/api/route/replan", json={
+        "route_state": baseline_data["route_state"],
+        "change": {"refresh_road_conditions": True},
+    })
+    assert replanned.status_code == 200, replanned.get_json()
+    replanned_data = replanned.get_json()["data"]
+    replanned_edges = {tuple(edge) for edge in replanned_data["shortest_edge_ids"]}
+    assert not (closed_edges & replanned_edges)
+    assert replanned_data["route_verification"]["status"] == "pass"
 
 
 def test_web_clue_manual_map_binding_reaches_conditional_route_tool_on_fixture_graph(

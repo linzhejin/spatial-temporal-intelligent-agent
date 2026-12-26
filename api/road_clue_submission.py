@@ -154,7 +154,10 @@ def submit_manager_clue(body: dict, identity: str, *, dependencies: ManagerClueS
                         "count": len(created),
                         "message": "" if created else "没有找到网页结果。"}, status=201)
         if kind == "whu_public_notice":
-            candidates = fetch_notice_candidates()
+            candidates = fetch_notice_candidates(
+                query_keyword=str(body.get("query") or "").strip() or None,
+                source_url=str(body.get("url") or "").strip() or None,
+            )
 
             def _unregistered(rows):
                 with road_clues.clue_store_lock():
@@ -180,7 +183,7 @@ def submit_manager_clue(body: dict, identity: str, *, dependencies: ManagerClueS
                 return network_error
             for candidate in candidates:
                 candidate["edge_candidates"] = dependencies.notice_edge_candidates(
-                    graph, {"road_hint": candidate.get("raw_text") or ""},
+                    graph, candidate.get("draft") or {},
                 )
 
             with road_clues.clue_store_lock():
