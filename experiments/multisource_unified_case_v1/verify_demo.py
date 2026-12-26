@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parent
 PROJECT_ROOT = ROOT.parent.parent
 DATA_PATH = ROOT / "case_result.json"
 HTML_PATH = ROOT / "校园多源约束演示.html"
+PUBLIC_HTML_PATH = PROJECT_ROOT / "static" / "research" / "multisource_unified_case_v1" / "校园多源约束演示.html"
 PHOTO_PATH = PROJECT_ROOT / "output" / "experiments" / "scene_sources_audit" / "field_day4_images" / "image1.jpeg"
 GRAPH_PATH = PROJECT_ROOT / "data" / "whu_road_network.graphml"
 PHOTO_INVENTORY_PATH = ROOT / "image_candidate_inventory.json"
@@ -18,6 +19,8 @@ PHOTO_INVENTORY_PATH = ROOT / "image_candidate_inventory.json"
 def main() -> None:
     data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
     html = HTML_PATH.read_text(encoding="utf-8")
+    public_html = PUBLIC_HTML_PATH.read_text(encoding="utf-8")
+    assert public_html == html
     assert data["version"] == "multisource-unified-case-v1"
     assert hashlib.sha256(PHOTO_PATH.read_bytes()).hexdigest() == data["photo"]["sha256"]
     assert hashlib.sha256(GRAPH_PATH.read_bytes()).hexdigest() == data["graph"]["sha256"]

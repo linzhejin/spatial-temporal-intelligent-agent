@@ -33,6 +33,7 @@ TEMPLATE_PATH = HERE / "viewer_template.html"
 RESULT_PATH = HERE / "case_result.json"
 VISION_PATH = HERE / "vision_result.json"
 HTML_PATH = HERE / "校园多源约束演示.html"
+PUBLIC_HTML_PATH = ROOT / "static" / "research" / "multisource_unified_case_v1" / "校园多源约束演示.html"
 VALIDATION_ROOT = Path(os.environ.get("LUOJIA_VALIDATION_ROOT", r"D:\LuoJiaValidation"))
 MODEL_DIR = VALIDATION_ROOT / "owlvit_onnx_int8_20261221_opset18"
 RUNTIME = VALIDATION_ROOT / "construction_onnx_runtime_20261221" / "Scripts" / "python.exe"
@@ -313,7 +314,9 @@ def render_html(data):
     photo_data = base64.b64encode(PHOTO_PATH.read_bytes()).decode("ascii")
     html = TEMPLATE_PATH.read_text(encoding="utf-8")
     html = html.replace("__CASE_DATA__", encoded_data).replace("__PHOTO_BASE64__", photo_data)
-    HTML_PATH.write_text(html, encoding="utf-8")
+    for output_path in (HTML_PATH, PUBLIC_HTML_PATH):
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(html, encoding="utf-8")
 
 
 def build(reuse_vision=False):
@@ -437,7 +440,7 @@ if __name__ == "__main__":
     if args.render_only:
         saved = json.loads(RESULT_PATH.read_text(encoding="utf-8"))
         render_html(saved)
-        print(f"Rendered {HTML_PATH}")
+        print(f"Rendered {HTML_PATH} and {PUBLIC_HTML_PATH}")
         raise SystemExit(0)
     data = build(reuse_vision=args.reuse_vision)
     print(json.dumps({"checks": data["checks"], "cases": {
