@@ -1187,16 +1187,18 @@ def test_whu_direct_notice_url_flows_through_review_adoption_and_replanning(
     now_local = datetime.now(timezone(timedelta(hours=8)))
     start_day = now_local.date()
     end_day = start_day + timedelta(days=1)
+    end_date_text = f"{end_day.day}日"
+    if end_day.month != start_day.month:
+        end_date_text = f"{end_day.month}月{end_date_text}"
+    if end_day.year != start_day.year:
+        end_date_text = f"{end_day.year}年{end_date_text}"
     article_url = "https://www.whu.edu.cn/info/5231/280605.htm"
     article_html = f"""
-      <meta name="ArticleTitle" content="自强大道施工封闭通知" />
+      <meta name="ArticleTitle" content="自强大道施工交通管控通知" />
       <meta name="PubDate" content="{start_day.isoformat()}" />
       <meta name="ContentSource" content="保卫部" />
       <div class="v_news_content">
-        <p>封闭路段：自强大道</p>
-        <p>封闭时间：{start_day.year}年{start_day.month}月{start_day.day}日至
-          {end_day.month}月{end_day.day}日</p>
-        <p>全封闭施工期间，禁止所有机动车辆、非机动车辆及行人通行。</p>
+        <p>1.{start_day.year}年{start_day.month}月{start_day.day}日至{end_date_text}，自强大道实行交通临时管控，除施工保障车辆外，禁止其他机动车辆通行。</p>
       </div>
     """
     fetched = []
@@ -1217,7 +1219,11 @@ def test_whu_direct_notice_url_flows_through_review_adoption_and_replanning(
     assert clue["status"] == "reviewing"
     assert clue["need_human"] is True
     assert clue["draft"]["road_hint"] == "自强大道"
-    assert clue["draft"]["blocked_modes"] == ["drive", "bike", "walk"]
+    assert clue["draft"]["action"] == "closure"
+    assert clue["draft"]["blocked_modes"] == ["drive"]
+    assert "除施工保障车辆外" in clue["draft"]["description"]
+    assert clue["draft"]["valid_from"] == clue["valid_from"]
+    assert clue["draft"]["valid_to"] == clue["valid_to"]
     assert clue["candidate_count"] >= 1
     assert any(item["road_name"] == "自强大道" for item in clue["edge_candidates"])
     assert rc.list_conditions(include_inactive=True, strict=True) == []
@@ -1227,14 +1233,16 @@ def test_whu_direct_notice_url_flows_through_review_adoption_and_replanning(
             "lng": graph.nodes[0]["x"], "lat": graph.nodes[0]["y"]}},
         "end": {"type": "coord", "name": "终点", "coordinates": {
             "lng": graph.nodes[3]["x"], "lat": graph.nodes[3]["y"]}},
-        "travel_mode": "walk", "strategy": "shortest",
+        "travel_mode": "drive", "strategy": "shortest",
     }
     baseline = client.post("/api/route", json=route_payload)
     assert baseline.status_code == 200, baseline.get_json()
     baseline_data = baseline.get_json()["data"]
     baseline_edges = {tuple(edge) for edge in baseline_data["shortest_edge_ids"]}
 
-    adopted = _adopt(client, clue["clue_id"], candidate_index=1)
+    adopted = _adopt(
+        client, clue["clue_id"], candidate_index=1, modes=("drive",),
+    )
     assert adopted.status_code == 201, adopted.get_json()
     condition = adopted.get_json()["data"]["condition"]
     closed_edges = {tuple(edge) for edge in condition["edge"]["edges"]}

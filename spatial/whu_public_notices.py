@@ -362,14 +362,41 @@ def _notice_draft(title: str, body: str, validity: dict) -> dict:
         body,
     )
     road_hint = " ".join(road_match.group(1).split()) if road_match else ""
+    narrative_control_lines = []
+    narrative_locations = []
+    control_phrase = re.compile(r"(?:实行|实施)\s*(?:道路)?交通(?:临时)?管控")
+    for line in body.splitlines():
+        normalized_line = " ".join(line.split())
+        if not re.match(r"^\s*\d+\s*[.、．]", normalized_line):
+            continue
+        control_match = control_phrase.search(normalized_line)
+        if not control_match:
+            continue
+        before_control = normalized_line[:control_match.start()]
+        before_control = re.sub(r"^\s*\d+\s*[.、．]\s*", "", before_control)
+        time_and_place = re.split(r"[，,]", before_control, maxsplit=1)
+        if (len(time_and_place) != 2
+                or not _DATE_RANGE_RE.search(time_and_place[0])):
+            continue
+        location = time_and_place[1].strip(" ，,：:")
+        if location:
+            narrative_control_lines.append(normalized_line)
+            narrative_locations.append(location)
+    if not road_hint and narrative_locations:
+        road_hint = "；".join(narrative_locations)
     restriction_lines = [
         " ".join(line.split()) for line in body.splitlines()
         if any(term in line for term in ("禁止", "不得", "限行", "封闭施工", "全封闭"))
     ]
-    restriction_text = "\n".join(restriction_lines)
-    action = "closure" if any(
+    description_lines = narrative_control_lines or restriction_lines
+    restriction_text = "\n".join(description_lines)
+    explicit_vehicle_closure = re.search(
+        r"禁止[^。；\n]{0,60}(?:机动车|车辆)[^。；\n]{0,60}(?:通行|通车|驶入)",
+        body,
+    )
+    action = "closure" if (any(
         term in body for term in ("封闭路段", "全封闭", "禁止通行", "封闭施工")
-    ) else ""
+    ) or explicit_vehicle_closure) else ""
     modes = []
     motor_vehicle_text = restriction_text.replace("非机动车", "")
     if action and "机动车" in motor_vehicle_text:
@@ -380,13 +407,15 @@ def _notice_draft(title: str, body: str, validity: dict) -> dict:
         modes.append("walk")
     evidence = []
     if road_hint:
-        evidence.append(road_match.group(0).strip())
-    if restriction_lines:
-        evidence.extend(restriction_lines[:3])
+        if road_match:
+            evidence.append(road_match.group(0).strip())
+        else:
+            evidence.extend(narrative_control_lines[:5])
+    evidence.extend(line for line in restriction_lines if line not in evidence)
     return {
         "event_type": action,
         "name": title[:300],
-        "description": " ".join(restriction_lines)[:300],
+        "description": " ".join(description_lines)[:300],
         "place": road_hint,
         "road_hint": road_hint,
         "direction": "",
@@ -494,6 +523,11 @@ def fetch_notice_candidates(*, query_keyword: str | None = None,
             continue
         windows = validity["validity_windows"] or [{"valid_from": None, "valid_to": None}]
         for window in windows:
+            window_draft = {
+                **draft,
+                "valid_from": window["valid_from"],
+                "valid_to": window["valid_to"],
+            }
             candidates.append({
                 "kind": "official_notice",
                 "summary": title[:60],
@@ -504,7 +538,7 @@ def fetch_notice_candidates(*, query_keyword: str | None = None,
                 "reported_at": _parse_published_at(published_at),
                 "valid_from": window["valid_from"],
                 "valid_to": window["valid_to"],
-                "draft": {**draft, "source_excerpt": body[:300]},
+                "draft": {**window_draft, "source_excerpt": body[:300]},
                 "edge_candidates": [],
                 "confidence": 0.0,
                 "need_human": True,

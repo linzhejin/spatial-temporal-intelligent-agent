@@ -104,6 +104,46 @@ def test_direct_official_article_url_extracts_explicit_closure_fields(monkeypatc
     assert candidate["need_human"] is True
 
 
+def test_direct_official_article_extracts_numbered_narrative_control_clauses(monkeypatch):
+    article_url = "https://www.whu.edu.cn/info/5231/280604.htm"
+    article_html = """
+      <meta name="ArticleTitle" content="校园考试期间交通临时管控通知" />
+      <meta name="PubDate" content="2026-12-17 18:32" />
+      <meta name="ContentSource" content="保卫部" />
+      <div class="v_news_content">
+        <p>1.12月19至20日7:00-18:00，工学部松园中路路段（四教路口—高压大厅路口）实行交通临时管控，除考务工作专用车辆外，禁止其他机动车辆停放及通行。</p>
+        <p>2.12月19至20日7:00-18:00，信息学部1号楼北侧星湖南路路段实行交通临时管控，除考务工作专用车辆外，禁止其他机动车辆停放及通行。</p>
+        <p>3.考试期间禁止行人进入考点楼宇。</p>
+      </div>
+    """
+    monkeypatch.setattr(
+        notices, "_fetch_public_html",
+        lambda _url, *, article, deadline_monotonic=None: article_html,
+    )
+
+    candidates = notices.fetch_notice_candidates(source_url=article_url)
+
+    assert len(candidates) == 2
+    assert [candidate["draft"]["valid_from"] for candidate in candidates] == [
+        "2026-12-18T23:00:00Z", "2026-12-19T23:00:00Z",
+    ]
+    assert [candidate["draft"]["valid_to"] for candidate in candidates] == [
+        "2026-12-19T10:00:00Z", "2026-12-20T10:00:00Z",
+    ]
+    for candidate in candidates:
+        draft = candidate["draft"]
+        assert "工学部松园中路路段" in draft["road_hint"]
+        assert "信息学部1号楼北侧星湖南路路段" in draft["road_hint"]
+        assert draft["action"] == "closure"
+        assert draft["event_type"] == "closure"
+        assert draft["blocked_modes"] == ["drive"]
+        assert "除考务工作专用车辆外" in draft["description"]
+        assert "禁止行人进入考点楼宇" not in draft["description"]
+        assert candidate["status"] == "reviewing"
+        assert candidate["need_human"] is True
+        assert candidate["edge_candidates"] == []
+
+
 def test_direct_notice_url_is_rejected_before_fetch_when_outside_whu_scope(monkeypatch):
     def unexpected_fetch(*_args, **_kwargs):
         raise AssertionError("out-of-scope URL must not be fetched")
