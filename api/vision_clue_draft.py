@@ -23,11 +23,11 @@ _EVENT_TYPES = {
     "possible_construction": "construction",
 }
 _EXTRACTABLE_NOTICE_FIELDS = (
-    "event_type", "name", "description", "place", "road_hint", "direction",
+    "event_type", "name", "description", "place", "road_hint", "road_segments", "direction",
     "action", "blocked_modes", "affected_modes", "cost_multiplier",
     "valid_from", "valid_to", "evidence",
 )
-_NONEMPTY_COLLECTION_FIELDS = {"blocked_modes", "affected_modes", "evidence"}
+_NONEMPTY_COLLECTION_FIELDS = {"blocked_modes", "affected_modes", "road_segments", "evidence"}
 
 
 @dataclass(frozen=True)

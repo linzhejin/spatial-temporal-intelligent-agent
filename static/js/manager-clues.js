@@ -306,6 +306,27 @@
       }
       detailLeft.appendChild(evidence);
 
+      var roadSegments = row.draft && Array.isArray(row.draft.road_segments)
+        ? row.draft.road_segments : [];
+      if (roadSegments.length) {
+        var segmentSection = document.createElement('section');
+        segmentSection.className = 'clue-evidence clue-road-segments';
+        var segmentTitle = document.createElement('h4');
+        segmentTitle.textContent = '识别到的道路范围';
+        segmentSection.appendChild(segmentTitle);
+        roadSegments.forEach(function (segment) {
+          if (!segment || typeof segment !== 'object') return;
+          var line = document.createElement('p');
+          line.className = 'clue-meta';
+          var parts = [segment.road_hint || ''];
+          if (segment.start_location_hint) parts.push('起点：' + segment.start_location_hint);
+          if (segment.end_location_hint) parts.push('终点：' + segment.end_location_hint);
+          line.textContent = parts.filter(Boolean).join(' · ');
+          if (line.textContent) segmentSection.appendChild(line);
+        });
+        if (segmentSection.children.length > 1) detailLeft.appendChild(segmentSection);
+      }
+
       var relationshipSection = document.createElement('section');
       relationshipSection.className = 'clue-evidence clue-source-relationships';
       relationshipSection.id = 'clue-source-relationships';

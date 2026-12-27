@@ -244,6 +244,22 @@ def submit_manager_clue(body: dict, identity: str, *, dependencies: ManagerClueS
             graph=G,
             input_crs=crs or None,
         )
+        for candidate in candidates:
+            text_candidates = dependencies.notice_edge_candidates(
+                G, candidate.get("draft") or {},
+            )
+            if not text_candidates:
+                continue
+            merged, seen = [], set()
+            for edge in (candidate.get("edge_candidates") or []) + text_candidates:
+                edge_identity = (edge.get("u"), edge.get("v"), edge.get("key", 0))
+                if edge_identity in seen:
+                    continue
+                seen.add(edge_identity)
+                merged.append(edge)
+                if len(merged) >= road_clues.MAX_EDGE_CANDIDATES:
+                    break
+            candidate["edge_candidates"] = merged
         created = dependencies.create_clues(candidates, identity)
         return dependencies.success_response({"clues": [dependencies.clue_public(row, detail=True) for row in created],
                     "count": len(created)}, status=201)

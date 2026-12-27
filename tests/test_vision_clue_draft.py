@@ -66,7 +66,16 @@ def test_recent_construction_image_ocr_enriches_human_review_draft(monkeypatch, 
         lambda _path: SimpleNamespace(text=" 自强大道施工，请绕行 ", lines=("line one",)),
     )
     monkeypatch.setattr(vision_clue_draft.road_clues, "extract_notice_draft", lambda _text: {
-        "draft": {"event_type": "construction", "road_hint": "自强大道", "evidence": ["请绕行"]},
+        "draft": {
+            "event_type": "construction",
+            "road_hint": "自强大道",
+            "road_segments": [{
+                "road_hint": "自强大道（南门路口—图书馆路口）",
+                "start_location_hint": "南门路口",
+                "end_location_hint": "图书馆路口",
+            }],
+            "evidence": ["请绕行"],
+        },
     })
 
     result = vision_clue_draft.build_vision_clue_draft(
@@ -81,8 +90,11 @@ def test_recent_construction_image_ocr_enriches_human_review_draft(monkeypatch, 
     assert result.onsite_text == "自强大道施工，请绕行"
     assert result.onsite_ocr == {"status": "recognized", "line_count": 1}
     assert result.field_extraction == {
-        "status": "draft_ready", "fields": ["event_type", "road_hint", "evidence"],
+        "status": "draft_ready",
+        "fields": ["event_type", "road_hint", "road_segments", "evidence"],
     }
     assert result.draft["road_hint"] == "自强大道"
+    assert result.draft["road_segments"][0]["start_location_hint"] == "南门路口"
+    assert result.draft["road_segments"][0]["end_location_hint"] == "图书馆路口"
     assert result.draft["source_excerpt"] == "自强大道施工，请绕行"
     assert "onsite_notice_fields_drafted" in result.source_tags

@@ -62,6 +62,11 @@ def test_manager_public_notice_button_registers_review_only_candidate(tmp_path, 
         "draft": {
             "name": "校园道路施工临时管控通知",
             "road_hint": "自强大道",
+            "road_segments": [{
+                "road_hint": "自强大道（南门路口—图书馆路口）",
+                "start_location_hint": "南门路口",
+                "end_location_hint": "图书馆路口",
+            }],
         }, "edge_candidates": [],
         "confidence": 0.0, "need_human": True, "status": "reviewing",
     }
@@ -105,6 +110,15 @@ def test_manager_public_notice_button_registers_review_only_candidate(tmp_path, 
             )
             expect(page.locator("#clue-candidate-list .clue-candidate")).to_have_count(1)
             expect(page.locator("#clue-candidate-list")).to_contain_text("自强大道")
+            expect(page.locator("#clue-detail .clue-road-segments h4")).to_have_text(
+                "识别到的道路范围"
+            )
+            expect(page.locator("#clue-detail .clue-road-segments")).to_contain_text(
+                "起点：南门路口"
+            )
+            expect(page.locator("#clue-detail .clue-road-segments")).to_contain_text(
+                "终点：图书馆路口"
+            )
             expect(page.locator("#clue-create-message")).to_contain_text("有效期已结束")
 
             page.locator("#clue-whu-notice-check").click()

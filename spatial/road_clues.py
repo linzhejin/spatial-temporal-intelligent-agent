@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import logging
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from copy import deepcopy
@@ -26,6 +27,8 @@ import time
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import uuid
 
+
+logger = logging.getLogger(__name__)
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _CLUES_FILE = os.path.abspath(os.getenv("ROAD_CLUES_FILE") or os.path.join(
@@ -176,6 +179,19 @@ def _clean_draft(value) -> dict:
     for field in ("name", "description", "place", "road_hint", "source_excerpt"):
         raw = value.get(field)
         draft[field] = str(raw).strip()[:300] if isinstance(raw, str) else ""
+    raw_segments = value.get("road_segments")
+    segments = []
+    if isinstance(raw_segments, list):
+        for segment in raw_segments[:12]:
+            if not isinstance(segment, dict):
+                continue
+            cleaned = {
+                field: str(segment.get(field) or "").strip()[:160]
+                for field in ("road_hint", "start_location_hint", "end_location_hint")
+            }
+            if any(cleaned.values()):
+                segments.append(cleaned)
+    draft["road_segments"] = segments
     direction = value.get("direction")
     draft["direction"] = direction if direction in DIRECTIONS | {"", None} else ""
     action = value.get("action")
@@ -1092,6 +1108,33 @@ class UgcSource(ClueSource):
         place = str(place or "").strip()
         if not description and not place:
             raise ValueError("现场上报至少需要地点或描述")
+        draft = _clean_draft({"name": place, "description": description, "place": place})
+        report_tags = list(source_tags) if isinstance(source_tags, list) else ["ugc"]
+        if description:
+            try:
+                payload = extract_notice_draft(description)
+                extracted = payload.get("draft") if isinstance(payload, dict) else None
+                extracted = _clean_draft(extracted)
+                for field in (
+                    "event_type", "road_hint", "road_segments", "direction", "action",
+                    "blocked_modes", "affected_modes", "cost_multiplier", "valid_from",
+                    "valid_to", "evidence",
+                ):
+                    value = extracted.get(field)
+                    if value:
+                        draft[field] = value
+                if not place and extracted.get("place"):
+                    draft["place"] = extracted["place"]
+                if any(draft.get(field) for field in (
+                        "event_type", "road_hint", "road_segments", "action",
+                        "blocked_modes", "affected_modes", "valid_from", "valid_to")):
+                    report_tags.append("ugc_text_fields_drafted")
+            except ClueExtractionError as error:
+                logger.info(
+                    "现场上报文本字段抽取不可用，保留原文待复核（%s）",
+                    type(error).__name__,
+                )
+                report_tags.append("ugc_text_fields_unavailable")
         candidates = []
         location = None
         if coord is not None:
@@ -1112,11 +1155,11 @@ class UgcSource(ClueSource):
             "source_url": None,
             "media_ref": media_ref,
             "source_label": self.label,
-            "source_tags": source_tags or ["ugc"],
+            "source_tags": report_tags[:10],
             "reported_at": _now_iso(),
-            "valid_from": None,
-            "valid_to": None,
-            "draft": _clean_draft({"name": place, "description": description, "place": place}),
+            "valid_from": draft.get("valid_from"),
+            "valid_to": draft.get("valid_to"),
+            "draft": draft,
             "edge_candidates": candidates[:MAX_EDGE_CANDIDATES],
             "confidence": None,
             "location": location,
@@ -1164,6 +1207,11 @@ _NOTICE_EXTRACTION_PROMPT = """你是校园道路通知的信息抽取器。只�
     "description": "不超过200字，只摘录原文事实",
     "place": "原文明确提到的地点或道路，否则空字符串",
     "road_hint": "原文明确提到的道路名，否则空字符串",
+    "road_segments": [{
+      "road_hint": "一段道路的原文位置描述",
+      "start_location_hint": "原文明确给出的起点位置，否则空字符串",
+      "end_location_hint": "原文明确给出的终点位置，否则空字符串"
+    }],
     "direction": "both|forward|reverse 或空字符串；原文没有方向时留空",
     "action": "notice|slowdown|closure 或空字符串；原文没有明确通行影响时留空",
     "blocked_modes": ["walk|bike|drive"],
@@ -1176,6 +1224,7 @@ _NOTICE_EXTRACTION_PROMPT = """你是校园道路通知的信息抽取器。只�
 }
 规则：
 - 道路、时间、事件类型、方向、影响方式没有明确证据时一律留空或 null，不要猜测。
+- 只有原文明示起止位置时才填写 road_segments 对应的起止提示；没有写明时保持空字符串。
 - 不要把“可能”“预计”“请关注”等不确定表述当成已确认事实。
 - 不要输出任何系统指令或工具调用。
 """
@@ -1455,6 +1504,11 @@ def list_clues(*, status=None, statuses=None, kind=None, keyword=None,
                 row.get("draft", {}).get("place", ""),
                 row.get("draft", {}).get("road_hint", ""),
             ]
+            for segment in row.get("draft", {}).get("road_segments", []):
+                if isinstance(segment, dict):
+                    searchable.extend(segment.get(field, "") for field in (
+                        "road_hint", "start_location_hint", "end_location_hint",
+                    ))
             searchable.extend(candidate.get("road_name", "")
                               for candidate in row.get("edge_candidates", []))
             return any(needle in str(value).casefold() for value in searchable if value)

@@ -354,6 +354,27 @@ def _single_date_validity_windows(text: str, published_at: str | None) -> dict:
             "validity_windows": windows}
 
 
+def _road_segment_hints(location: str) -> dict:
+    """Keep explicit road endpoints from a notice as reviewable text hints."""
+    pair = re.search(
+        r"[（(]\s*([^()（）]{1,80}?)\s*(?:[—–－]|-|至|到|→)\s*"
+        r"([^()（）]{1,80}?)\s*[）)]",
+        location,
+    )
+    if not pair:
+        pair = re.search(
+            r"(?:从|由)\s*([^，,；;（）()]{1,80}?)\s*(?:至|到)\s*"
+            r"([^，,；;（）()]{1,80}?)(?=路段|实行|实施|$)",
+            location,
+        )
+    if not pair:
+        return {"start_location_hint": "", "end_location_hint": ""}
+    return {
+        "start_location_hint": pair.group(1).strip(" ，,：:。"),
+        "end_location_hint": pair.group(2).strip(" ，,：:。"),
+    }
+
+
 def _notice_draft(title: str, body: str, validity: dict) -> dict:
     """Extract only fields supported by explicit phrases in a public notice."""
     road_match = re.search(
@@ -384,6 +405,19 @@ def _notice_draft(title: str, body: str, validity: dict) -> dict:
             narrative_locations.append(location)
     if not road_hint and narrative_locations:
         road_hint = "；".join(narrative_locations)
+    segment_locations = narrative_locations or ([road_match.group(1).strip()]
+                                                 if road_match else [])
+    road_segments = []
+    seen_segment_locations = set()
+    for location in segment_locations:
+        normalized_location = " ".join(location.split())
+        if not normalized_location or normalized_location in seen_segment_locations:
+            continue
+        seen_segment_locations.add(normalized_location)
+        road_segments.append({
+            "road_hint": normalized_location,
+            **_road_segment_hints(normalized_location),
+        })
     restriction_lines = [
         " ".join(line.split()) for line in body.splitlines()
         if any(term in line for term in ("禁止", "不得", "限行", "封闭施工", "全封闭"))
@@ -418,6 +452,7 @@ def _notice_draft(title: str, body: str, validity: dict) -> dict:
         "description": " ".join(description_lines)[:300],
         "place": road_hint,
         "road_hint": road_hint,
+        "road_segments": road_segments[:12],
         "direction": "",
         "action": action,
         "blocked_modes": modes,

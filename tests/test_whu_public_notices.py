@@ -134,6 +134,18 @@ def test_direct_official_article_extracts_numbered_narrative_control_clauses(mon
         draft = candidate["draft"]
         assert "工学部松园中路路段" in draft["road_hint"]
         assert "信息学部1号楼北侧星湖南路路段" in draft["road_hint"]
+        assert draft["road_segments"] == [
+            {
+                "road_hint": "工学部松园中路路段（四教路口—高压大厅路口）",
+                "start_location_hint": "四教路口",
+                "end_location_hint": "高压大厅路口",
+            },
+            {
+                "road_hint": "信息学部1号楼北侧星湖南路路段",
+                "start_location_hint": "",
+                "end_location_hint": "",
+            },
+        ]
         assert draft["action"] == "closure"
         assert draft["event_type"] == "closure"
         assert draft["blocked_modes"] == ["drive"]

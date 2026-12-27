@@ -14,7 +14,7 @@ _EVIDENCE_SUMMARY_FIELDS = (
     "max_vehicle_count", "peak_flood_area_ratio", "frames_observed",
 )
 _NOTICE_FIELDS = {
-    "event_type", "name", "description", "place", "road_hint", "direction",
+    "event_type", "name", "description", "place", "road_hint", "road_segments", "direction",
     "action", "blocked_modes", "affected_modes", "cost_multiplier",
     "valid_from", "valid_to", "evidence",
 }

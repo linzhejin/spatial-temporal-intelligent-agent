@@ -74,6 +74,11 @@ def client(graph, tmp_path, monkeypatch):
     monkeypatch.setattr(rc, "_cache_mtime", 0.0)
     monkeypatch.setattr(rc, "_cache_error", None)
     monkeypatch.setattr(road_clues, "_CLUES_FILE", str(tmp_path / "clues.json"))
+    monkeypatch.setattr(
+        road_clues, "extract_notice_draft",
+        lambda _text: (_ for _ in ()).throw(
+            road_clues.ClueExtractionError("model calls disabled in API tests")),
+    )
     road_clues.reset_collect_attempts()
     monkeypatch.setattr(routes, "_ensure_network", lambda: (graph, None))
     import agents.tools as agent_tools
@@ -209,6 +214,73 @@ def test_ugc_report_converts_wgs84_and_finds_candidates(client, graph):
     assert abs(clue["location"]["lng"] - expected_lng) < 1e-7
     assert abs(clue["location"]["lat"] - expected_lat) < 1e-7
     assert abs(clue["location"]["lng"] - lng_wgs) > 0.001
+
+
+def test_ugc_report_extracts_road_segment_fields_and_builds_candidates(
+        client, graph, monkeypatch):
+    valid_from = datetime.now(timezone.utc) - timedelta(minutes=1)
+    valid_to = valid_from + timedelta(hours=2)
+    extracted = {
+        "summary": "自强大道施工限制步行通行",
+        "draft": {
+            "event_type": "construction",
+            "road_hint": "自强大道",
+            "road_segments": [{
+                "road_hint": "自强大道（东门路口—北门路口）",
+                "start_location_hint": "东门路口",
+                "end_location_hint": "北门路口",
+            }],
+            "action": "closure",
+            "blocked_modes": ["walk"],
+            "affected_modes": ["walk"],
+            "valid_from": valid_from.isoformat(),
+            "valid_to": valid_to.isoformat(),
+            "evidence": ["禁止行人通行"],
+        },
+    }
+    observed = []
+    monkeypatch.setattr(
+        road_clues, "extract_notice_draft",
+        lambda text: observed.append(text) or extracted,
+    )
+
+    response = client.post("/api/manager/clues", json={
+        "kind": "ugc_report",
+        "description": "我在自强大道看到施工，东门路口到北门路口禁止行人通行。",
+    }, headers=HEADERS)
+
+    assert response.status_code == 201, response.get_json()
+    clue = response.get_json()["data"]["clues"][0]
+    assert observed == ["我在自强大道看到施工，东门路口到北门路口禁止行人通行。"]
+    assert clue["draft"]["road_hint"] == "自强大道"
+    assert clue["draft"]["road_segments"][0]["start_location_hint"] == "东门路口"
+    assert clue["draft"]["road_segments"][0]["end_location_hint"] == "北门路口"
+    assert clue["valid_from"] is not None and clue["valid_to"] is not None
+    assert "ugc_text_fields_drafted" in clue["source_tags"]
+    assert clue["candidate_count"] > 0
+    assert any(edge["road_name"] == "自强大道" for edge in clue["edge_candidates"])
+    assert clue["status"] == "pending"
+    assert clue["audit"][0]["actor"] == "token"
+    assert rc.list_conditions(include_inactive=True, strict=True) == []
+
+
+def test_ugc_report_keeps_original_text_when_extraction_is_unavailable(client, monkeypatch):
+    def unavailable(_text):
+        raise road_clues.ClueExtractionError("text model unavailable")
+
+    monkeypatch.setattr(road_clues, "extract_notice_draft", unavailable)
+    report_text = "桂园一路现场施工，路边围挡占用一侧人行空间。"
+    response = client.post("/api/manager/clues", json={
+        "kind": "ugc_report", "description": report_text,
+    }, headers=HEADERS)
+
+    assert response.status_code == 201, response.get_json()
+    clue = response.get_json()["data"]["clues"][0]
+    assert clue["raw_text"] == report_text
+    assert clue["draft"]["description"] == report_text
+    assert "ugc_text_fields_unavailable" in clue["source_tags"]
+    assert clue["status"] == "pending"
+    assert rc.list_conditions(include_inactive=True, strict=True) == []
 
 
 def test_ugc_report_rejects_unknown_crs(client):
@@ -1140,7 +1212,10 @@ def test_whu_public_notice_intake_is_review_only_and_deduplicates_by_source_url(
         "valid_from": "2026-12-18T23:00:00Z", "valid_to": "2026-12-20T10:00:00Z",
         "draft": {
             "name": "校园道路施工交通管控通知",
-            "road_hint": "自强大道、北环路",
+            "road_segments": [
+                {"road_hint": "自强大道"},
+                {"road_hint": "北环路"},
+            ],
         }, "edge_candidates": [],
         "confidence": 0.0, "need_human": True, "status": "reviewing",
     }
@@ -1198,7 +1273,8 @@ def test_whu_direct_notice_url_flows_through_review_adoption_and_replanning(
       <meta name="PubDate" content="{start_day.isoformat()}" />
       <meta name="ContentSource" content="保卫部" />
       <div class="v_news_content">
-        <p>1.{start_day.year}年{start_day.month}月{start_day.day}日至{end_date_text}，自强大道实行交通临时管控，除施工保障车辆外，禁止其他机动车辆通行。</p>
+        <p>封闭路段：自强大道</p>
+        <p>1.{start_day.year}年{start_day.month}月{start_day.day}日至{end_date_text}，自强大道（南门路口—图书馆路口）实行交通临时管控，除施工保障车辆外，禁止其他机动车辆通行。</p>
       </div>
     """
     fetched = []
@@ -1219,6 +1295,11 @@ def test_whu_direct_notice_url_flows_through_review_adoption_and_replanning(
     assert clue["status"] == "reviewing"
     assert clue["need_human"] is True
     assert clue["draft"]["road_hint"] == "自强大道"
+    assert clue["draft"]["road_segments"] == [{
+        "road_hint": "自强大道（南门路口—图书馆路口）",
+        "start_location_hint": "南门路口",
+        "end_location_hint": "图书馆路口",
+    }]
     assert clue["draft"]["action"] == "closure"
     assert clue["draft"]["blocked_modes"] == ["drive"]
     assert "除施工保障车辆外" in clue["draft"]["description"]
@@ -1226,6 +1307,7 @@ def test_whu_direct_notice_url_flows_through_review_adoption_and_replanning(
     assert clue["draft"]["valid_to"] == clue["valid_to"]
     assert clue["candidate_count"] >= 1
     assert any(item["road_name"] == "自强大道" for item in clue["edge_candidates"])
+    assert road_clues.list_clues(keyword="图书馆路口")
     assert rc.list_conditions(include_inactive=True, strict=True) == []
 
     route_payload = {

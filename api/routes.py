@@ -2456,6 +2456,7 @@ def _clue_public(row: dict, *, detail: bool = False) -> dict:
         visible["draft"] = {
             key: (row.get("draft") or {}).get(key) for key in (
                 "event_type", "name", "description", "place", "road_hint",
+                "road_segments",
                 "direction", "action", "blocked_modes", "affected_modes",
                 "cost_multiplier", "valid_from", "valid_to",
             )
@@ -2560,6 +2561,12 @@ def _edge_candidates_from_name(G, hint: str, limit: int = 5) -> list:
 
 def _notice_edge_candidates(G, draft: dict) -> list:
     hint = str(draft.get("road_hint") or "").strip()
+    if not hint:
+        hint = "；".join(
+            str(item.get("road_hint") or "").strip()
+            for item in (draft.get("road_segments") or [])
+            if isinstance(item, dict) and item.get("road_hint")
+        )
     candidates = []
     if hint:
         from spatial.road_conditions import _road_name_of
