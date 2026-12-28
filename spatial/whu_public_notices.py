@@ -656,7 +656,12 @@ def _notice_control_clauses(text: str, published_at: str | None) -> list[dict]:
         ):
             continue
         line_validity = _notice_clause_validity(line, published_at)
-        pieces = [piece.strip() for piece in re.split(r"[；;。]", line) if piece.strip()]
+        pieces = [piece.strip() for piece in re.split(
+            r"[；;。]|(?=[，,][^，,。；]{0,25}(?:"
+            r"\u6240\u6709\u8f66\u8f86\u53ef\u5c31\u8fd1\u4ece|"
+            r"\u8f66\u8f86\u53ef\u5c31\u8fd1\u4ece|"
+            r"\u53ef\u5c31\u8fd1\u4ece|\u53ef\u4ece))", line,
+        ) if piece.strip()]
         segments = []
         for piece in pieces:
             one_way = re.search(

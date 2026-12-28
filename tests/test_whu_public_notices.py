@@ -673,3 +673,18 @@ def test_single_side_parking_instruction_is_not_a_road_closure():
     text = "\u975e\u673a\u52a8\u8f66\u6709\u5e8f\u505c\u653e\u5728\u6a31\u82b1\u5927\u9053\uff08\u5355\u8fb9\u505c\u653e\uff09"
 
     assert notices._notice_control_clauses(text, "2024-06-18T02:00:00Z") == []
+
+
+def test_permitted_exit_gates_are_not_mixed_into_entry_restriction():
+    notice = (
+        "\u5178\u793c\u7ed3\u675f\u540e(9:50-10:30)\uff0c"
+        "\u6240\u6709\u673a\u52a8\u8f66\u7981\u6b62\u4ece\u8fb9\u6d77\u9662\u8def\u53e3\u3001"
+        "\u73de\u73c8\u5c71\u5e84\u8def\u53e3\u3001\u843d\u82f1\u6e56\u8def\u53e3\u9a76\u5165\u4e2d\u5fc3\u533a\u57df\uff0c"
+        "\u786e\u4fdd\u5e08\u751f\u5b89\u5168\uff0c"
+        "\u6240\u6709\u8f66\u8f86\u53ef\u5c31\u8fd1\u4ece\u51cc\u6ce2\u95e8\u3001"
+        "\u626c\u6ce2\u95e8\u79bb\u6821\u3002"
+    )
+    clauses = notices._notice_control_clauses(notice, "2024-06-18T02:00:00Z")
+
+    assert clauses
+    assert all("\u51cc\u6ce2\u95e8" not in row["road_hint"] for row in clauses)
