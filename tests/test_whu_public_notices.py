@@ -631,3 +631,39 @@ def test_public_fetch_does_not_follow_redirects():
     assert handler.redirect_request(
         None, None, 302, "Found", {}, "https://example.org/tzgg.htm",
     ) is None
+
+
+def test_direct_service_center_notice_url_is_an_allowed_official_source():
+    url = "https://service.whu.edu.cn/info/1009/3797.htm"
+
+    assert notices._validated_public_url(url, article=True) == url
+
+
+@pytest.mark.parametrize("url", [
+    "https://service.whu.edu.cn/info/5231/3797.htm",
+    "https://news.whu.edu.cn/info/1009/3797.htm",
+])
+def test_other_whu_hosts_or_service_paths_remain_outside_allowlist(url):
+    with pytest.raises(ClueSourceUnavailable):
+        notices._validated_public_url(url, article=True)
+
+
+def test_event_relative_graduation_day_uses_explicit_event_date():
+    event = "2024\u5e74\u6bd5\u4e1a\u5178\u793c\u5c06\u4e8e6\u670820\u65e5\u4e0a\u5348\u4e3e\u884c"
+    body = "\n".join((
+        event,
+        "\u6bd5\u4e1a\u5178\u793c\u5f53\u5929\u4e34\u65f6\u5173\u95ed\u73de\u73c8\u95e8",
+        "\u6bd5\u4e1a\u5178\u793c\u671f\u95f4\u81ea\u5f3a\u5927\u9053\u884c\u653f\u697c\u8def\u6bb5\u7981\u6b62\u8f66\u8f86\u901a\u884c",
+        "\u5178\u793c\u7ed3\u675f\u540e(9:50-10:30)\u7981\u6b62\u673a\u52a8\u8f66\u4ece\u73de\u73c8\u95e8\u9a76\u5165\u4e2d\u5fc3\u533a\u57df",
+    ))
+    clauses = notices._notice_control_clauses(body, "2024-06-18T02:00:00Z")
+    gate = next(row for row in clauses if row["binding_scope"] == "gate_access")
+    road = next(row for row in clauses if row["binding_scope"] == "road_segment")
+    timed = next(row for row in clauses if "\u7ed3\u675f\u540e" in row["description"])
+
+    assert gate["validity"]["valid_from"] == "2024-06-19T16:00:00Z"
+    assert gate["validity"]["valid_to"] == "2024-06-20T15:59:59Z"
+    assert road["validity"]["valid_from"] == "2024-06-19T16:00:00Z"
+    assert road["validity"]["valid_to"] == "2024-06-20T15:59:59Z"
+    assert timed["validity"]["valid_from"] == "2024-06-20T01:50:00Z"
+    assert timed["validity"]["valid_to"] == "2024-06-20T02:30:00Z"

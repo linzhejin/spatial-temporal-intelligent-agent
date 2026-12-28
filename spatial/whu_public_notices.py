@@ -18,7 +18,10 @@ from spatial.road_clues import ClueSourceUnavailable, MAX_RAW_TEXT_CHARS
 
 
 LIST_URL = "https://www.whu.edu.cn/tzgg.htm"
-_HOST = "www.whu.edu.cn"
+_NOTICE_HOST_PATHS = {
+    "www.whu.edu.cn": re.compile(r"^/info/5231/\d+\.htm$"),
+    "service.whu.edu.cn": re.compile(r"^/info/1009/\d+\.htm$"),
+}
 _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 _MAX_NOTICE_PAGES = 5
 _MAX_LIST_ROWS_TO_SCAN = 30
@@ -143,12 +146,13 @@ def _validated_public_url(url: str, *, article: bool) -> str:
         port = parts.port
     except ValueError as exc:
         raise ClueSourceUnavailable("校方通知链接端口无效") from exc
-    if (parts.scheme != "https" or parts.hostname != _HOST or parts.username
+    allowed_path = _NOTICE_HOST_PATHS.get(parts.hostname or "")
+    if (parts.scheme != "https" or allowed_path is None or parts.username
             or parts.password or port not in (None, 443) or parts.query or parts.fragment):
         raise ClueSourceUnavailable("校方通知链接不在允许的公开来源范围内")
     if not article and parts.path not in {"/tzgg.htm"} and not _LIST_PAGE_PATH.fullmatch(parts.path):
         raise ClueSourceUnavailable("校方通知列表地址无效")
-    if article and not _NOTICE_PATH.fullmatch(parts.path):
+    if article and not allowed_path.fullmatch(parts.path):
         raise ClueSourceUnavailable("校方通知正文地址无效")
     return url
 
@@ -433,6 +437,70 @@ def _notice_clause_validity(text: str, published_at: str | None) -> dict:
     }
 
 
+def _relative_event_day_validity(clause: str, notice_text: str,
+                                 published_at: str | None) -> dict:
+    """Resolve a relative event day only when this notice states one event date."""
+    empty = {"valid_from": None, "valid_to": None, "validity_windows": []}
+    if not re.search(
+        r"\u5f53\u5929|\u5f53\u65e5|\u5178\u793c\u671f\u95f4|"
+        r"\u6d3b\u52a8\u671f\u95f4|\u7ed3\u675f\u540e", clause,
+    ):
+        return empty
+    event_pattern = (
+        r"(?:\u6bd5\u4e1a\u5178\u793c|\u5178\u793c|\u8fce\u65b0\u6d3b\u52a8|"
+        r"\u6821\u5e86\u6d3b\u52a8|\u9a6c\u62c9\u677e|\u8003\u8bd5).*?"
+        r"(?:\u5c06\u4e8e|\u5b9a\u4e8e|\u4e8e)\s*"
+        r"(?:(?P<year>20\d{2})\u5e74)?"
+        r"(?P<month>\d{1,2})\u6708(?P<day>\d{1,2})\u65e5"
+    )
+    event_dates = list(re.finditer(event_pattern, str(notice_text or "")))
+    if len(event_dates) != 1:
+        return empty
+    match = event_dates[0]
+    anchor_date = None
+    try:
+        anchor_value = str(published_at or "").strip()
+        if anchor_value:
+            anchor_date = datetime.fromisoformat(
+                anchor_value.replace("Z", "+00:00"),
+            ).astimezone(_CHINA_TZ).date()
+    except ValueError:
+        anchor = _parse_published_at(published_at or "")
+        if anchor:
+            anchor_date = datetime.fromisoformat(
+                anchor.replace("Z", "+00:00"),
+            ).astimezone(_CHINA_TZ).date()
+    year = int(match.group("year") or (anchor_date.year if anchor_date else 0))
+    if not year:
+        return empty
+    try:
+        event_day = date(year, int(match.group("month")), int(match.group("day")))
+        if not match.group("year") and anchor_date and event_day < anchor_date - timedelta(days=180):
+            event_day = date(year + 1, event_day.month, event_day.day)
+        time_ranges = list(_TIME_RANGE_RE.finditer(clause))
+        if len(time_ranges) > 1:
+            return empty
+        if time_ranges:
+            item = time_ranges[0]
+            start_clock = time(int(item.group("start_hour")), int(item.group("start_minute")))
+            end_clock = time(int(item.group("end_hour")), int(item.group("end_minute")))
+            if end_clock <= start_clock:
+                return empty
+        else:
+            start_clock, end_clock = time.min, time(23, 59, 59)
+    except ValueError:
+        return empty
+    start = datetime.combine(event_day, start_clock, tzinfo=_CHINA_TZ)
+    end = datetime.combine(event_day, end_clock, tzinfo=_CHINA_TZ)
+    window = {
+        "valid_from": start.astimezone(timezone.utc).isoformat(
+            timespec="seconds").replace("+00:00", "Z"),
+        "valid_to": end.astimezone(timezone.utc).isoformat(
+            timespec="seconds").replace("+00:00", "Z"),
+    }
+    return {**window, "validity_windows": [window]}
+
+
 def _notice_clause_location(text: str) -> tuple[str, str, str]:
     """Return the named road/access object, its scope, and a direction hint."""
     source = " ".join(str(text or "").split())
@@ -626,6 +694,10 @@ def _notice_control_clauses(text: str, published_at: str | None) -> list[dict]:
             segment_validity = _notice_clause_validity(segment, published_at)
             if not segment_validity["validity_windows"]:
                 segment_validity = line_validity
+            if not segment_validity["validity_windows"]:
+                segment_validity = _relative_event_day_validity(
+                    segment, text, published_at,
+                )
 
             directional_roads = list(re.finditer(
                 r"(?P<road>[\u4e00-\u9fffA-Za-z0-9·]{2,40}?(?:大道|公路|路|街))"
