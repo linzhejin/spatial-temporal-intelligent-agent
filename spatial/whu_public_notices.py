@@ -534,6 +534,15 @@ def _notice_clause_location(text: str) -> tuple[str, str, str]:
     if gate_match and any(word in source for word in ("专用通道", "禁止", "关闭", "封闭")):
         return gate_match.group("gate"), "gate_access", ""
 
+    side_road = re.search(
+        r"(?:关闭|封闭)[^，,；;。]{0,10}?"
+        r"(?P<road>[\u4e00-\u9fffA-Za-z0-9·]{2,30}?(?:大道|公路|路|街))"
+        r"(?=两侧通道)",
+        source,
+    )
+    if side_road:
+        return side_road.group("road"), "road_segment", ""
+
     maneuver = re.search(
         r"从(?P<origin>[^，,；;。]{1,60}?)驶入(?P<destination>[^，,；;。]{1,60})",
         source,

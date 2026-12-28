@@ -688,3 +688,12 @@ def test_permitted_exit_gates_are_not_mixed_into_entry_restriction():
 
     assert clauses
     assert all("\u51cc\u6ce2\u95e8" not in row["road_hint"] for row in clauses)
+
+
+def test_closed_road_channels_are_kept_as_reviewable_road_scope():
+    text = "\u6bd5\u4e1a\u5178\u793c\u5f53\u5929\uff0c\u4e34\u65f6\u5173\u95ed\u516b\u4e00\u8def\u4e24\u4fa7\u901a\u9053"
+    clauses = notices._notice_control_clauses(text, "2024-06-18T02:00:00Z")
+
+    assert len(clauses) == 1
+    assert clauses[0]["binding_scope"] == "road_segment"
+    assert clauses[0]["road_hint"] == "\u516b\u4e00\u8def"
