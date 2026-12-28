@@ -327,6 +327,42 @@
         if (segmentSection.children.length > 1) detailLeft.appendChild(segmentSection);
       }
 
+      if (row.draft && (
+        (row.draft.binding_scope && row.draft.binding_scope !== 'unknown')
+        || row.draft.direction_hint || row.draft.validity_hint
+      )) {
+        var controlSection = document.createElement('section');
+        controlSection.className = 'clue-evidence clue-road-control-hints';
+        var controlTitle = document.createElement('h4');
+        controlTitle.textContent = '管制条款线索';
+        controlSection.appendChild(controlTitle);
+        var scopeNames = {
+          road_segment: '道路路段',
+          maneuver: '道路间驶入关系',
+          gate_access: '校门进出规则',
+          mixed: '包含不同范围',
+          unknown: '范围待定'
+        };
+        if (row.draft.binding_scope) {
+          var scopeLine = document.createElement('p');
+          scopeLine.className = 'clue-meta';
+          scopeLine.textContent = '范围：' + (scopeNames[row.draft.binding_scope] || '待核');
+          if (row.draft.binding_scope === 'maneuver' || row.draft.binding_scope === 'gate_access') {
+            scopeLine.textContent += '，系统不自动生成路段候选';
+          }
+          controlSection.appendChild(scopeLine);
+        }
+        [['方向原文', row.draft.direction_hint], ['时间原文', row.draft.validity_hint]]
+          .forEach(function (item) {
+            if (!item[1]) return;
+            var hintLine = document.createElement('p');
+            hintLine.className = 'clue-meta';
+            hintLine.textContent = item[0] + '：' + item[1];
+            controlSection.appendChild(hintLine);
+          });
+        detailLeft.appendChild(controlSection);
+      }
+
       var relationshipSection = document.createElement('section');
       relationshipSection.className = 'clue-evidence clue-source-relationships';
       relationshipSection.id = 'clue-source-relationships';

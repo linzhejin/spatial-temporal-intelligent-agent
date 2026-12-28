@@ -1,0 +1,72 @@
+{
+  "built_at_utc": "2026-12-28T11:46:12Z",
+  "interpretation": {
+    "field_annotations_are_independent": false,
+    "full_page_text_is_stored": false,
+    "records_are_parser_outputs": true,
+    "records_are_route_ground_truth": false,
+    "road_edge_binding_is_resolved": false
+  },
+  "limitations": [
+    "All official notices are historical records.",
+    "Road names and endpoints still require map binding before routing use.",
+    "Image candidates and management or user reports in the local supporting dataset do not have a fully adjudicated event-edge truth set.",
+    "The 35 Amap road records are a single historical snapshot, not continuous campus sensing.",
+    "The six management or report replay cases are simulated inputs."
+  ],
+  "local_supporting_assets": {
+    "embedded_media_references": 50,
+    "manifest_sha256": "17939dc9ec7f328211f922b15beb0a208afa40917c695c6cd3f7423c00bd3fc6",
+    "model_output_images": 4,
+    "path_from_repo_root": "datasets/campus_multisource_constraints_v1",
+    "record_count": 44,
+    "simulation_scenarios": 6,
+    "source_documents": 5,
+    "status": "local_only_source_material_not_copied_into_this_pack",
+    "traffic_road_records": 35
+  },
+  "manual_audit_label_count": 9,
+  "manual_audit_label_file": "audit_labels.jsonl",
+  "record_count": 18,
+  "records_file": "records.jsonl",
+  "records_sha256": "4e061f17056c59c35eea9f42ae1795d61837683bb2843ba37579d9489486098f",
+  "schema_version": "paper-method-source-pack-v1",
+  "source_groups": [
+    {
+      "parsed_candidate_count": 1,
+      "route_relevant_record_count": 1,
+      "source_id": "WHU-2025-CONSTRUCTION",
+      "source_url": "https://www.whu.edu.cn/info/5231/256514.htm"
+    },
+    {
+      "parsed_candidate_count": 1,
+      "route_relevant_record_count": 1,
+      "source_id": "WHU-2025-MARATHON",
+      "source_url": "https://www.whu.edu.cn/info/5231/251264.htm"
+    },
+    {
+      "parsed_candidate_count": 2,
+      "route_relevant_record_count": 2,
+      "source_id": "WHU-2026-EXAM",
+      "source_url": "https://www.whu.edu.cn/info/5231/280604.htm"
+    },
+    {
+      "parsed_candidate_count": 6,
+      "route_relevant_record_count": 6,
+      "source_id": "WHU-2025-ORIENTATION",
+      "source_url": "https://www.whu.edu.cn/info/5231/257584.htm"
+    },
+    {
+      "parsed_candidate_count": 8,
+      "route_relevant_record_count": 8,
+      "source_id": "WHU-2023-HOMECOMING",
+      "source_url": "https://www.whu.edu.cn/info/5231/243654.htm"
+    }
+  ],
+  "split_policy": {
+    "all_records": "development",
+    "grouping_key": "source_group_id",
+    "held_out_test_set": "not_created",
+    "reason": "These official pages were used while developing and correcting the parser."
+  }
+}

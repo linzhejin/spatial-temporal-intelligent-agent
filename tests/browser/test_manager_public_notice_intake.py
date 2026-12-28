@@ -67,6 +67,9 @@ def test_manager_public_notice_button_registers_review_only_candidate(tmp_path, 
                 "start_location_hint": "南门路口",
                 "end_location_hint": "图书馆路口",
             }],
+            "binding_scope": "road_segment",
+            "direction_hint": "由南向北",
+            "validity_hint": "12月19日7:00至18:00",
         }, "edge_candidates": [],
         "confidence": 0.0, "need_human": True, "status": "reviewing",
     }
@@ -118,6 +121,15 @@ def test_manager_public_notice_button_registers_review_only_candidate(tmp_path, 
             )
             expect(page.locator("#clue-detail .clue-road-segments")).to_contain_text(
                 "终点：图书馆路口"
+            )
+            expect(page.locator("#clue-detail .clue-road-control-hints")).to_contain_text(
+                "范围：道路路段"
+            )
+            expect(page.locator("#clue-detail .clue-road-control-hints")).to_contain_text(
+                "方向原文：由南向北"
+            )
+            expect(page.locator("#clue-detail .clue-road-control-hints")).to_contain_text(
+                "时间原文：12月19日7:00至18:00"
             )
             expect(page.locator("#clue-create-message")).to_contain_text("有效期已结束")
 

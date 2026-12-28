@@ -176,9 +176,19 @@ def _clean_draft(value) -> dict:
     draft = {}
     event_type = value.get("event_type")
     draft["event_type"] = event_type if event_type in EVENT_TYPES else ""
-    for field in ("name", "description", "place", "road_hint", "source_excerpt"):
+    for field in (
+        "name", "description", "place", "road_hint", "source_excerpt",
+        "direction_hint", "validity_hint",
+    ):
         raw = value.get(field)
         draft[field] = str(raw).strip()[:300] if isinstance(raw, str) else ""
+    binding_scope = value.get("binding_scope")
+    draft["binding_scope"] = (
+        binding_scope if binding_scope in {
+            "road_segment", "maneuver", "gate_access", "unknown", "mixed",
+        }
+        else "unknown"
+    )
     raw_segments = value.get("road_segments")
     segments = []
     if isinstance(raw_segments, list):

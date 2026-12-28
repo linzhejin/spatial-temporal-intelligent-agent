@@ -2560,6 +2560,8 @@ def _edge_candidates_from_name(G, hint: str, limit: int = 5) -> list:
 
 
 def _notice_edge_candidates(G, draft: dict) -> list:
+    if draft.get("binding_scope") in {"maneuver", "gate_access"}:
+        return []
     hint = str(draft.get("road_hint") or "").strip()
     if not hint:
         hint = "；".join(

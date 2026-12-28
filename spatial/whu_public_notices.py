@@ -27,7 +27,7 @@ _LIST_PAGE_PATH = re.compile(r"^/tzgg/\d+\.htm$")
 _NOTICE_PATH = re.compile(r"^/info/5231/\d+\.htm$")
 _ROAD_TERMS = (
     "交通", "道路", "施工", "管控", "封闭", "限行", "禁行", "通行",
-    "绕行", "拥堵", "维修", "车行", "机动车",
+    "绕行", "拥堵", "维修", "车行", "机动车", "关闭", "校门",
 )
 _DATE_RANGE_RE = re.compile(
     r"(?:(?P<year>20\d{2})年)?(?P<month>\d{1,2})月(?P<start_day>\d{1,2})日?"
@@ -43,6 +43,12 @@ _TIME_RANGE_RE = re.compile(
 _SINGLE_OR_LIST_DATE_RE = re.compile(
     r"(?:(?P<year>20\d{2})年)?(?P<month>\d{1,2})月"
     r"(?P<days>\d{1,2}日(?:\s*[、,，]\s*\d{1,2}日)*)"
+)
+_DATE_TIME_PAIR_RE = re.compile(
+    r"(?:(?P<year>20\d{2})年)?(?P<month>\d{1,2})月(?P<day>\d{1,2})日?\s*"
+    r"(?P<start_hour>\d{1,2})[:：](?P<start_minute>\d{2})\s*"
+    r"(?:至|到|[-—~～])\s*"
+    r"(?P<end_hour>\d{1,2})[:：](?P<end_minute>\d{2})"
 )
 _CHINA_TZ = timezone(timedelta(hours=8))
 
@@ -185,7 +191,10 @@ def _is_road_related(title: str) -> bool:
 
 def _parse_published_at(value: str) -> str | None:
     text = str(value or "").strip()
-    for pattern in ("%Y-%m-%d %H:%M", "%Y-%m-%d", "%Y年%m月%d日"):
+    for pattern in (
+        "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M",
+        "%Y-%m-%d", "%Y/%m/%d", "%Y年%m月%d日",
+    ):
         try:
             local = datetime.strptime(text, pattern).replace(
                 tzinfo=timezone(timedelta(hours=8)))
@@ -194,6 +203,21 @@ def _parse_published_at(value: str) -> str | None:
         except ValueError:
             continue
     return None
+
+
+def _published_at_source_text(page_text: str, meta: dict[str, str]) -> str:
+    """Prefer page publication metadata, then its visible date label."""
+    for key in ("pubdate", "publishdate", "publish_time", "date"):
+        value = str(meta.get(key) or "").strip()
+        if _parse_published_at(value):
+            return value
+    visible = re.search(
+        r"(?:发布时间|发布日期|发布日)\s*[:：]\s*"
+        r"(20\d{2}(?:[-/年]\d{1,2}(?:[-/月]\d{1,2}日?)?|年\d{1,2}月\d{1,2}日?)"
+        r"(?:[ T]\d{1,2}[:：]\d{2})?)",
+        str(page_text or ""),
+    )
+    return visible.group(1).strip() if visible else ""
 
 
 def _notice_validity_window(text: str, published_at: str | None) -> dict:
@@ -354,6 +378,364 @@ def _single_date_validity_windows(text: str, published_at: str | None) -> dict:
             "validity_windows": windows}
 
 
+def _notice_clause_validity(text: str, published_at: str | None) -> dict:
+    """Parse dates paired with their own time ranges inside one notice clause."""
+    empty = {"valid_from": None, "valid_to": None, "validity_windows": []}
+    source = str(text or "")
+    if _DATE_RANGE_RE.search(source):
+        ranged = _notice_validity_window(source, published_at)
+        if ranged["validity_windows"]:
+            return ranged
+    pairs = list(_DATE_TIME_PAIR_RE.finditer(source))
+    if not pairs or len(pairs) > _MAX_DAILY_WINDOWS:
+        return empty
+    anchor = _parse_published_at(published_at or "")
+    anchor_date = (
+        datetime.fromisoformat(anchor.replace("Z", "+00:00")).astimezone(_CHINA_TZ).date()
+        if anchor else None
+    )
+    windows = []
+    try:
+        for pair in pairs:
+            if not pair.group("year") and not anchor_date:
+                return empty
+            year = int(pair.group("year") or anchor_date.year)
+            day = date(year, int(pair.group("month")), int(pair.group("day")))
+            if not pair.group("year") and day < anchor_date - timedelta(days=180):
+                day = date(year + 1, day.month, day.day)
+            start_clock = time(
+                int(pair.group("start_hour")), int(pair.group("start_minute")),
+            )
+            end_clock = time(
+                int(pair.group("end_hour")), int(pair.group("end_minute")),
+            )
+            if end_clock <= start_clock:
+                return empty
+            start = datetime.combine(day, start_clock, tzinfo=_CHINA_TZ)
+            end = datetime.combine(day, end_clock, tzinfo=_CHINA_TZ)
+            windows.append({
+                "valid_from": start.astimezone(timezone.utc).isoformat(
+                    timespec="seconds").replace("+00:00", "Z"),
+                "valid_to": end.astimezone(timezone.utc).isoformat(
+                    timespec="seconds").replace("+00:00", "Z"),
+            })
+    except ValueError:
+        return empty
+    if len({(row["valid_from"], row["valid_to"]) for row in windows}) != len(windows):
+        windows = list(dict.fromkeys(
+            (row["valid_from"], row["valid_to"]) for row in windows
+        ))
+        windows = [{"valid_from": start, "valid_to": end} for start, end in windows]
+    return {
+        "valid_from": windows[0]["valid_from"] if len(windows) == 1 else None,
+        "valid_to": windows[0]["valid_to"] if len(windows) == 1 else None,
+        "validity_windows": windows,
+    }
+
+
+def _notice_clause_location(text: str) -> tuple[str, str, str]:
+    """Return the named road/access object, its scope, and a direction hint."""
+    source = " ".join(str(text or "").split())
+    single_cycle = re.search(
+        r"(?P<origin>[^，,；;。]{2,40}路口)进\s*[，,]?\s*"
+        r"(?P<destination>[^，,；;。]{2,40}方向)出",
+        source,
+    )
+    if "单循环通行" in source and single_cycle:
+        origin = single_cycle.group("origin").strip()
+        destination = single_cycle.group("destination").strip()
+        hint = f"单循环通行（{origin}进，{destination}出）"
+        return f"{origin}→{destination}", "maneuver", hint
+    if "校门" in source:
+        road_match = re.search(
+            r"沿(?P<road>[^，,；;。]{2,50}?(?:大道|公路|路))的?(?:所有|各)?校门",
+            source,
+        )
+        names_match = re.search(r"校门[（(]([^）)]{1,100})[）)]", source)
+        names = f"（{names_match.group(1)}）" if names_match else ""
+        if road_match and any(word in source for word in ("关闭", "封闭", "禁止")):
+            road = road_match.group("road").strip(" 的")
+            return f"{road}沿线校门{names}", "gate_access", ""
+        if names_match and any(word in source for word in ("关闭", "封闭", "禁止")):
+            return "校门" + names, "gate_access", ""
+    gate_match = re.search(
+        r"(?P<gate>(?:弘毅|茶港|文澜|洪波|凌波|扬波|珞珈|自强|杏林|"
+        r"珞瑜|桂园|梅园)[一二三四五六七八九十]?(?:门|门出|门入口))",
+        source,
+    )
+    if gate_match and any(word in source for word in ("专用通道", "禁止", "关闭", "封闭")):
+        return gate_match.group("gate"), "gate_access", ""
+
+    maneuver = re.search(
+        r"从(?P<origin>[^，,；;。]{1,60}?)驶入(?P<destination>[^，,；;。]{1,60})",
+        source,
+    )
+    if maneuver:
+        origin = maneuver.group("origin").strip(" 的")
+        destination = maneuver.group("destination").strip(" 的")
+        return f"{origin}→{destination}", "maneuver", ""
+
+    directional = re.search(
+        r"从(?P<road>[^，,；;。]{1,100}?)(?P<movement>上行|下行)至"
+        r"(?P<destination>[^，,；;。]{1,50})",
+        source,
+    )
+    if directional:
+        road = directional.group("road").strip(" 的")
+        hint = directional.group("movement") + "至" + directional.group("destination").strip()
+        return road, "road_segment", hint
+
+    road_group = re.search(
+        r"(?P<road>[\u4e00-\u9fffA-Za-z0-9·]{2,40}?(?:大道|公路|路|街))"
+        r"(?P<direction>由(?:南向北|北向南|东向西|西向东))",
+        source,
+    )
+    if road_group:
+        return road_group.group("road"), "road_segment", road_group.group("direction")
+
+    one_way_route = re.search(
+        r"(?P<road>[\u4e00-\u9fffA-Za-z0-9·]{2,30}(?:大道|公路|路|街)"
+        r"(?:至|到)[\u4e00-\u9fffA-Za-z0-9·]{2,30}(?:大道|公路|路|街))"
+        r"(?P<tail>单向行驶(?:[（(][^）)]{1,80}[）)])?)",
+        source,
+    )
+    if one_way_route:
+        return (
+            one_way_route.group("road"),
+            "road_segment",
+            one_way_route.group("tail"),
+        )
+    one_way = re.search(
+        r"(?P<road>[^，,；;。]{2,40}?(?:大道|公路|路|街))"
+        r"(?P<tail>[^，,；;。]{0,50}?单向(?:进出|通行|行驶))",
+        source,
+    )
+    if one_way:
+        road = one_way.group("road").strip()
+        if "电动自行车" in road:
+            road = road.replace("电动自行车", "").strip()
+        tail = one_way.group("tail").strip()
+        if tail.startswith(road):
+            tail = tail[len(road):].strip()
+        tail = tail.replace("电动自行车", "").replace("自行车", "").strip()
+        return road, "road_segment", tail
+
+    control = re.search(
+        r"实行(?:车辆)?限行管控|实行(?:道路)?交通(?:临时)?管控|"
+        r"实施(?:道路)?(?:交通)?(?:临时)?管控|实行管控|实施管控|"
+        r"全线封闭|临时封闭|封闭施工|"
+        r"禁止|车辆限行|单边通行|单向(?:通行|行驶)|单循环通行",
+        source,
+    )
+    before = source[:control.start()] if control else source
+    before_parts = re.split(r"[，,]", before)
+    location = before_parts[-1].strip(" 对于 ")
+    location = re.sub(r"^\d+\s*[.、．]\s*", "", location)
+    location = re.sub(
+        r"^(?:(?:20\d{2}年)?\d{1,2}月\d{1,2}(?:至|到|[-—~～])"
+        r"\d{1,2}日?\s*)?(?:\d{1,2}[:：]\d{2}\s*(?:至|到|[-—~～])"
+        r"\d{1,2}[:：]\d{2}\s*[，,]?\s*)?",
+        "",
+        location,
+    )
+    location = re.sub(r"^(?:对|在|于)\s*", "", location).strip(" ：:")
+    if not re.search(
+        r"(?:大道|公路|道路|路段|路口|街|路(?=[（(，,；;。至到]|$))",
+        location,
+    ):
+        road_match = re.search(
+            r"[\u4e00-\u9fffA-Za-z0-9·]{2,40}(?:大道|公路|路|街)"
+            r"(?=路段|[（(，,；;。]|$|由|实行|实施|禁止|全线|单向)",
+            source,
+        )
+        location = road_match.group(0) if road_match else ""
+
+    direction_match = re.search(
+        r"(?:从[^，,；;。]{1,40}方向)?单向(?:进出|通行)|"
+        r"由(?:南向北|北向南|东向西|西向东)|"
+        r"单向行驶(?:[（(][^）)]{1,80}[）)])?|"
+        r"机动车顺时针单向通行|顺时针单向通行|"
+        r"(?:东|西|南|北)侧道路[^，,；;。]{0,20}(?:单边|单向)通行|"
+        r"(?:上行|下行)至[^，,；;。]{1,40}",
+        source,
+    )
+    return location, "road_segment", direction_match.group(0) if direction_match else ""
+
+
+def _notice_clause_modes(text: str) -> list[str]:
+    source = str(text or "")
+    modes = []
+    if any(word in source for word in ("机动车", "汽车", "车辆")):
+        modes.append("drive")
+    if any(word in source for word in ("非机动车", "自行车", "骑行")):
+        modes.append("bike")
+    if any(word in source for word in ("行人", "步行")):
+        modes.append("walk")
+    return modes
+
+
+def _notice_control_clauses(text: str, published_at: str | None) -> list[dict]:
+    """Extract reviewable, clause-level constraints without publishing events."""
+    clauses = []
+    for raw_line in str(text or "").splitlines():
+        line = " ".join(raw_line.split()).strip()
+        if not line:
+            continue
+        line = re.sub(r"^\s*\d+\s*[.、．]\s*", "", line).strip()
+        if (
+            "具体事项如下" in line or "管控如下" in line
+            or re.match(r"^(?:封闭|管制|施工)(?:路段|道路|时间)\s*[:：]", line)
+        ):
+            continue
+        line_validity = _notice_clause_validity(line, published_at)
+        pieces = [piece.strip() for piece in re.split(r"[；;。]", line) if piece.strip()]
+        segments = []
+        for piece in pieces:
+            one_way = re.search(
+                r"[，,](?=[^，,]{0,30}(?:单向进出|单向通行|单向行驶))", piece,
+            )
+            if one_way:
+                segments.extend(part.strip() for part in (
+                    piece[:one_way.start()], piece[one_way.end():],
+                ) if part.strip())
+            else:
+                segments.append(piece)
+        for segment in segments:
+            movement_control = any(term in segment for term in (
+                "封闭", "关闭", "禁止", "限行", "单向", "单边",
+                "单循环", "顺时针",
+            ))
+            parking_section = any(word in segment for word in ("停车地点", "停车管理"))
+            explicit_movement = re.search(
+                r"单向行驶|单向通行|单循环通行|顺时针单向通行|"
+                r"由(?:南向北|北向南|东向西|西向东)",
+                segment,
+            )
+            if parking_section and not explicit_movement:
+                continue
+            if not movement_control or (
+                any(word in segment for word in ("停放", "停车"))
+                and not any(term in segment for term in (
+                    "通行", "驶入", "驶出", "单向", "单边", "封闭", "关闭",
+                ))
+            ):
+                continue
+            location, scope, direction_hint = _notice_clause_location(segment)
+            if not location:
+                continue
+            segment_validity = _notice_clause_validity(segment, published_at)
+            if not segment_validity["validity_windows"]:
+                segment_validity = line_validity
+
+            directional_roads = list(re.finditer(
+                r"(?P<road>[\u4e00-\u9fffA-Za-z0-9·]{2,40}?(?:大道|公路|路|街))"
+                r"(?P<direction>由(?:南向北|北向南|东向西|西向东))",
+                segment,
+            ))
+            if len(directional_roads) > 1:
+                for match in directional_roads:
+                    clauses.append({
+                        "road_hint": match.group("road"),
+                        "binding_scope": "road_segment",
+                        "direction_hint": match.group("direction"),
+                        "action": "notice",
+                        "blocked_modes": [],
+                        "affected_modes": [],
+                        "description": segment[:300],
+                        "validity": segment_validity,
+                    })
+                continue
+
+            modes = _notice_clause_modes(segment)
+            action = "closure" if any(word in segment for word in (
+                "封闭", "关闭", "禁止", "限行", "谢绝",
+            )) else "notice"
+            clauses.append({
+                "road_hint": location,
+                "binding_scope": scope,
+                "direction_hint": direction_hint,
+                "action": action,
+                "blocked_modes": modes if action == "closure" else [],
+                "affected_modes": modes,
+                "description": segment[:300],
+                "validity": segment_validity,
+            })
+    return clauses
+
+
+def _notice_candidate_drafts(title: str, body: str, published_at: str,
+                             validity: dict) -> list[dict]:
+    """Combine compatible clause fields while retaining each active time window."""
+    clauses = _notice_control_clauses(body, published_at)
+    if not clauses:
+        base = _notice_draft(title, body, validity)
+        windows = validity["validity_windows"] or [{
+            "valid_from": base.get("valid_from"), "valid_to": base.get("valid_to"),
+        }]
+        return [{**base, **window} for window in windows]
+    inherited_windows = (
+        validity["validity_windows"]
+        if _TIME_RANGE_RE.search(body)
+        else []
+    )
+    explicit_road = re.search(
+        r"(?:封闭路段|管制路段|施工路段|封闭道路|管制道路|影响道路|涉及道路)"
+        r"\s*[:：]\s*([^\n。；;]{2,160})",
+        body,
+    )
+    grouped: dict[tuple, dict] = {}
+    for clause in clauses:
+        clause_validity = clause["validity"]
+        windows = clause_validity["validity_windows"] or inherited_windows
+        if not windows:
+            windows = [{"valid_from": None, "valid_to": None}]
+        for window in windows:
+            key = (
+                clause["action"], tuple(clause["blocked_modes"]),
+                tuple(clause["affected_modes"]), clause["binding_scope"],
+                clause["direction_hint"], window["valid_from"], window["valid_to"],
+            )
+            row = grouped.setdefault(key, {
+                "event_type": clause["action"],
+                "name": title[:300],
+                "description_parts": [],
+                "road_hints": [],
+                "road_segments": [],
+                "direction": "",
+                "direction_hint": clause["direction_hint"],
+                "binding_scope": clause["binding_scope"],
+                "action": clause["action"],
+                "blocked_modes": clause["blocked_modes"],
+                "affected_modes": clause["affected_modes"],
+                "cost_multiplier": None,
+                "valid_from": window["valid_from"],
+                "valid_to": window["valid_to"],
+                "evidence": [],
+            })
+            if clause["road_hint"] and clause["road_hint"] not in row["road_hints"]:
+                row["road_hints"].append(clause["road_hint"])
+            row["description_parts"].append(clause["description"])
+            if clause["binding_scope"] == "road_segment" and clause["road_hint"]:
+                for segment in _road_segments_from_hint(clause["road_hint"]):
+                    if segment not in row["road_segments"]:
+                        row["road_segments"].append(segment)
+            row["evidence"].append(clause["description"])
+    drafts = []
+    for row in grouped.values():
+        road_hints = row.pop("road_hints")
+        if explicit_road and len(clauses) == 1:
+            road_hint = " ".join(explicit_road.group(1).split())
+        else:
+            road_hint = "；".join(road_hints)
+        row["road_hint"] = road_hint
+        row["place"] = road_hint
+        row["description"] = "；".join(dict.fromkeys(row.pop("description_parts")))[:300]
+        row["road_segments"] = row["road_segments"][:12]
+        row["evidence"] = list(dict.fromkeys(row["evidence"]))[:10]
+        drafts.append(row)
+    return drafts
+
+
 def _road_segment_hints(location: str) -> dict:
     """Keep explicit road endpoints from a notice as reviewable text hints."""
     pair = re.search(
@@ -373,6 +755,37 @@ def _road_segment_hints(location: str) -> dict:
         "start_location_hint": pair.group(1).strip(" ，,：:。"),
         "end_location_hint": pair.group(2).strip(" ，,：:。"),
     }
+
+
+def _road_segments_from_hint(location: str) -> list[dict]:
+    segments = []
+    for component in re.split(r"[、，,；;]", str(location or "")):
+        road_hint = " ".join(component.split()).strip()
+        if not road_hint:
+            continue
+        endpoints = _road_segment_hints(road_hint)
+        if not endpoints["start_location_hint"] and not endpoints["end_location_hint"]:
+            route_parts = [
+                part.strip(" ，,：:。")
+                for part in re.split(r"[－—–→-]+", road_hint)
+                if part.strip(" ，,：:。")
+            ]
+            if len(route_parts) >= 2 and "路口" in route_parts[0]:
+                endpoints = {
+                    "start_location_hint": route_parts[0],
+                    "end_location_hint": route_parts[-1],
+                }
+            else:
+                between = re.search(r"(.{1,60}?)(?:至|到)(.{1,60}?)(?:路段)?$", road_hint)
+                if between:
+                    endpoints = {
+                        "start_location_hint": between.group(1).strip(" ，,：:。"),
+                        "end_location_hint": between.group(2).strip(" ，,：:。"),
+                    }
+        segment = {"road_hint": road_hint, **endpoints}
+        if segment not in segments:
+            segments.append(segment)
+    return segments
 
 
 def _notice_draft(title: str, body: str, validity: dict) -> dict:
@@ -414,10 +827,7 @@ def _notice_draft(title: str, body: str, validity: dict) -> dict:
         if not normalized_location or normalized_location in seen_segment_locations:
             continue
         seen_segment_locations.add(normalized_location)
-        road_segments.append({
-            "road_hint": normalized_location,
-            **_road_segment_hints(normalized_location),
-        })
+        road_segments.extend(_road_segments_from_hint(normalized_location))
     restriction_lines = [
         " ".join(line.split()) for line in body.splitlines()
         if any(term in line for term in ("禁止", "不得", "限行", "封闭施工", "全封闭"))
@@ -454,6 +864,9 @@ def _notice_draft(title: str, body: str, validity: dict) -> dict:
         "road_hint": road_hint,
         "road_segments": road_segments[:12],
         "direction": "",
+        "direction_hint": "",
+        "validity_hint": "",
+        "binding_scope": "road_segment" if road_hint else "unknown",
         "action": action,
         "blocked_modes": modes,
         "affected_modes": modes,
@@ -544,9 +957,9 @@ def fetch_notice_candidates(*, query_keyword: str | None = None,
         publisher_match = re.search(r"发布单位\s*[:：]\s*([^\n]{1,80})", page_text)
         if publisher_match:
             publisher = publisher_match.group(1).strip() or publisher
-        published_at = article.meta.get("pubdate", "").strip()
+        published_at = _published_at_source_text(page_text, article.meta)
         validity = _notice_validity_window(body, published_at)
-        draft = _notice_draft(title, body, validity)
+        drafts = _notice_candidate_drafts(title, body, published_at, validity)
         provenance = ["武汉大学公开通知公告"]
         if publisher:
             provenance.append("发布单位：" + publisher)
@@ -556,13 +969,12 @@ def fetch_notice_candidates(*, query_keyword: str | None = None,
         if (normalized_query
                 and normalized_query not in re.sub(r"[\W_]+", "", raw_text.casefold())):
             continue
-        windows = validity["validity_windows"] or [{"valid_from": None, "valid_to": None}]
-        for window in windows:
-            window_draft = {
-                **draft,
-                "valid_from": window["valid_from"],
-                "valid_to": window["valid_to"],
+        for draft in drafts:
+            window = {
+                "valid_from": draft.get("valid_from"),
+                "valid_to": draft.get("valid_to"),
             }
+            window_draft = {**draft, **window, "source_excerpt": body[:300]}
             candidates.append({
                 "kind": "official_notice",
                 "summary": title[:60],
@@ -573,7 +985,7 @@ def fetch_notice_candidates(*, query_keyword: str | None = None,
                 "reported_at": _parse_published_at(published_at),
                 "valid_from": window["valid_from"],
                 "valid_to": window["valid_to"],
-                "draft": {**window_draft, "source_excerpt": body[:300]},
+                "draft": window_draft,
                 "edge_candidates": [],
                 "confidence": 0.0,
                 "need_human": True,

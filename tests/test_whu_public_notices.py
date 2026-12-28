@@ -156,6 +156,230 @@ def test_direct_official_article_extracts_numbered_narrative_control_clauses(mon
         assert candidate["edge_candidates"] == []
 
 
+def test_visible_publish_date_anchors_yearless_control_windows(monkeypatch):
+    article_url = "https://www.whu.edu.cn/info/5231/262184.htm"
+    article_html = """
+      <meta name="ArticleTitle" content="研究生考试期间校园交通临时管控通知" />
+      <meta name="ContentSource" content="保卫部" />
+      <div class="v_news_content">
+        <p>2.12月20-21日7:00-18:00，松园中路路段（教四路口-高压大厅路口）实行交通临时管控，禁止其他机动车辆通行。</p>
+      </div>
+      <p>发布时间：2025-12-16</p>
+    """
+    monkeypatch.setattr(
+        notices, "_fetch_public_html",
+        lambda _url, *, article, deadline_monotonic=None: article_html,
+    )
+
+    candidates = notices.fetch_notice_candidates(source_url=article_url)
+
+    assert len(candidates) == 2
+    assert [candidate["reported_at"] for candidate in candidates] == [
+        "2025-12-15T16:00:00Z", "2025-12-15T16:00:00Z",
+    ]
+    assert [candidate["valid_from"] for candidate in candidates] == [
+        "2025-12-19T23:00:00Z", "2025-12-20T23:00:00Z",
+    ]
+    assert [candidate["valid_to"] for candidate in candidates] == [
+        "2025-12-20T10:00:00Z", "2025-12-21T10:00:00Z",
+    ]
+
+
+def test_notice_page_controls_keep_clause_road_mode_and_time_together(monkeypatch):
+    article_url = "https://www.whu.edu.cn/info/5231/259724.htm"
+    article_html = """
+      <meta name="ArticleTitle" content="珞珈MINI马拉松期间校园交通管控" />
+      <meta name="PubDate" content="2025-10-31" />
+      <div class="v_news_content">
+        <p>11月1日8:00起至比赛结束，校园交通临时管控如下：</p>
+        <p>1.樱花大道、文体路全线封闭，禁止机动车和非机动车通行；</p>
+        <p>2.禁止机动车辆从桂园路驶入樱花大道；</p>
+        <p>3.禁止机动车辆从自强大道（落英湖路口至行政楼）上行至行政楼。</p>
+        <p>4.自强大道（文理学部教五至落英湖路口）实施道路管制，西侧道路单边通行。</p>
+      </div>
+    """
+    monkeypatch.setattr(
+        notices, "_fetch_public_html",
+        lambda _url, *, article, deadline_monotonic=None: article_html,
+    )
+
+    candidates = notices.fetch_notice_candidates(source_url=article_url)
+
+    assert len(candidates) == 4
+    drafts = [item["draft"] for item in candidates]
+    closure = next(item for item in drafts if item["road_hint"] == "樱花大道、文体路")
+    assert closure["road_hint"] == "樱花大道、文体路"
+    assert closure["blocked_modes"] == ["drive", "bike"]
+    assert closure["binding_scope"] == "road_segment"
+    assert closure["valid_from"] is None
+    assert closure["valid_to"] is None
+
+    turn_ban = next(item for item in drafts if item["binding_scope"] == "maneuver")
+    assert turn_ban["road_hint"] == "桂园路→樱花大道"
+    assert turn_ban["blocked_modes"] == ["drive"]
+    assert turn_ban["binding_scope"] == "maneuver"
+
+    directional_ban = next(
+        item for item in drafts if "自强大道" in item["road_hint"] and item["direction_hint"]
+    )
+    assert directional_ban["road_segments"] == [{
+        "road_hint": "自强大道（落英湖路口至行政楼）",
+        "start_location_hint": "落英湖路口",
+        "end_location_hint": "行政楼",
+    }]
+    assert directional_ban["direction"] == ""
+    assert directional_ban["blocked_modes"] == ["drive"]
+
+    one_side = next(
+        item for item in drafts
+        if item["action"] == "notice" and "单边通行" in item["direction_hint"]
+    )
+    assert one_side["blocked_modes"] == []
+    assert one_side["binding_scope"] == "road_segment"
+    assert "单边通行" in one_side["description"]
+
+
+def test_multiple_explicit_date_time_pairs_remain_separate_control_windows():
+    parsed = notices._notice_clause_validity(
+        "1.11月26日10:00-12:00，11月28日13:30-18:30，11月29日13:30-18:30，"
+        "对文体路西侧路口-樱园四舍路口实行车辆限行管控。",
+        "2023-11-24",
+    )
+
+    assert parsed["validity_windows"] == [
+        {"valid_from": "2023-11-26T02:00:00Z", "valid_to": "2023-11-26T04:00:00Z"},
+        {"valid_from": "2023-11-28T05:30:00Z", "valid_to": "2023-11-28T10:30:00Z"},
+        {"valid_from": "2023-11-29T05:30:00Z", "valid_to": "2023-11-29T10:30:00Z"},
+    ]
+
+
+def test_official_gate_closure_is_kept_separate_from_road_segment_constraints(monkeypatch):
+    article_url = "https://www.whu.edu.cn/info/5231/251264.htm"
+    article_html = """
+      <meta name="ArticleTitle" content="\u5173\u4e8e\u4e34\u65f6\u5173\u95ed\u4e1c\u6e56\u5357\u8def\u6cbf\u7ebf\u6821\u95e8\u7684\u901a\u77e5" />
+      <meta name="ContentSource" content="\u4fdd\u536b\u90e8" />
+      <div class="v_news_content">
+        <p>2025\u5e743\u670823\u65e5\u6bd4\u8d5b\u671f\u95f4\uff0c\u6211\u6821\u6cbf\u4e1c\u6e56\u5357\u8def\u7684\u6240\u6709\u6821\u95e8\uff08\u6587\u6f9c\u95e8\u3001\u6d2a\u6ce2\u95e8\u3001\u51cc\u6ce2\u95e8\u3001\u626c\u6ce2\u95e8\uff09\u5c06\u5b9e\u884c\u4e34\u65f6\u5173\u95ed\uff0c\u7981\u6b62\u673a\u52a8\u8f66\u3001\u975e\u673a\u52a8\u8f66\u548c\u884c\u4eba\u901a\u884c\u3002</p>
+        <p>\u5177\u4f53\u5173\u95ed\u7684\u65f6\u95f4\u4e3a\uff1a2025\u5e743\u670823\u65e57\uff1a30\u81f312:00\u3002</p>
+      </div>
+      <p>\u53d1\u5e03\u65f6\u95f4\uff1a2025-03-21</p>
+    """
+    monkeypatch.setattr(
+        notices, "_fetch_public_html",
+        lambda _url, *, article, deadline_monotonic=None: article_html,
+    )
+
+    candidates = notices.fetch_notice_candidates(source_url=article_url)
+
+    assert len(candidates) == 1
+    draft = candidates[0]["draft"]
+    assert draft["binding_scope"] == "gate_access"
+    assert "\u4e1c\u6e56\u5357\u8def" in draft["road_hint"]
+    assert all(name in draft["road_hint"] for name in ("\u6587\u6f9c\u95e8", "\u6d2a\u6ce2\u95e8", "\u51cc\u6ce2\u95e8", "\u626c\u6ce2\u95e8"))
+    assert draft["action"] == "closure"
+    assert draft["blocked_modes"] == ["drive", "bike", "walk"]
+    assert candidates[0]["valid_from"] == "2025-03-22T23:30:00Z"
+    assert candidates[0]["valid_to"] == "2025-03-23T04:00:00Z"
+    assert candidates[0]["edge_candidates"] == []
+
+
+def test_notice_preamble_without_a_named_affected_road_is_not_a_constraint():
+    clauses = notices._notice_control_clauses(
+        "\u4e3a\u786e\u4fdd\u6821\u56ed\u9053\u8def\u4ea4\u901a\u5b89\u5168\uff0c\u5b66\u6821\u51b3\u5b9a\u4e8e\u6821\u5e86\u671f\u95f4\u5b9e\u884c\u4e34\u65f6\u4ea4\u901a\u7ba1\u63a7\uff0c\u5177\u4f53\u4e8b\u9879\u5982\u4e0b\uff1a",
+        "2023-11-24",
+    )
+
+    assert clauses == []
+
+
+def test_multiple_one_way_roads_keep_their_own_direction_hint():
+    clauses = notices._notice_control_clauses(
+        "\u6c42\u662f\u4e00\u8def\u7531\u5357\u5411\u5317\u3001\u6c42\u662f\u4e8c\u8def\u7531\u5317\u5411\u5357\u3001\u661f\u6e56\u4e09\u8def\u7531\u5317\u5411\u5357\u3001"
+        "\u661f\u6e56\u8def\u7531\u897f\u5411\u4e1c\u3001\u661f\u6e56\u5357\u8def\u7531\u897f\u5411\u4e1c\u5747\u5b9e\u884c\u5355\u5411\u901a\u884c\u3002",
+        "2025-08-27",
+    )
+
+    assert [row["road_hint"] for row in clauses] == [
+        "\u6c42\u662f\u4e00\u8def", "\u6c42\u662f\u4e8c\u8def", "\u661f\u6e56\u4e09\u8def", "\u661f\u6e56\u8def", "\u661f\u6e56\u5357\u8def",
+    ]
+    assert [row["direction_hint"] for row in clauses] == [
+        "\u7531\u5357\u5411\u5317", "\u7531\u5317\u5411\u5357", "\u7531\u5317\u5411\u5357", "\u7531\u897f\u5411\u4e1c", "\u7531\u897f\u5411\u4e1c",
+    ]
+    assert all(row["action"] == "notice" for row in clauses)
+
+def test_notice_constraints_in_one_paragraph_keep_separate_roads_and_inherited_windows(monkeypatch):
+    article_url = "https://www.whu.edu.cn/info/5231/243654.htm"
+    article_html = """
+      <meta name="ArticleTitle" content="\u5173\u4e8e\u52a0\u5f3a\u6821\u5e86\u671f\u95f4\u6821\u56ed\u4ea4\u901a\u79e9\u5e8f\u7ba1\u7406\u7684\u901a\u77e5" />
+      <meta name="PubDate" content="2023-11-24" />
+      <div class="v_news_content">
+        <p>1.11\u670826\u65e510:00-12:00\uff0c11\u670828\u65e513:30-18:30\uff0c11\u670829\u65e513:30-18:30\uff0c\u5bf9\u6587\u4f53\u8def\u897f\u4fa7\u8def\u53e3\uff0d\u6a31\u56ed\u56db\u820d\u8def\u53e3\uff0d\u6a31\u56ed\u897f\u8def\uff0d\u6821\u53f2\u9986\u5b9e\u884c\u8f66\u8f86\u9650\u884c\u7ba1\u63a7\uff0c\u8c22\u7edd\u65e0\u5173\u8f66\u8f86\uff08\u542b\u7535\u52a8\u81ea\u884c\u8f66\uff09\u8fdb\u5165\uff0c\u6a31\u82b1\u5927\u9053\u7535\u52a8\u81ea\u884c\u8f66\u4ece\u65b0\u95fb\u4f20\u64ad\u5b66\u9662\u65b9\u5411\u5355\u5411\u8fdb\u51fa\u3002</p>
+      </div>
+    """
+    monkeypatch.setattr(
+        notices, "_fetch_public_html",
+        lambda _url, *, article, deadline_monotonic=None: article_html,
+    )
+
+    candidates = notices.fetch_notice_candidates(source_url=article_url)
+    closure = [row for row in candidates if row["draft"]["action"] == "closure"]
+    directional = [
+        row for row in candidates if row["draft"]["road_hint"] == "\u6a31\u82b1\u5927\u9053"
+    ]
+
+    assert len(closure) == 3
+    assert len(directional) == 3
+    assert all("\u6587\u4f53\u8def" in row["draft"]["road_hint"] for row in closure)
+    assert all(row["draft"]["blocked_modes"] == ["drive", "bike"] for row in closure)
+    assert all(row["draft"]["action"] == "notice" for row in directional)
+    assert all(row["draft"]["affected_modes"] == ["bike"] for row in directional)
+    assert all(
+        row["draft"]["direction_hint"] == "\u4ece\u65b0\u95fb\u4f20\u64ad\u5b66\u9662\u65b9\u5411\u5355\u5411\u8fdb\u51fa"
+        for row in directional
+    )
+    assert [row["valid_from"] for row in directional] == [
+        "2023-11-26T02:00:00Z",
+        "2023-11-28T05:30:00Z",
+        "2023-11-29T05:30:00Z",
+    ]
+
+
+def test_named_gate_access_rule_is_not_bound_as_a_road_segment():
+    clauses = notices._notice_control_clauses(
+        "11\u670829\u65e57:30\u201422:00\uff0c\u5f18\u6bc5\u95e8\u4f5c\u4e3a\u6821\u5e86\u5de5\u4f5c\u8f66\u8f86\u4e13\u7528\u901a\u9053\uff0c\u7981\u6b62\u5176\u4ed6\u8f66\u8f86\u901a\u884c\u3002",
+        "2023-11-24",
+    )
+
+    assert len(clauses) == 1
+    assert clauses[0]["binding_scope"] == "gate_access"
+    assert clauses[0]["road_hint"] == "\u5f18\u6bc5\u95e8"
+    assert clauses[0]["action"] == "closure"
+    assert clauses[0]["blocked_modes"] == ["drive"]
+
+
+def test_notice_parser_keeps_single_cycle_access_and_ignores_parking_only_text():
+    clauses = notices._notice_control_clauses(
+        "\u6885\u56ed\u5b66\u751f\u5bbf\u820d\u533a\u5b9e\u884c\u5355\u5faa\u73af\u901a\u884c\uff0c"
+        "\u6885\u56ed\u4e00\u820d\u8def\u53e3\u8fdb\uff0c\u6885\u56ed\u4e8c\u8def\u65b9\u5411\u51fa\u3002",
+        "2025-08-27",
+    )
+    parking = notices._notice_control_clauses(
+        "\u4e34\u65f6\u505c\u8f66\u5730\u70b9\uff1a\u81ea\u5f3a\u5927\u9053\u4e24\u4fa7\u5355\u8fb9"
+        "\uff08\u724c\u574a\u81f3\u843d\u82f1\u6e56\uff09\u3001\u79d1\u6280\u8def\u5355\u8fb9\uff1b"
+        "\u4e25\u683c\u6309\u7167\u901a\u77e5\u8981\u6c42\u7684\u5355\u5411\u5faa\u73af\u8def\u7ebf\u884c\u9a76\u3002",
+        "2025-08-27",
+    )
+
+    assert len(clauses) == 1
+    assert clauses[0]["binding_scope"] == "maneuver"
+    assert clauses[0]["road_hint"] == "\u6885\u56ed\u4e00\u820d\u8def\u53e3\u2192\u6885\u56ed\u4e8c\u8def\u65b9\u5411"
+    assert clauses[0]["direction_hint"] == (
+        "\u5355\u5faa\u73af\u901a\u884c\uff08\u6885\u56ed\u4e00\u820d\u8def\u53e3\u8fdb\uff0c"
+        "\u6885\u56ed\u4e8c\u8def\u65b9\u5411\u51fa\uff09"
+    )
+    assert parking == []
+
+
 def test_direct_notice_url_is_rejected_before_fetch_when_outside_whu_scope(monkeypatch):
     def unexpected_fetch(*_args, **_kwargs):
         raise AssertionError("out-of-scope URL must not be fetched")
