@@ -1,5 +1,5 @@
 {
-  "built_at_utc": "2026-12-28T11:46:12Z",
+  "built_at_utc": "2026-12-28T12:40:16Z",
   "interpretation": {
     "field_annotations_are_independent": false,
     "full_page_text_is_stored": false,
@@ -25,11 +25,11 @@
     "status": "local_only_source_material_not_copied_into_this_pack",
     "traffic_road_records": 35
   },
-  "manual_audit_label_count": 9,
+  "manual_audit_label_count": 11,
   "manual_audit_label_file": "audit_labels.jsonl",
-  "record_count": 18,
+  "record_count": 20,
   "records_file": "records.jsonl",
-  "records_sha256": "4e061f17056c59c35eea9f42ae1795d61837683bb2843ba37579d9489486098f",
+  "records_sha256": "99be57dc701ab4efd9b0358e1709bc62a86e54adc010ab3d3e61c05d4ab240b5",
   "schema_version": "paper-method-source-pack-v1",
   "source_groups": [
     {
@@ -61,6 +61,12 @@
       "route_relevant_record_count": 8,
       "source_id": "WHU-2023-HOMECOMING",
       "source_url": "https://www.whu.edu.cn/info/5231/243654.htm"
+    },
+    {
+      "parsed_candidate_count": 2,
+      "route_relevant_record_count": 2,
+      "source_id": "WHU-2024-GRADUATION",
+      "source_url": "https://service.whu.edu.cn/info/1009/3797.htm"
     }
   ],
   "split_policy": {

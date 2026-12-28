@@ -19,6 +19,7 @@ SOURCES = (
     ("WHU-2026-EXAM", "https://www.whu.edu.cn/info/5231/280604.htm"),
     ("WHU-2025-ORIENTATION", "https://www.whu.edu.cn/info/5231/257584.htm"),
     ("WHU-2023-HOMECOMING", "https://www.whu.edu.cn/info/5231/243654.htm"),
+    ("WHU-2024-GRADUATION", "https://service.whu.edu.cn/info/1009/3797.htm"),
 )
 
 

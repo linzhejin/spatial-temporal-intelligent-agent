@@ -65,7 +65,12 @@ def verify() -> dict:
         if BANNED_RECORD_KEYS.intersection(row):
             raise ValueError(f"raw or personal content is not allowed in records: {row['record_id']}")
         parsed = urlparse(str(row.get("source_url") or ""))
-        if parsed.scheme != "https" or parsed.netloc != "www.whu.edu.cn":
+        allowed_hosts = {
+            "www.whu.edu.cn": "/info/5231/",
+            "service.whu.edu.cn": "/info/1009/",
+        }
+        if (parsed.scheme != "https" or parsed.hostname not in allowed_hosts
+                or not parsed.path.startswith(allowed_hosts[parsed.hostname])):
             raise ValueError(f"unsupported source URL: {row.get('source_url')}")
         if row.get("is_ground_truth") is not False:
             raise ValueError(f"parser output cannot be marked as ground truth: {row['record_id']}")
