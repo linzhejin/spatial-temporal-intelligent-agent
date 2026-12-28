@@ -667,3 +667,9 @@ def test_event_relative_graduation_day_uses_explicit_event_date():
     assert road["validity"]["valid_to"] == "2024-06-20T15:59:59Z"
     assert timed["validity"]["valid_from"] == "2024-06-20T01:50:00Z"
     assert timed["validity"]["valid_to"] == "2024-06-20T02:30:00Z"
+
+
+def test_single_side_parking_instruction_is_not_a_road_closure():
+    text = "\u975e\u673a\u52a8\u8f66\u6709\u5e8f\u505c\u653e\u5728\u6a31\u82b1\u5927\u9053\uff08\u5355\u8fb9\u505c\u653e\uff09"
+
+    assert notices._notice_control_clauses(text, "2024-06-18T02:00:00Z") == []

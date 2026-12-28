@@ -684,7 +684,7 @@ def _notice_control_clauses(text: str, published_at: str | None) -> list[dict]:
             if not movement_control or (
                 any(word in segment for word in ("停放", "停车"))
                 and not any(term in segment for term in (
-                    "通行", "驶入", "驶出", "单向", "单边", "封闭", "关闭",
+                    "通行", "驶入", "驶出", "单向", "封闭", "关闭",
                 ))
             ):
                 continue
