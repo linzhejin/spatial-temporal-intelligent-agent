@@ -156,7 +156,7 @@
       });
       list.replaceChildren();
       if (!state.clues.length) {
-        list.appendChild(clueEmptyState('目前没有线索记录。可在上方登记官方通知、校园管理登记、网页结果或现场上报。'));
+        list.appendChild(clueEmptyState('目前没有线索记录。可在上方登记官方通知、网页结果或现场上报。'));
         return;
       }
       if (!items.length) {
@@ -1167,7 +1167,8 @@
       byId('clue-kind-filter').value = 'all';
       renderClueList();
     });
-    byId('clue-management-submit').addEventListener('click', function () {
+    var managementSubmit = byId('clue-management-submit');
+    if (managementSubmit) managementSubmit.addEventListener('click', function () {
       var modes = Array.from(document.querySelectorAll('.clue-management-mode:checked'))
         .map(function (input) { return input.value; });
       if (!modes.length) {
